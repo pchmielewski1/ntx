@@ -9,9 +9,11 @@
  *    (sha384Test / sha512Test entries 1..4), whose TEST4 is defined there by
  *    "#define TEST4a/TEST4b" as "01234567012345670123456701234567" x2 used
  *    10 times — i.e. 640 BYTES of "01234567" (not the 640-bit "0123456789"x8
- *    vector, which is a separate published case below);
- *  - the 640-bit "0123456789"x8 message: published FIPS 180-4 / NIST CAVP
- *    example digest (4ef915cd.../4fb6d590...);
+ *    vector, which is a separate local case below);
+ *  - the 640-bit "0123456789"x8 message: locally constructed extra coverage
+ *    (a second single-partial-block length beyond ""/"abc"), NOT a published
+ *    vector — digests 4ef915cd.../4fb6d590... verified only against
+ *    CPython 3 hashlib on this machine;
  *  All digests cross-checked against CPython 3 hashlib on this machine. */
 #include "../src/crypto/ntx_sha512.c"
 #include "util.h"
@@ -113,7 +115,8 @@ int main(void) {
   for (int r = 0; r < 10; r++)
     memcpy(t4 + 64 * r, "0123456701234567012345670123456701234567012345670123456701234567", 64);
 
-  /* 640-bit published example: "0123456789" x 8 */
+  /* 640-bit locally constructed case (hashlib-verified, not a published vector):
+     "0123456789" x 8 */
   static uint8_t d80[80];
   for (int r = 0; r < 8; r++) memcpy(d80 + 10 * r, "0123456789", 10);
 
