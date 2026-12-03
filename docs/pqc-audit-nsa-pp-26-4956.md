@@ -75,7 +75,8 @@ recorded as RESIDUAL with a mitigation, per advisory action 6.
 | PQC primitives implemented in-tree with standard KATs (FIPS 180-4, FIPS 202, ACVP FIPS 203/204, SP 800-56A/RFC 9846, SP 800-38D) | `test/t_sha512_kat.c`, `t_sha3_kat.c`, `t_mlkem_kat.c`, `t_mldsa_kat.c`, `t_p384_kat.c`, `t_aes256_gcm_kat.c` | PENDING (Tasks 1–6, Track A) |
 | No non-PQC defaults remain: legacy flags error out (`--compat-peers`), http:// trackers rejected, USE_UTP gone | `test/cli_errors.sh` update, `test/t_https_only.c`, Task 11 grep gate | PENDING (Task 11) |
 | Whole suite green after upgrade (test-before-production analog) | `make test`, `make test-net`, `make test-cli`, `make size` (< 1 MiB gate) recorded at Task 13 | PENDING (Task 13) |
-| Products that cannot be upgraded recorded + escalated | `--tunnel` NTX1 tunnel (AES-128-CTR + HMAC-SHA1, unauthenticated) is not covered by any task → escalated, see Action 6 | DONE (Task 7, escalation) |
+| Legacy crypto removed from every path, including the opt-in `--tunnel` NTX1 tunnel (controller ruling, Task 7 review): AES-128-CTR/HMAC-SHA1/SHA-1-KDF deleted, stack hardened to ML-KEM-1024 ephemeral FS + HKDF-SHA384 + AES-256-GCM | Task 11b tunnel rewrite + its tests | PENDING (Task 11b) |
+| Products that cannot be upgraded recorded + escalated | no ntx-side product remains after Task 11b; third-party provider cert side (DoH pool, trackers) recorded RESIDUAL under Actions 3/6 | inventory §3/§5 | DONE (Task 7) |
 
 ## Action 6 — Triage non-upgradable systems and add live detection for residual weak crypto
 
@@ -90,7 +91,7 @@ Residual inventory (from [`crypto-inventory.md`](crypto-inventory.md)) with miti
 | DHT (BEP 5) — unauthenticated UDP, SHA-1 announce tokens | outside advisory protocol set; token is an anti-spoof hint, not a data protection; no plaintext data channel survives (peers only enter via NSEC) | Documented exposure; token never guards payload confidentiality | inventory §9 | DONE (Task 7, accepted) |
 | PEX (BEP 11) | inherits peer-channel protection | NSEC record layer after Task 10 | inventory §10 | PENDING (Task 10) |
 | DoH pin pool + share-tracker pins | providers serve RSA/ECDSA certs; pins cannot move to ML-DSA until they do | Fail-closed: unpinned/failed TLS = hard resolve error, never plaintext DNS/http; digest upgraded to SHA-384; pool rotated via `make pins-update` | `t_https_only.c`, `make pins-check` | DONE (Task 7, design) / PENDING (Tasks 11, 12) |
-| `--tunnel` NTX1 proxy tunnel | AES-128-CTR (unauthenticated) + HMAC-SHA1 + SHA-1 KDF, unauthenticated handshake; **no plan task covers it** | Opt-in only (default off); **escalated to controller** — recommend deletion or rekeying under NSEC in a follow-up task | inventory §8 | PENDING (controller ruling) |
+| `--tunnel` NTX1 proxy tunnel | AES-128-CTR (unauthenticated) + HMAC-SHA1 + SHA-1 KDF, unauthenticated handshake | **Controller ruling (Task 7 review): hardened, not deleted.** New lane-B **Task 11b** deletes AES-128-CTR / HMAC-SHA1 / SHA-1-KDF and rebuilds the tunnel on ML-KEM-1024 ephemeral forward secrecy + HKDF-SHA384 + AES-256-GCM; opt-in posture unchanged | inventory §8 (REPLACED pending Task 11b); Task 11b rewrite + tests; Task 11 grep gate must then show zero non-data-path SHA-1 | PENDING (Task 11b) |
 | Fuzz coverage of the new attack surface | NSEC record_open + A/B parse | `test/fuzz/fuzz_nsec.c` + corpus seeded from Task 10 fixtures, run via `test/fuzz/run_fuzz.sh` (capped runtime, results recorded here) | fuzz run output | PENDING (Task 12) |
 
 ---
@@ -98,6 +99,7 @@ Residual inventory (from [`crypto-inventory.md`](crypto-inventory.md)) with miti
 ## Closure checklist (Task 12 / Task 13)
 
 - [ ] All PENDING rows above resolved to DONE or accepted-residual with controller ruling (Task 12)
+- [ ] Task 11b tunnel hardening landed: ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM; zero SHA-1 outside torrent data-hash files + `ntx_dht_token.c` (Task 11 grep gate)
 - [ ] `make test`, `make test-net`, `make test-cli`, `make size`, `make pins-check`, fuzz — outputs recorded here (Task 13)
 - [ ] Every inventory row maps to REPLACED / DELETED / RESIDUAL-with-mitigation (Task 13)
 - [ ] `gitnexus detect_changes --scope all` clean; `gitnexus check` clean (Task 13)
