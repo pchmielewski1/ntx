@@ -1,0 +1,10 @@
+chk-156 checkek/chk-156-ek.bin 0
+chk-157 checkek/chk-157-ek.bin 0
+chk-158 checkek/chk-158-ek.bin 1
+chk-159 checkek/chk-159-ek.bin 0
+chk-160 checkek/chk-160-ek.bin 1
+chk-161 checkek/chk-161-ek.bin 1
+chk-162 checkek/chk-162-ek.bin 0
+chk-163 checkek/chk-163-ek.bin 1
+chk-164 checkek/chk-164-ek.bin 1
+chk-165 checkek/chk-165-ek.bin 0
