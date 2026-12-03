@@ -1,14 +1,18 @@
 /* SHA-384/SHA-512 KATs (FIPS 180-4, April 2015).
- * Vector sources: RFC 6234 (Eastlake & Hansen, Informational, mirrors
- * FIPS 180-4) Appendix A.3/A.4 official test suite:
- *  - "", "abc";
- *  - the 896-bit "abcdefghbcdefghi...nopqrstu" message (TEST2_2, 112 B) — the
+ * Vector sources:
+ *  - "", "abc", TEST2_2 (896-bit "abcdefghbcdefghi...nopqrstu", 112 B — the
  *    padding edge where 0x80 + the 128-bit length field no longer fit in the
- *    partially-filled block, forcing an extra compression;
- *  - the 640-byte "01234567..."x10 message (TEST4) — the exact-multiple-of-
- *    block-size edge (5 full data blocks + a pure padding block);
- *  - 1e6 x 'a' (TEST3).
- * All digests cross-checked against CPython 3 hashlib on this machine. */
+ *    partially-filled block), TEST4 (640 B = "01234567"x8 repeated 10 times —
+ *    the exact-multiple-of-block-size edge, 5 full data blocks + a pure
+ *    padding block) and TEST3 (1e6 x 'a'): the RFC 6234 (Eastlake & Hansen,
+ *    Informational, mirrors FIPS 180-4) section 8.5 test-driver table
+ *    (sha384Test / sha512Test entries 1..4), whose TEST4 is defined there by
+ *    "#define TEST4a/TEST4b" as "01234567012345670123456701234567" x2 used
+ *    10 times — i.e. 640 BYTES of "01234567" (not the 640-bit "0123456789"x8
+ *    vector, which is a separate published case below);
+ *  - the 640-bit "0123456789"x8 message: published FIPS 180-4 / NIST CAVP
+ *    example digest (4ef915cd.../4fb6d590...);
+ *  All digests cross-checked against CPython 3 hashlib on this machine. */
 #include "../src/crypto/ntx_sha512.c"
 #include "util.h"
 
@@ -72,6 +76,10 @@ int main(void) {
       "89d05ba632c699c31231ded4ffc127d5a894dad412c0e024"
       "db872d1abd2ba8141a0f85072a9be1e2aa04cf33c765cb51"
       "0813a39cd5a84c4acaa64d3f3fb7bae9";
+  static const char *S512_D640 =
+      "4ef915cd6544152bff9d751bc021f47a89449aa3116d96fa"
+      "2ceb2fcb32fa2f7bcaf63f1eb7500add90af7b1bef6cb421"
+      "5ca4a7abaee9b65a001102b7827f6a58";
   static const char *S512_MA =
       "e718483d0ce769644e2e42c7bc15b4638e1f98b13b204428"
       "5632a803afa973ebde0ff244877ea60a4cb0432ce577c31b"
@@ -88,6 +96,9 @@ int main(void) {
   static const char *S384_T4 =
       "2fc64a4f500ddb6828f6a3430b8dd72a368eb7f3a8322a70"
       "bc84275b9c0b3ab00d27a5cc3c2d224aa6b61a0d79fb4596";
+  static const char *S384_D640 =
+      "4fb6d5900667ce356d8b7535604434fa47f9f9a838bfe2f2"
+      "469386a2d36daa547d22da91eb9bcfe5a4a627bb5acc808c";
   static const char *S384_MA =
       "9d0e1809716474cb086e834e310a4a1ced149e9c00f24852"
       "7972cec5704c2a5b07b8b3dc38ecc4ebae97ddd87f3d8985";
@@ -102,15 +113,21 @@ int main(void) {
   for (int r = 0; r < 10; r++)
     memcpy(t4 + 64 * r, "0123456701234567012345670123456701234567012345670123456701234567", 64);
 
+  /* 640-bit published example: "0123456789" x 8 */
+  static uint8_t d80[80];
+  for (int r = 0; r < 8; r++) memcpy(d80 + 10 * r, "0123456789", 10);
+
   check("empty", 0, (const uint8_t *)"", 0, S512_EMPTY);
   check("abc", 0, (const uint8_t *)"abc", 3, S512_ABC);
   check("m896", 0, m112, 112, S512_M896);
   check("t640", 0, t4, 640, S512_T4);
+  check("d640", 0, d80, 80, S512_D640);
 
   check("empty", 1, (const uint8_t *)"", 0, S384_EMPTY);
   check("abc", 1, (const uint8_t *)"abc", 3, S384_ABC);
   check("m896", 1, m112, 112, S384_M896);
   check("t640", 1, t4, 640, S384_T4);
+  check("d640", 1, d80, 80, S384_D640);
 
   static uint8_t ma[1000000];
   memset(ma, 'a', sizeof ma);
