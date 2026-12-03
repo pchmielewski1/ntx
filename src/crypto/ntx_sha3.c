@@ -2,6 +2,7 @@
  * Domain separation: 0x06 (SHA3), 0x1F (SHAKE). Lane (x,y) is st[x+5y],
  * little-endian bytes. All rates used (72/104/136/168) are multiples of 8. */
 #include "ntx_sha3.h"
+#include <assert.h>
 #include <string.h>
 
 #define ROL64(x, n) (((x) << (n)) | ((x) >> (64 - (n))))
@@ -80,6 +81,7 @@ static void keccak_oneshot(const void *in, size_t n, uint8_t *out, size_t outlen
   uint64_t st[25] = {0};
   uint8_t blk[200];
   const uint8_t *p = (const uint8_t *)in;
+  assert(outlen <= rate); /* fixed-output SHA3 only; > rate needs squeeze-permute */
   while (n >= rate) {
     xor_block(st, p, rate);
     keccakf(st);
@@ -104,16 +106,19 @@ void ntx_sha3_512(const void *in, size_t n, uint8_t out[64]) {
   keccak_oneshot(in, n, out, 64, 200 - 2 * 64, 0x06);
 }
 
-void ntx_shake256_init(ntx_shake *s) {
+static void shake_init(ntx_shake *s, unsigned rate) {
   memset(s, 0, sizeof *s);
-  s->rate = 200 - 2 * 32; /* SHAKE256: 136 */
+  s->rate = rate;
 }
 
-void ntx_shake256_absorb(ntx_shake *s, const void *d, size_t n) {
+/* No-op after final(): the sponge has switched to squeeze mode. */
+static void shake_absorb(ntx_shake *s, const void *d, size_t n) {
+  if (s->finalized) return;
   absorb_raw(s->st, s->buf, &s->pos, (const uint8_t *)d, n, s->rate);
 }
 
-void ntx_shake256_final(ntx_shake *s) {
+static void shake_final(ntx_shake *s) {
+  assert(!s->finalized); /* single final per lifecycle */
   memset(s->buf + s->pos, 0, s->rate - s->pos);
   s->buf[s->pos] |= 0x1F;
   s->buf[s->rate - 1] |= 0x80;
@@ -123,7 +128,7 @@ void ntx_shake256_final(ntx_shake *s) {
   s->finalized = 1;
 }
 
-void ntx_shake256_squeeze(ntx_shake *s, void *out, size_t n) {
+static void shake_squeeze(ntx_shake *s, void *out, size_t n) {
   uint8_t *o = (uint8_t *)out;
   while (n) {
     if (s->pos == s->rate) {
@@ -137,14 +142,24 @@ void ntx_shake256_squeeze(ntx_shake *s, void *out, size_t n) {
   }
 }
 
+void ntx_shake256_init(ntx_shake *s) { shake_init(s, 200 - 2 * 32); /* 136 */ }
+void ntx_shake256_absorb(ntx_shake *s, const void *d, size_t n) { shake_absorb(s, d, n); }
+void ntx_shake256_final(ntx_shake *s) { shake_final(s); }
+void ntx_shake256_squeeze(ntx_shake *s, void *out, size_t n) { shake_squeeze(s, out, n); }
+
 void ntx_shake256_oneshot(const void *in, size_t n, void *out, size_t outlen) {
   ntx_shake s;
-  ntx_shake256_init(&s);
-  ntx_shake256_absorb(&s, in, n);
-  ntx_shake256_final(&s);
-  ntx_shake256_squeeze(&s, out, outlen);
+  shake_init(&s, 200 - 2 * 32);
+  shake_absorb(&s, in, n);
+  shake_final(&s);
+  shake_squeeze(&s, out, outlen);
 }
 
+/* Streams through the sponge so outlen may exceed the 168-byte rate. */
 void ntx_shake128_oneshot(const void *in, size_t n, void *out, size_t outlen) {
-  keccak_oneshot(in, n, (uint8_t *)out, outlen, 200 - 2 * 16, 0x1F); /* rate 168 */
+  ntx_shake s;
+  shake_init(&s, 200 - 2 * 16); /* rate 168 */
+  shake_absorb(&s, in, n);
+  shake_final(&s);
+  shake_squeeze(&s, out, outlen);
 }

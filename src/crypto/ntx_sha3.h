@@ -15,11 +15,14 @@ typedef struct { /* lane state, rate, absorb buf, pos */
   int finalized;     /* final() applied padding and switched to squeeze */
 } ntx_shake;
 
+/* SHAKE streaming lifecycle: init -> absorb* -> final -> squeeze*
+ * (squeeze is resumable; call final exactly once; absorb after final is a
+ * documented no-op; double final trips an assert). */
 void ntx_shake256_init(ntx_shake *s);
-void ntx_shake256_absorb(ntx_shake *s, const void *d, size_t n);
+void ntx_shake256_absorb(ntx_shake *s, const void *d, size_t n); /* no-op after final */
 void ntx_shake256_final(ntx_shake *s);                 /* switch to squeeze */
 void ntx_shake256_squeeze(ntx_shake *s, void *out, size_t n); /* resumable */
 void ntx_shake256_oneshot(const void *in, size_t n, void *out, size_t outlen);
-void ntx_shake128_oneshot(const void *in, size_t n, void *out, size_t outlen); /* FIPS 204 ML-DSA G1() */
+void ntx_shake128_oneshot(const void *in, size_t n, void *out, size_t outlen); /* FIPS 204 ML-DSA G1(); outlen may exceed the 168-B rate */
 
 #endif

@@ -19,6 +19,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static void hexdump(const char *tag, const uint8_t *d, size_t n) {
   fprintf(stderr, "%s: ", tag);
@@ -98,6 +100,34 @@ int main(void) {
   ntx_shake128_oneshot("abc", 3, out, 32);
   eq("shake128-abc32", out,
      "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8", 32);
+  /* 400-B SHAKE128 squeeze crosses the 168-B rate boundary twice: pins the
+   * streaming fix (a rate-limited oneshot would read stale lanes past 168).
+   * Digest cross-verified against CPython hashlib and Go crypto/sha3. */
+  {
+    static uint8_t big128[1000], ref400[400];
+    static const char *h400 =
+      "e666e4224e1a10753e9267e04c93764c4380baad17313529724720d9fca679af"
+      "826492f91bcec4a81f460b694e8ce8366952c07efc0d5f158bb4a62ab2adbe1e"
+      "d2b97aa1aab06b5b59aedbd836addb8365473895ce720cae21a3298c3bdc9647"
+      "afb0f0ceeb6e12b4e5f19daa3bb3af6f363c89abf3dc0f4064d47e9a58acbb39"
+      "8bd959972b608cd0085c78023a144b6c742adf39a7067ff95521bffcffe12acf"
+      "62a92e80eb5de7204c4ef09864c24a54ffa92efe00da634291d262cd9905bc95"
+      "71a6e081b7367cad7e8443cf17bda7469e939e049564b9fe9c827eb1b892e478"
+      "4a11bde0684ecbc7d93966385bb48721286177fb91dbaa2425944b77f945329a"
+      "457d999945a54219f943746c9c01f0490fc1d1b393cc1385428cdfb93f5f716e"
+      "c95473656b5618d720cc5fa8c2430f4ffe823893278fa2353cb220adca72d8ae"
+      "5ea00647aa0a0a69ccba893ea5f55ba7fa140b62e9aad115829fac55f452b556"
+      "5d94ae0292616876b9123001da0dec02b838e7cd0d267864dd018a494591cebc"
+      "b0cae05d1a094ff60d2bd12e334a557e";
+    for (size_t i = 0; i < sizeof big128; i++) big128[i] = (uint8_t)(i * 7u + 3u);
+    assert(strlen(h400) / 2 == 400);
+    hex_to_bytes(h400, ref400, 400);
+    static uint8_t got400[400];
+    ntx_shake128_oneshot(big128, sizeof big128, got400, 400);
+    if (memcmp(got400, ref400, 400) != 0) { hexdump("g400", got400, 64); hexdump("e400", ref400, 64); }
+    assert(memcmp(got400, ref400, 400) == 0);
+    printf("PASS shake128-big400\n");
+  }
   ntx_shake256_oneshot("", 0, out, 64);
   eq("shake256-empty64", out,
      "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
@@ -110,7 +140,7 @@ int main(void) {
   /* streaming == oneshot: 1000-B input absorbed in odd-sized chunks */
   static uint8_t big[1000], a[200], b[200];
   for (size_t i = 0; i < sizeof big; i++) big[i] = (uint8_t)(i * 7u + 3u);
-  static const size_t chunks[] = {1, 7, 13, 71, 136, 137, 200, 333, 102};
+  static const size_t chunks[] = {0, 1, 7, 13, 71, 136, 137, 272, 333, 30};
   ntx_shake256_oneshot(big, sizeof big, a, 200);
   ntx_shake s;
   ntx_shake256_init(&s);
@@ -141,6 +171,32 @@ int main(void) {
   assert(p == 200);
   assert(memcmp(a, b, 200) == 0);
   printf("PASS shake256-multisqueeze\n");
+
+  /* misuse guards: absorb after final is a documented no-op */
+  ntx_shake256_init(&s);
+  ntx_shake256_absorb(&s, big, sizeof big);
+  ntx_shake256_final(&s);
+  ntx_shake256_absorb(&s, "junk-after-final-junk", 19); /* must be ignored */
+  ntx_shake256_squeeze(&s, b, 200);
+  assert(memcmp(a, b, 200) == 0);
+  printf("PASS shake256-absorb-after-final-noop\n");
+
+  /* double final trips the assert (SIGABRT in the child) */
+  fflush(stdout);
+  pid_t pid = fork();
+  assert(pid >= 0);
+  if (pid == 0) {
+    ntx_shake m;
+    ntx_shake256_init(&m);
+    ntx_shake256_absorb(&m, big, sizeof big);
+    ntx_shake256_final(&m);
+    ntx_shake256_final(&m); /* must abort */
+    _exit(0);
+  }
+  int st = 0;
+  assert(waitpid(pid, &st, 0) == pid);
+  assert(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT);
+  printf("PASS shake256-double-final-aborts\n");
 
   printf("all SHA3/SHAKE KATs passed\n");
   return 0;
