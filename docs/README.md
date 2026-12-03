@@ -14,6 +14,8 @@ welcome.
 | [storage.md](storage.md) | On-disk layout, verification and resume, seeding, session limits |
 | [testing.md](testing.md) | `make` test targets and what each suite covers |
 | [fuzzing.md](fuzzing.md) | libFuzzer harnesses and the crypto-change policy |
+| [crypto-inventory.md](crypto-inventory.md) | Component × algorithm × role inventory with CNSA 2.0 verdicts and PQC transition actions (advisory action 1) |
+| [pqc-audit-nsa-pp-26-4956.md](pqc-audit-nsa-pp-26-4956.md) | Track closure document for NSA CSA advisory PP-26-4956 immediate actions 1–6 |
 | [module-map.md](module-map.md) | Every source file under `src/` and its responsibility |
 | [releasing.md](releasing.md) | How a release is built and published (binaries, `.deb` / `.rpm`, packaging tarball) |
 | [../packaging/README.md](../packaging/README.md) | Distro recipes: Gentoo, Arch, Alpine, Nix, RPM helpers |

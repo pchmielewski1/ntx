@@ -1,0 +1,103 @@
+# PQC audit — NSA CSA advisory PP-26-4956
+
+Track closure document for the ntx PQC/CNSA-2.0 transition
+(plan: [`superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md`](superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md);
+advisory text: [`nsa-pqc-advisory-pp-26-4956.md`](nsa-pqc-advisory-pp-26-4956.md)).
+
+One section per advisory **Immediate Action 1–6**. Evidence lines are filled as the
+implementing tasks land; **Task 12** (docs close-out) and **Task 13** (final gate, main agent)
+close this document. Status vocabulary: `DONE (Task n)` · `PENDING (Task n)`.
+
+Scope note: ntx is a single internet-facing client binary with in-tree crypto and no servers,
+no PKI operation, and no firmware. Advisory actions are mapped to that reality; where ntx is
+a pure *client* of third-party infrastructure (DoH pool, trackers), the provider side is
+recorded as RESIDUAL with a mitigation, per advisory action 6.
+
+---
+
+## Action 1 — Inventory where cryptography is currently used
+
+> "Prioritize completing identification [of] algorithms used [that] need replaced or hardened."
+
+| Claim | Evidence | Status |
+|---|---|---|
+| Complete component × algorithm × role inventory, every row grep-derived from `src/` | [`crypto-inventory.md`](crypto-inventory.md) | DONE (Task 7) |
+| Algorithms not approved in CNSA 2.0 flagged (X25519, P-256 ECDSA, RSA, 768-bit FFDH, RC4, SHA-1/SHA-256 in protection paths, AES-128) | inventory §1–§13 verdict column | DONE (Task 7) |
+| Long-protection / internet-facing flags: all TLS + peer paths are internet-facing; SHA-1/SHA-256 data-hash carve-out documented with rationale and enforcement hook | inventory §11 carve-out | DONE (Task 7) |
+| Inventory kept current through deletion/replacement (no orphan rows) | Task 13 "Inventory completeness re-check" | PENDING (Task 13) |
+
+## Action 2 — Move TLS services to TLS 1.3 with approved crypto profiles
+
+> Includes PQC settings, RFC 10024 hybrid key exchange, removal of weak curves/DH groups,
+> and documenting the change. ntx is a TLS *client*; the profile is draft-becker-cnsa2-tls-profile-06.
+
+| Claim | Evidence | Status |
+|---|---|---|
+| Only `TLS_AES_256_GCM_SHA384` (`0x1302`), first and only suite | `test/t_tls13_cnsa.c` golden CH bytes | PENDING (Task 8) |
+| Key establishment: client offers `MLKEM1024` `0x0202` first, `SecP384r1MLKEM1024` `0x11ED` second (RFC 10024 §7.3); anything else on the wire → abort | `t_tls13_cnsa.c` (group order, share lengths 1568/1665), `t_tls13_cnsa_neg.c` (`0x001d`/`0x11EB`/`0x11EC` → `illegal_parameter`) | PENDING (Task 8) |
+| Signature algorithms: only `ML-DSA-87` `0x0906`; non-ML-DSA SPKI / bad OID aborts before signature math | `t_tls13_cnsa_neg.c` (`0x0403` reject, OID gate) | PENDING (Task 8) |
+| TLS < 1.3 never negotiated; `early_data` never offered/accepted | `t_tls13_cnsa.c` (no early_data, supported_versions `[0x0304]`), `t_tls13_pqc_handshake.c MODE_TLS12` | PENDING (Tasks 8, 9) |
+| Weak classical options removed from the tree (TLS 1.2 file, RSA, P-256, X25519, RC4, uTP deleted, not disabled) | Task 11 grep gate over `src/` (`rc4|tls12|0x1301|x25519|p256|rsa|utp` → only documented carve-outs), commit size delta | PENDING (Task 11) |
+| Full handshake validated against an in-process CNSA server | `test/t_tls13_pqc_handshake.c` (roundtrip + negative modes) | PENDING (Task 9) |
+| Servers that cannot do TLS 1.3 recorded in mitigation plan | DoH pool + tracker pins rows, inventory §3/§4/§5 | DONE (Task 7) — provider side tracked under Action 6 |
+
+## Action 3 — Stand up PQC certificate authorities and roots trust
+
+> ntx operates no CA; as a client it consumes third-party certs via SPKI pins (no PKI chain).
+> The provider side (CAs serving ML-DSA roots) is outside ntx's control → tracked as RESIDUAL.
+
+| Claim | Evidence | Status |
+|---|---|---|
+| Client validates ML-DSA-87 leaves: SPKI alg OID must be `id-ml-dsa-87` (2.16.840.1.101.3.4.3.19, RFC 9881); cert + CertificateVerify via `mldsa87_verify` | `t_tls13_cnsa_neg.c` OID gate, `t_tls13_pqc_handshake.c` (fixture ML-DSA cert) | PENDING (Tasks 8, 9) |
+| Trust anchors = SHA-384 SPKI pins (replaces SHA-256 digest) | Task 8 pin digest; `scripts/pins/pins.py` SHA-384 migration, `make pins-check` | PENDING (Tasks 8, 12) |
+| Provider roots not yet PQC: DoH pool (OpenDNS, LibreDNS, UncensoredDNS, DNSPod) and share-tracker pins serve RSA/ECDSA certs → pins are RESIDUAL and cannot be updated until providers serve ML-DSA certs; DoH **fails closed** (never plaintext DNS) | inventory §3/§5 RESIDUAL rows; `test/t_https_only.c` (no fallback path exists) | DONE (Task 7, design) / PENDING (Task 11, enforcement test) |
+
+## Action 4 — Replace or reconfigure certificates, PKI, and code signing
+
+> ntx-relevant slice: **code signing** of the distributed binary + removing old trust anchors.
+
+| Claim | Evidence | Status |
+|---|---|---|
+| Release binaries signed with ML-DSA-87 (FIPS 204, deterministic) | `tools/ntx_sign.c`, Makefile `ntx-sign`/`sign`/`verify-sig` targets | PENDING (Task 12) |
+| Sign/verify roundtrip + tamper detection tested | `ntx-sign genkey → sign → verify` exit 0; tampered binary → nonzero (folded into `make test-cli`) | PENDING (Task 12) |
+| Old trust anchors removed from configuration (SHA-256 pin digests retired; TOFU store versioned) | `scripts/pins/pins.py` update, `src/proto/ntx_https_pin.c` store format | PENDING (Task 12) |
+| Owner tracking of the signing process | `docs/releasing.md` updated with key custody + `sign`/`verify-sig` procedure | PENDING (Task 12) |
+| Credentials that cannot be updated in mitigation plan (third-party tracker/DoH certs) | inventory §3/§5 RESIDUAL rows | DONE (Task 7) |
+
+## Action 5 — Update and upgrade software and firmware to enable PQC
+
+> ntx *is* the software; the upgrade is the transition itself. Advisory rule applied:
+> "configure product exclusively to use approved cryptography profile — do not leave
+> non-PQC defaults in place."
+
+| Claim | Evidence | Status |
+|---|---|---|
+| PQC primitives implemented in-tree with standard KATs (FIPS 180-4, FIPS 202, ACVP FIPS 203/204, SP 800-56A/RFC 9846, SP 800-38D) | `test/t_sha512_kat.c`, `t_sha3_kat.c`, `t_mlkem_kat.c`, `t_mldsa_kat.c`, `t_p384_kat.c`, `t_aes256_gcm_kat.c` | PENDING (Tasks 1–6, Track A) |
+| No non-PQC defaults remain: legacy flags error out (`--compat-peers`), http:// trackers rejected, USE_UTP gone | `test/cli_errors.sh` update, `test/t_https_only.c`, Task 11 grep gate | PENDING (Task 11) |
+| Whole suite green after upgrade (test-before-production analog) | `make test`, `make test-net`, `make test-cli`, `make size` (< 1 MiB gate) recorded at Task 13 | PENDING (Task 13) |
+| Products that cannot be upgraded recorded + escalated | `--tunnel` NTX1 tunnel (AES-128-CTR + HMAC-SHA1, unauthenticated) is not covered by any task → escalated, see Action 6 | DONE (Task 7, escalation) |
+
+## Action 6 — Triage non-upgradable systems and add live detection for residual weak crypto
+
+> Mitigation plans + live detection for what cannot yet be remediated.
+
+Residual inventory (from [`crypto-inventory.md`](crypto-inventory.md)) with mitigation:
+
+| Residual | Algorithm / exposure | Mitigation | Evidence | Status |
+|---|---|---|---|---|
+| NSEC peer channel — no PKI (BitTorrent has none) | peers unauthenticated-by-PKI; ephemeral ML-DSA-87 binds each connection cryptographically | Same trust level as old MSE, now quantum-safe; no classical handshake survives; legacy MSE bytes are closed, never served in plaintext | `test/t_nsec_neg.c` (garbage magic / ver / group → close), `make test-net` NSEC-only interconnect | PENDING (Task 10) |
+| Live detection of residual weak crypto on the peer port | legacy MSE/PE or garbage attempts | Every close on magic/ver/group/length mismatch increments a counter and logs `nsec reject <reason> from <addr>` (one diag line per event); detection results drive remediation | `t_nsec_neg.c` asserts a distinct reason string per negative case | PENDING (Task 10) |
+| DHT (BEP 5) — unauthenticated UDP, SHA-1 announce tokens | outside advisory protocol set; token is an anti-spoof hint, not a data protection; no plaintext data channel survives (peers only enter via NSEC) | Documented exposure; token never guards payload confidentiality | inventory §9 | DONE (Task 7, accepted) |
+| PEX (BEP 11) | inherits peer-channel protection | NSEC record layer after Task 10 | inventory §10 | PENDING (Task 10) |
+| DoH pin pool + share-tracker pins | providers serve RSA/ECDSA certs; pins cannot move to ML-DSA until they do | Fail-closed: unpinned/failed TLS = hard resolve error, never plaintext DNS/http; digest upgraded to SHA-384; pool rotated via `make pins-update` | `t_https_only.c`, `make pins-check` | DONE (Task 7, design) / PENDING (Tasks 11, 12) |
+| `--tunnel` NTX1 proxy tunnel | AES-128-CTR (unauthenticated) + HMAC-SHA1 + SHA-1 KDF, unauthenticated handshake; **no plan task covers it** | Opt-in only (default off); **escalated to controller** — recommend deletion or rekeying under NSEC in a follow-up task | inventory §8 | PENDING (controller ruling) |
+| Fuzz coverage of the new attack surface | NSEC record_open + A/B parse | `test/fuzz/fuzz_nsec.c` + corpus seeded from Task 10 fixtures, run via `test/fuzz/run_fuzz.sh` (capped runtime, results recorded here) | fuzz run output | PENDING (Task 12) |
+
+---
+
+## Closure checklist (Task 12 / Task 13)
+
+- [ ] All PENDING rows above resolved to DONE or accepted-residual with controller ruling (Task 12)
+- [ ] `make test`, `make test-net`, `make test-cli`, `make size`, `make pins-check`, fuzz — outputs recorded here (Task 13)
+- [ ] Every inventory row maps to REPLACED / DELETED / RESIDUAL-with-mitigation (Task 13)
+- [ ] `gitnexus detect_changes --scope all` clean; `gitnexus check` clean (Task 13)

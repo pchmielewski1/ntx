@@ -1,0 +1,143 @@
+# ntx cryptographic inventory (advisory action 1)
+
+Derived by grep of `src/` on 2026-12-03 (branch `feat/pqc-cnsa2`). Every row cites the file
+that uses the algorithm. Authority: [`nsa-pqc-advisory-pp-26-4956.md`](nsa-pqc-advisory-pp-26-4956.md)
+(NSA CSA advisory PP-26-4956, Dec 2026) and the normative values in
+[`superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md`](superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md).
+Target state: CNSA 2.0 PQC only — ML-KEM-1024 (FIPS 203), ML-DSA-87 (FIPS 204), SHA-384
+(FIPS 180-4), AES-256-GCM (SP 800-38D), P-384 (SP 800-56A) — **no classical fallback**.
+
+Legend — **Verdict**: ✅ CNSA 2.0 approved · ❌ not approved · ⚪ out of advisory scope · 🟡 carve-out.
+**Action**: REPLACED (new PQC implementation, Task #) · DELETED (file removal, Task #) ·
+RESIDUAL (cannot be remediated now; mitigation stated).
+
+## 1. TLS 1.3 client — `src/net/ntx_tls13.c` (driven by `src/net/ntx_tls.c`)
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| X25519 (`0x001d`) | key establishment | `ntx_tls13.c:287,306` (CH supported_groups + key_share), `src/crypto/ntx_x25519.c` | ❌ (EdDSA/X25519 not CNSA-approved) | REPLACED: groups `[0x0202 MLKEM1024, 0x11ED SecP384r1MLKEM1024]` in that order — Task 8 |
+| `TLS_AES_128_GCM_SHA256` (`0x1301`) | AEAD suite / transcript hash | `ntx_tls13.c:269` (only suite offered), `ntx_tls.c:72` | ❌ (AES-128, SHA-256) | REPLACED: only `0x1302 TLS_AES_256_GCM_SHA384`, MUST be first — Task 8 |
+| ECDSA secp256r1 (`0x0403`), RSA-PSS-RSAE-SHA-256 (`0x0804`) | signature (CertificateVerify) | `ntx_tls13.c:293` (sigalgs), `:461,467` (verify via `ntx_p256.c`, `ntx_rsa_pkcs1.c`) | ❌ (P-256 ECDSA, RSA) | REPLACED: only `ML-DSA-87` `0x0906` — Task 8 |
+| HKDF/HMAC-SHA-256 key schedule | KDF | `ntx_tls13.c:28–133`, `src/crypto/ntx_hkdf.c`, `ntx_hmac.c` | ❌ (SHA-256) | REPLACED: HKDF/HMAC-SHA-384 — Task 8 |
+| AES-128-GCM record layer | AEAD | `ntx_tls13_dir_seal/open` (`ntx_tls13.c:148,174`) over `src/crypto/ntx_aes.c` | ❌ (128-bit key) | REPLACED: AES-256-GCM (`ntx_aes256_gcm_*`, Task 6) wired in Task 8 |
+| SHA-256 SPKI pin digest | certificate pinning | `ntx_tls.c:136` `ntx_tls_spki_sha256` | ❌ (SHA-256) | REPLACED: SHA-384 over SPKI DER — Task 8 (pins tooling Task 12) |
+
+## 2. TLS 1.2 fallback — `src/net/ntx_tls.c`
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| `ECDHE_ECDSA_AES_128_GCM_SHA256` (`0xC02B`), `ECDHE_RSA_AES_128_GCM_SHA256` (`0xC02F`) | AEAD suites | `ntx_tls.c:53–54` | ❌ | DELETED — Task 11 (whole file; TLS < 1.3 MUST NOT be negotiated, CNSA profile §5) |
+| X25519 + secp256r1 | key establishment | `ntx_tls.c:410` (Quad9 requires P-256 listed) | ❌ | DELETED — Task 11 |
+| ECDSA-P-256, RSA PKCS#1 v1.5 SHA-256 | signature | `ntx_tls.c:621–637`, `ntx_rsa_pkcs1.c`, `ntx_p256.c` | ❌ | DELETED — Task 11 |
+| TLS 1.2 PRF (SHA-256), 48-byte master | KDF | `ntx_tls.c:676` | ❌ | DELETED — Task 11 |
+| AES-128-GCM | AEAD | `ntx_tls.c:688–689` | ❌ | DELETED — Task 11 |
+
+## 3. DoH (DNS-over-HTTPS) — `src/proto/ntx_doh.c` + `src/proto/ntx_doh_pins.h`
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| TLS 1.2 `0xC02B/0xC02F` + TLS 1.3 `0x1301` retry (via `ntx_tls`) | all TLS roles | `ntx_doh.c:20,469` | ❌ | REPLACED: CNSA 1.3-only profile — Task 8; 1.2 path DELETED — Task 11 |
+| SHA-256 SPKI pins, built-in pool: OpenDNS (208.67.222.222 / 208.67.220.220), LibreDNS (116.202.176.26), UncensoredDNS, DNSPod/doh.pub (120.53.53.53 / 1.12.12.12) | trust anchor (no PKI chain) | `ntx_doh_pins.h:7,48,63,103,108–142` | ❌ (SHA-256 digest; providers issue RSA/ECDSA certs, not ML-DSA) | **RESIDUAL**: pins cannot be updated until providers serve ML-DSA-87 certs. Mitigation: digest migrates to SHA-384 (Task 12); unpinned/failed TLS is a **hard fail — never plaintext DNS** (Task 11); pool rotation via `make pins-update` |
+
+## 4. HTTPS trackers, webseed, generic HTTPS — `src/proto/ntx_https.c`, `ntx_https_pin.c`, `ntx_http.c`, `src/core/ntx_session_trk.c`, `ntx_session_webseed.c`
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| TLS 1.2/1.3 via `ntx_tls` | all TLS roles | `ntx_https.c:55,61` | ❌ | REPLACED — Task 8 / DELETED 1.2 — Task 11 |
+| SHA-256 SPKI pins + TOFU store (32-byte pins) | trust anchor | `ntx_https_pin.c:53–66,100–134,200` | ❌ | REPLACED digest → SHA-384 (Task 12 `scripts/pins/pins.py`); TOFU kept, pins **RESIDUAL** until providers serve ML-DSA certs |
+| `http://` announce + webseed (no crypto at all) | transport | `ntx_http.c:261`, `ntx_session_trk.c:137`, `ntx_session_webseed.c:24–25` | ❌ (plaintext) | DELETED: https-only enforced — Task 11 (`t_https_only.c`) |
+
+## 5. Share trackers (`--share`, BEP 27) — `src/proto/ntx_share_trackers.c`
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| TLS via `ntx_https` | all TLS roles | generated table + `ntx_https` | ❌ | REPLACED — Task 8 |
+| SHA-256 SPKI pins: tracker.pmman.tech, tracker.7471.top, tracker.zhuqiy.com, 1337.abcvg.info, tracker.yume-hatsuyuki.moe | trust anchor | `ntx_share_trackers.c:23–36` (generated block, `make pins-update`) | ❌ (SHA-256; third-party trackers will not serve ML-DSA certs on our timeline) | **RESIDUAL**: pins cannot be replaced until providers serve ML-DSA-87 certs → digest SHA-384 (Task 12); handshake failure = tracker dropped, never downgraded to http |
+
+## 6. Peer channel — MSE/PE today → NSEC after Task 10
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| 768-bit finite-field DH, g=2 (MSE prime) | key establishment | `src/crypto/ntx_dh.c:8` (prime), `:75–95`; `ntx_pe.c:204,362` | ❌ (deprecated DH group) | DELETED — Task 10; REPLACED by NSEC hybrid `0x11ED`: ECDHE P-384 ‖ ML-KEM-1024, ss = X(48) ‖ MLKEM-ss(32) per RFC 10024 §4.3 |
+| RC4 (BEP 9 obfuscation) | stream cipher | `src/crypto/ntx_rc4.c`, `ntx_pe.c:135–167`, `ntx_pe.h:38` | ❌ | DELETED — Task 10; REPLACED by AES-256-GCM record layer (NSEC) |
+| SHA-1 `S_KEY`/`SKEYPRO`/sync-hash | **KDF / handshake auth** (protection path — NOT the data-hash carve-out) | `src/proto/ntx_pe_vc.c:28–113` | ❌ | REPLACED: HKDF-SHA384 + HMAC-SHA384 confirm tags (NSEC, Task 10) |
+| Plaintext peer fallback (`--compat-peers`) | no crypto | `src/core/ntx_config.h:16`, `ntx_session_pe.c:69–94`, `ntx_pe.c:51` | ❌ | DELETED — Task 10 (flag becomes an error) |
+| NSEC (new): ML-KEM-1024 + P-384, ML-DSA-87 ephemeral, HKDF-SHA384, AES-256-GCM | KE / signature / KDF / AEAD | `src/proto/ntx_nsec.c` (Task 10) | ✅ | REPLACED (target state). **RESIDUAL note**: BitTorrent has no PKI — peers are unauthenticated-by-PKI; per-connection binding is via ephemeral ML-DSA-87 keys (same trust level as MSE, now quantum-safe). Listed in the mitigation table (audit doc, action 6) |
+
+## 7. uTP — `src/net/ntx_utp.c`, `ntx_utp_hdr.c`, `ntx_utp_cc.c`, `ntx_utp_sm.c`
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| none (16-bit conn ID from `ntx_rand_u32`) | transport | `ntx_utp.c:402,637` | ❌ (no crypto at all — plaintext UDP transport) | DELETED — Task 11 (incl. `USE_UTP` in `ntx_ext.c`, `test/fuzz/fuzz_utp.c`) |
+
+## 8. Tunnel proxy (`--tunnel`) — `src/net/ntx_tunnel.c`
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| AES-128-CTR | confidentiality (unauthenticated) | `ntx_tunnel.c:70,159,202–203` | ❌ (AES-128, CTR without AEAD) | **RESIDUAL** — not covered by plan Tasks 8–12; opt-in only (`cfg->tunnel_host`, `ntx_netx.c:415`). Escalated to controller (see audit doc action 6) |
+| HMAC-SHA1 frame MAC | integrity | `ntx_tunnel.c:49–75,154` | ❌ | RESIDUAL (same) |
+| SHA-1 over exchanged 16-byte nonces | KDF, unauthenticated "NTX1" handshake | `ntx_tunnel.c:187–196` | ❌ (no key exchange / no authentication) | RESIDUAL (same) |
+
+## 9. DHT (BEP 5) — `src/proto/ntx_dht*.c`
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| SHA-1 over IP‖port‖secret (announce tokens) | anti-spoof MAC | `ntx_dht_token.c:11–34` | ⚪ (DHT is outside the advisory's protocol set: TLS, IPsec, SSH, PKI, code signing, Wi-Fi, identity) | **RESIDUAL** with mitigation: token is a rate-limit hint, not a protection mechanism for confidential data; no plaintext *data channel* survives (peers only enter via NSEC). UDP, unauthenticated by BEP 5 design |
+| 160-bit node IDs, XOR distance | routing | `ntx_dht.c:73,128`, `ntx_dht_xor.h` | ⚪ | RESIDUAL (protocol format, not a protection path) |
+
+## 10. PEX (BEP 11) — `src/proto/ntx_pex.c`, `src/core/ntx_pex_tx.c`
+
+No algorithms of its own (pure bencode parse, `ntx_pex.h:10–19`). ⚪ Transport protection is
+inherited from the peer channel: MSE/RC4 today → **NSEC after Task 10**.
+
+## 11. Piece hashing, infohash, resume, BEP 52 — disk & data path
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| SHA-1 piece hashes | data-hash (integrity of torrent data) | `src/core/ntx_store.c:233`, `ntx_torrent.c:98,103` | 🟡 carve-out | KEPT — see carve-out rationale below |
+| SHA-1 infohash (v1) | data-hash (torrent identity from torrent file) | `ntx_torrent.c:174,657`, `ntx_session.c:286` | 🟡 carve-out | KEPT |
+| SHA-256 leaves/merkle root (v2 / BEP 52) | data-hash | `ntx_torrent.c:653`, `ntx_merkle.c:33–211`, `ntx_session_peer.c:461–479`, `ntx_share_meta.c:94–157`, `test/t_bep52_*.c` | 🟡 carve-out | KEPT |
+| AES-128-GCM (if any consumer survives Task 11) | AEAD | `src/crypto/ntx_aes.c` | ❌ | DELETED pending Task 12 deletion audit (grep-prove zero consumers) |
+
+### SHA-1 / SHA-256 data-hash carve-out (rationale)
+
+SHA-1 and SHA-256 survive **only** as BitTorrent *data* hashes: piece hashes, BEP 52 merkle
+leaves, and infohash bytes. These values are dictated by third-party `.torrent` files and the
+BT protocol wire format — they are content identifiers / integrity checks over torrent data,
+not a protection mechanism ntx chooses for confidentiality, authentication, or freshness.
+Changing them would break compatibility with every torrent in existence without raising
+security (an attacker who can forge a piece SHA-1 already controls the torrent source).
+Hard invariant (plan Review Focus): **SHA-1/SHA-256 must not appear in any handshake, KDF,
+signature, or AEAD path.** Enforced by the Task 11 grep gate and Task 13 inventory re-check;
+the only surviving SHA-1 consumers must be `ntx_store.c`, `ntx_torrent*.c`, `ntx_merkle.c`,
+`ntx_share_meta.c`, `ntx_session*.c` (data path) and `ntx_dht_token.c` (⚪ above).
+
+## 12. Release signing
+
+| Algorithm | Role | Where | Verdict | Action |
+|---|---|---|---|---|
+| none — no signing exists today (`Makefile` has no `sign` target; no `tools/ntx_sign.c`) | code signing | `Makefile`, `docs/releasing.md` | ❌ (unsigned distribution) | REPLACED/NEW: `tools/ntx_sign.c` with `mldsa87_sign` (deterministic, `rnd=NULL`), Makefile `ntx-sign`/`sign`/`verify-sig` — Task 12 |
+
+## 13. Entropy — `src/crypto/ntx_rng.c`
+
+`/dev/urandom` (`ntx_rng.c:47`) — OS entropy source, not a cryptographic algorithm. ✅ Kept.
+
+## Deleted-with-the-plan legacy primitives (file ledger)
+
+| File | Provides | Action |
+|---|---|---|
+| `src/crypto/ntx_rc4.c/.h` | RC4 (MSE/BEP9) | DELETED — Task 10 |
+| `src/crypto/ntx_dh.c/.h` | 768-bit FFDH | DELETED — Task 10 |
+| `src/proto/ntx_pe.c/.h`, `ntx_pe_vc.c` | MSE/PE handshake | DELETED — Task 10 |
+| `src/net/ntx_tls.c/.h` (1.2 path) | TLS 1.2 | DELETED — Task 11 (shared record helpers move to `ntx_tls_rec.c`) |
+| `src/crypto/ntx_rsa_pkcs1.c/.h` | RSA PKCS#1/PSS verify | DELETED — Task 11 |
+| `src/crypto/ntx_p256.c/.h` | P-256 ECDSA verify | DELETED — Task 11 |
+| `src/crypto/ntx_x25519.c`, `ntx_x25519_fe.c` + headers | X25519 | DELETED — Task 11 (after grep proves zero non-TLS consumers) |
+| `src/net/ntx_utp*.c` | uTP transport | DELETED — Task 11 |
+
+## New CNSA 2.0 primitives (Track A, Tasks 1–6)
+
+`src/crypto/ntx_sha512.c` (SHA-384/512), `ntx_sha3.c` (SHA3/SHAKE), `ntx_mlkem.c`
+(ML-KEM-1024), `ntx_mldsa.c` (ML-DSA-87), `ntx_p384.c` (P-384 ECDH), `ntx_aes.c`
+(+AES-256-GCM) — all KAT-tested (`test/t_sha512_kat.c`, `t_sha3_kat.c`, `t_mlkem_kat.c`,
+`t_mldsa_kat.c`, `t_p384_kat.c`, `t_aes256_gcm_kat.c`).
