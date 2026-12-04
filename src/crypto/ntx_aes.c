@@ -1,4 +1,5 @@
 #include "ntx_aes.h"
+#include "ntx_ct.h"
 #include <string.h>
 
 /* AES-128 with a 256-byte S-box table. Everything except the S-box lookup is free of
@@ -55,10 +56,11 @@ static void sub_shift(uint8_t t[16], const uint8_t s[16]) {
     t[12] = aes_sbox[s[12]]; t[13] = aes_sbox[s[1]];  t[14] = aes_sbox[s[6]];  t[15] = aes_sbox[s[11]];
 }
 
-static void aes_encrypt_block(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]) {
+/* rounds = 10 (AES-128), 12 (AES-192) or 14 (AES-256); rk holds (rounds+1)*16 bytes. */
+static void aes_encrypt_block_n(const uint8_t *rk, int rounds, const uint8_t in[16], uint8_t out[16]) {
     uint8_t st[16], t[16];
     for (int i = 0; i < 16; i++) st[i] = (uint8_t)(in[i] ^ rk[i]);
-    for (int round = 1; round < 10; round++) {
+    for (int round = 1; round < rounds; round++) {
         sub_shift(t, st);
         for (int c = 0; c < 4; c++) {
             uint8_t a0 = t[4 * c], a1 = t[4 * c + 1], a2 = t[4 * c + 2], a3 = t[4 * c + 3];
@@ -71,7 +73,34 @@ static void aes_encrypt_block(const uint8_t rk[176], const uint8_t in[16], uint8
         }
     }
     sub_shift(t, st);
-    for (int i = 0; i < 16; i++) out[i] = (uint8_t)(t[i] ^ rk[160 + i]);
+    for (int i = 0; i < 16; i++) out[i] = (uint8_t)(t[i] ^ rk[rounds * 16 + i]);
+}
+
+static void aes_encrypt_block(const uint8_t rk[176], const uint8_t in[16], uint8_t out[16]) {
+    aes_encrypt_block_n(rk, 10, in, out);
+}
+
+/* FIPS 197 key schedule, Nk = 8, Nr = 14 (AES-256): 60 words. */
+static void aes_key_expand256(const uint8_t key[32], uint8_t rk[240]) {
+    static const uint8_t rcon[7] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40};
+    memcpy(rk, key, 32);
+    for (int i = 8; i < 60; i++) {
+        uint8_t t[4];
+        memcpy(t, rk + 4 * (i - 1), 4);
+        if (i % 8 == 0) {
+            uint8_t tmp = t[0];
+            t[0] = (uint8_t)(aes_sbox[t[1]] ^ rcon[i / 8 - 1]);
+            t[1] = aes_sbox[t[2]];
+            t[2] = aes_sbox[t[3]];
+            t[3] = aes_sbox[tmp];
+        } else if (i % 8 == 4) {
+            t[0] = aes_sbox[t[0]];
+            t[1] = aes_sbox[t[1]];
+            t[2] = aes_sbox[t[2]];
+            t[3] = aes_sbox[t[3]];
+        }
+        for (int j = 0; j < 4; j++) rk[4 * i + j] = (uint8_t)(rk[4 * (i - 8) + j] ^ t[j]);
+    }
 }
 
 /* ---- CTR (64-bit big-endian counter in the low half; used by the tunnel) ---- */
@@ -230,27 +259,28 @@ static void gcm_j0(const uint8_t nonce[12], uint8_t j0[16]) {
 }
 
 /* out = in ^ keystream(J0+1, ...). in == out is fine (each block is read before it is written). */
-static void gcm_ctr(const ntx_aes128_gcm *g, const uint8_t nonce[12], const uint8_t *in, uint8_t *out, size_t n) {
+static void gcm_ctr(const uint8_t *rk, int rounds, const uint8_t nonce[12], const uint8_t *in,
+                    uint8_t *out, size_t n) {
     uint8_t ctr[16], ks[16];
     gcm_j0(nonce, ctr);
     for (size_t o = 0; o < n; o += 16) {
         gcm_inc32(ctr);
-        aes_encrypt_block(g->rk, ctr, ks);
+        aes_encrypt_block_n(rk, rounds, ctr, ks);
         size_t m = n - o < 16 ? n - o : 16;
         for (size_t i = 0; i < m; i++) out[o + i] = (uint8_t)(in[o + i] ^ ks[i]);
     }
 }
 
-static void gcm_tag(const ntx_aes128_gcm *g, const uint8_t nonce[12], const uint8_t *aad, size_t aadn,
-                    const uint8_t *ct, size_t n, uint8_t tag[16]) {
+static void gcm_tag(const uint8_t *rk, int rounds, const uint8_t h[16], const uint8_t nonce[12],
+                    const uint8_t *aad, size_t aadn, const uint8_t *ct, size_t n, uint8_t tag[16]) {
     ghash_t gh;
     uint8_t y[16], j0[16], e[16];
-    ghash_init(&gh, g->h);
+    ghash_init(&gh, h);
     ghash_update(&gh, aad, aadn);
     ghash_update(&gh, ct, n);
     ghash_final(&gh, aadn, n, y);
     gcm_j0(nonce, j0);
-    aes_encrypt_block(g->rk, j0, e);
+    aes_encrypt_block_n(rk, rounds, j0, e);
     for (int i = 0; i < 16; i++) tag[i] = (uint8_t)(y[i] ^ e[i]);
 }
 
@@ -268,8 +298,8 @@ int ntx_aes128_gcm_seal(const ntx_aes128_gcm *g, const uint8_t nonce[12],
 #if defined(__SIZEOF_SIZE_T__) && __SIZEOF_SIZE_T__ >= 8
     if ((uint64_t)n > GCM_MAX_BYTES) return 0;
 #endif
-    if (n) gcm_ctr(g, nonce, pt, ct, n);
-    gcm_tag(g, nonce, aad, aadn, ct, n, tag);
+    if (n) gcm_ctr(g->rk, 10, nonce, pt, ct, n);
+    gcm_tag(g->rk, 10, g->h, nonce, aad, aadn, ct, n, tag);
     return 1;
 }
 
@@ -284,10 +314,52 @@ int ntx_aes128_gcm_open(const ntx_aes128_gcm *g, const uint8_t nonce[12],
      * written, and pt == ct (in place) is safe because the tag is computed from ct before
      * ct is overwritten. */
     uint8_t t[16];
-    gcm_tag(g, nonce, aad, aadn, ct, n, t);
+    gcm_tag(g->rk, 10, g->h, nonce, aad, aadn, ct, n, t);
     uint8_t d = 0;
     for (int i = 0; i < 16; i++) d = (uint8_t)(d | (t[i] ^ tag[i]));
     if (d != 0) return 0;
-    if (n) gcm_ctr(g, nonce, ct, pt, n);
+    if (n) gcm_ctr(g->rk, 10, nonce, ct, pt, n);
     return 1;
+}
+
+/* ---- AES-256-GCM (SP 800-38D; FIPS 197 Nk=8/Nr=14) ---------------------------
+ * Shares the GHASH/CTR machinery with the 128-bit path above. Return convention
+ * (per the CNSA-2.0 task contract): 0 = success, nonzero = failure. On open
+ * failure out is zeroized. */
+
+void ntx_aes256_gcm_init(ntx_aes256_gcm *g, const uint8_t key[32]) {
+    aes_key_expand256(key, g->rk);
+    uint8_t z[16];
+    memset(z, 0, 16);
+    aes_encrypt_block_n(g->rk, 14, z, g->h);
+}
+
+int ntx_aes256_gcm_seal(const ntx_aes256_gcm *g, const uint8_t nonce[12],
+                        const uint8_t *aad, size_t alen,
+                        const uint8_t *in, size_t len, uint8_t *out, uint8_t tag[16]) {
+#if defined(__SIZEOF_SIZE_T__) && __SIZEOF_SIZE_T__ >= 8
+    if ((uint64_t)len > GCM_MAX_BYTES) return 1;
+#endif
+    if (len) gcm_ctr(g->rk, 14, nonce, in, out, len);
+    gcm_tag(g->rk, 14, g->h, nonce, aad, alen, out, len, tag);
+    return 0;
+}
+
+int ntx_aes256_gcm_open(const ntx_aes256_gcm *g, const uint8_t nonce[12],
+                        const uint8_t *aad, size_t alen,
+                        const uint8_t *in, size_t len, uint8_t *out, const uint8_t tag[16]) {
+#if defined(__SIZEOF_SIZE_T__) && __SIZEOF_SIZE_T__ >= 8
+    if ((uint64_t)len > GCM_MAX_BYTES) return 1;
+#endif
+    /* Authenticate first, decrypt only afterwards: unauthenticated plaintext is
+     * never written, and in place (in == out) the tag is computed from the
+     * ciphertext before it is overwritten. */
+    uint8_t t[16];
+    gcm_tag(g->rk, 14, g->h, nonce, aad, alen, in, len, t);
+    if (!ntx_ct_eq(t, tag, 16)) {
+        if (len) memset(out, 0, len);
+        return 1;
+    }
+    if (len) gcm_ctr(g->rk, 14, nonce, in, out, len);
+    return 0;
 }

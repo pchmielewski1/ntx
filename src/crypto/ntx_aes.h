@@ -36,4 +36,21 @@ int  ntx_aes128_gcm_open(const ntx_aes128_gcm *g, const uint8_t nonce[12],
                          const uint8_t *ct, size_t n,
                          uint8_t *pt, const uint8_t tag[16]);
 
+/* ---- AES-256-GCM (FIPS 197 Nk=8/Nr=14 + SP 800-38D, 96-bit IV, 128-bit tag) --
+ * CNSA 2.0 uses AES-256 for information protection. Same GHASH/CTR machinery as
+ * the 128-bit path above; same nonce-uniqueness contract.
+ * RETURN CONVENTION (differs from the 128-bit API): 0 on success, nonzero on
+ * failure. open verifies the tag (constant-time) BEFORE decrypting and, on
+ * authentication failure, zeroizes out[0..len) and returns nonzero. In-place
+ * operation (in == out) is allowed. len is limited to 2^36-32 bytes. */
+typedef struct { uint8_t rk[240]; uint8_t h[16]; } ntx_aes256_gcm; /* 15 round keys × 16 */
+
+void ntx_aes256_gcm_init(ntx_aes256_gcm *g, const uint8_t key[32]);
+int  ntx_aes256_gcm_seal(const ntx_aes256_gcm *g, const uint8_t nonce[12],
+                         const uint8_t *aad, size_t alen,
+                         const uint8_t *in, size_t len, uint8_t *out, uint8_t tag[16]);
+int  ntx_aes256_gcm_open(const ntx_aes256_gcm *g, const uint8_t nonce[12],
+                         const uint8_t *aad, size_t alen,
+                         const uint8_t *in, size_t len, uint8_t *out, const uint8_t tag[16]);
+
 #endif
