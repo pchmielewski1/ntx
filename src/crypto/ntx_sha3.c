@@ -5,7 +5,9 @@
 #include <assert.h>
 #include <string.h>
 
-#define ROL64(x, n) (((x) << (n)) | ((x) >> (64 - (n))))
+/* n must be in [1,63]; RHO table has a 0 entry (lane (0,0)), so guard it --
+ * a bare (x >> 64) would be UB. */
+#define ROL64(x, n) ((n) ? (((x) << (n)) | ((x) >> (64 - (n)))) : (x))
 
 /* Round constants derived from the FIPS 202 LFSR (x^8+x^6+x^5+x^4+1, 0x71). */
 static const uint64_t RC[24] = {
@@ -163,3 +165,8 @@ void ntx_shake128_oneshot(const void *in, size_t n, void *out, size_t outlen) {
   shake_final(&s);
   shake_squeeze(&s, out, outlen);
 }
+
+void ntx_shake128_init(ntx_shake *s) { shake_init(s, 200 - 2 * 16); /* 168 */ }
+void ntx_shake128_absorb(ntx_shake *s, const void *d, size_t n) { shake_absorb(s, d, n); }
+void ntx_shake128_final(ntx_shake *s) { shake_final(s); }
+void ntx_shake128_squeeze(ntx_shake *s, void *out, size_t n) { shake_squeeze(s, out, n); }
