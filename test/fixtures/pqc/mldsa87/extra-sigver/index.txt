@@ -1,0 +1,3 @@
+neg-flip-ct extra-sigver/neg-flip-ct-pk.bin extra-sigver/neg-flip-ct-msg.bin extra-sigver/neg-flip-ct-sig.bin 0
+neg-flip-msg extra-sigver/neg-flip-msg-pk.bin extra-sigver/neg-flip-msg-msg.bin extra-sigver/neg-flip-msg-sig.bin 0
+neg-flip-pk extra-sigver/neg-flip-pk-pk.bin extra-sigver/neg-flip-pk-msg.bin extra-sigver/neg-flip-pk-sig.bin 0

@@ -1,0 +1,15 @@
+sv-166 sigver/sv-166-pk.bin sigver/sv-166-msg.bin sigver/sv-166-sig.bin 0
+sv-167 sigver/sv-167-pk.bin sigver/sv-167-msg.bin sigver/sv-167-sig.bin 0
+sv-168 sigver/sv-168-pk.bin sigver/sv-168-msg.bin sigver/sv-168-sig.bin 0
+sv-169 sigver/sv-169-pk.bin sigver/sv-169-msg.bin sigver/sv-169-sig.bin 1
+sv-170 sigver/sv-170-pk.bin sigver/sv-170-msg.bin sigver/sv-170-sig.bin 0
+sv-171 sigver/sv-171-pk.bin sigver/sv-171-msg.bin sigver/sv-171-sig.bin 0
+sv-172 sigver/sv-172-pk.bin sigver/sv-172-msg.bin sigver/sv-172-sig.bin 0
+sv-173 sigver/sv-173-pk.bin sigver/sv-173-msg.bin sigver/sv-173-sig.bin 0
+sv-174 sigver/sv-174-pk.bin sigver/sv-174-msg.bin sigver/sv-174-sig.bin 1
+sv-175 sigver/sv-175-pk.bin sigver/sv-175-msg.bin sigver/sv-175-sig.bin 0
+sv-176 sigver/sv-176-pk.bin sigver/sv-176-msg.bin sigver/sv-176-sig.bin 0
+sv-177 sigver/sv-177-pk.bin sigver/sv-177-msg.bin sigver/sv-177-sig.bin 0
+sv-178 sigver/sv-178-pk.bin sigver/sv-178-msg.bin sigver/sv-178-sig.bin 1
+sv-179 sigver/sv-179-pk.bin sigver/sv-179-msg.bin sigver/sv-179-sig.bin 0
+sv-180 sigver/sv-180-pk.bin sigver/sv-180-msg.bin sigver/sv-180-sig.bin 0
