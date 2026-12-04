@@ -23,3 +23,26 @@ a missing fixture is a test failure.**
 - `mlkem1024/encap/index.txt`: `name m_hex ek_path ct_path ss_path`
 - `mlkem1024/decap/index.txt`: `name dk_path ct_path ss_path`
 - `mlkem1024/checkek/index.txt`: `name ek_path result`
+
+## p384 (P-384 ECDH, Task 5)
+
+- `p384/ecdh/vectors.txt`: `op priv_hex pub97_hex shared_hex want label`
+  (want=1 ⇒ exact shared X; want=0 ⇒ p384_ecdh must return -1 and zeroize).
+
+Source: `https://github.com/C2SP/wycheproof` (formerly `google/wycheproof`),
+commit `c0cfeee0654850a5f407628a00381e6e685227cd`,
+`testvectors_v1/ecdh_secp384r1_test.json` (965 accept / 22 reject vectors).
+
+ACVP-Server is **not** the source here: its gen-val KAS-ECC samples contain no
+P-384 vector sets (KAS-ECC-CDH-Component: P-192/K-163/B-163 only; KAS-ECC:
+P-224/P-521/Koblitz only — verified across releases through RELEASE/v1.1.0.44,
+commit `c719d09ba78c58c8a2083f0967c23fafb2e088bc`). The task brief allows
+"dual-verified static KATs" as the alternative; dual verification = wycheproof
+expected values + Go `crypto/ecdh` P-384 (FIPS 140-3 validated module) via
+`oracle_p384.go`, run by `gen_acvp_p384.py` at generation time.
+
+Skipped wycheproof vectors (documented, see gen script): 53 unencodable as a
+97-byte uncompressed point (compressed/short DER), 1 "acceptable" off-curve,
+6 "invalid" whose point is on-curve (they attack DER group parameters,
+invisible to the fixed-size `pub97` API). Vectors with expected shared secret
+0 are kept as want=0 rejections per RFC 10024.
