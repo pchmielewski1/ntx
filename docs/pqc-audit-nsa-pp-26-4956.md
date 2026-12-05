@@ -49,7 +49,7 @@ recorded as RESIDUAL with a mitigation, per advisory action 6.
 
 | Claim | Evidence | Status |
 |---|---|---|
-| Client validates ML-DSA-87 leaves: SPKI alg OID must be `id-ml-dsa-87` (2.16.840.1.101.3.4.3.19, RFC 9881); cert + CertificateVerify via `mldsa87_verify` | `t_tls13_cnsa_neg.c` OID gate, `t_tls13_pqc_handshake.c` (fixture ML-DSA cert) (Task 8 half: certverify + OID gate) | PENDING (Task 9) |
+| Client validates ML-DSA-87 leaves: SPKI alg OID must be `id-ml-dsa-87` (2.16.840.1.101.3.4.3.19, RFC 9881); cert + CertificateVerify via `mldsa87_verify` | `t_tls13_cnsa_neg.c` OID gate, `t_tls13_pqc_handshake.c` (fixture ML-DSA cert validated end-to-end vs the in-process CNSA server) | DONE (Task 9) |
 | Trust anchors = SHA-384 SPKI pins (replaces SHA-256 digest) | `ntx_tls13_cnsa_spki_sha384` + `t_tls13_cnsa.c` pin == SHA-384(SPKI); `scripts/pins/pins.py` SHA-384 migration, `make pins-check` | PENDING (Task 12) |
 | Provider roots not yet PQC: DoH pool (OpenDNS, LibreDNS, UncensoredDNS, DNSPod) and share-tracker pins serve RSA/ECDSA certs → pins are RESIDUAL and cannot be updated until providers serve ML-DSA certs; DoH **fails closed** (never plaintext DNS) | inventory §3/§5 RESIDUAL rows; `test/t_https_only.c` (no fallback path exists) | DONE (Task 7, design) / PENDING (Task 11, enforcement test) |
 

@@ -263,7 +263,13 @@ int pqc_tls_srv_accept(pqc_tls_srv *s, int fd, const pqc_tls_srv_cfg *cfg) {
             srv_random(d64, sizeof d64);
         } while (p384_keypair(s_priv, share, d64) != 0 && ++tries < 10);
         if (tries >= 10) return PQC_TLS_SRV_IO;
-        if (p384_ecdh(s_priv, s->client_ek, s->ss) != 0) return PQC_TLS_SRV_IO;
+        if (p384_ecdh(s_priv, s->client_ek, s->ss) != 0) {
+            /* RFC 9846 §4.2.8.2 / RFC 10024 §4.2: invalid ECDHE share ->
+             * illegal_parameter(47), same treatment as the ek check above */
+            ntx_wipe(s_priv, sizeof s_priv);
+            srv_send_alert(s, NTX_TLS13_ALERT_ILLEGAL_PARAMETER);
+            return PQC_TLS_SRV_ALERT47;
+        }
         ntx_wipe(s_priv, sizeof s_priv);
         if (cfg->mode == PQC_TLS_MODE_MLEK_BAD) {
             uint8_t xek[NTX_MLKEM1024_EK], xdk[NTX_MLKEM1024_DK], xd[64];

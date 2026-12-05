@@ -679,7 +679,25 @@ static uint8_t *ch_find_ext(uint8_t *ch, size_t chlen, uint16_t id, size_t *dlen
     return NULL;
 }
 
-static void run_bad_ch(const char *name, int case_id) {
+/* walk a key_share ext data (2-byte list len + entries), return the
+ * key_exchange bytes of the entry for `group` (and its length), or NULL */
+static uint8_t *ks_find_entry(uint8_t *d, size_t dl, uint16_t group, size_t *xlen) {
+    if (dl < 2 || ntx_wire_rd16(d) != dl - 2) return NULL;
+    size_t q = 2;
+    while (q + 4 <= dl) {
+        uint16_t g = ntx_wire_rd16(d + q);
+        size_t sl = ntx_wire_rd16(d + q + 2);
+        if (q + 4 + sl > dl) return NULL;
+        if (g == group) {
+            *xlen = sl;
+            return d + q + 4;
+        }
+        q += 4 + sl;
+    }
+    return NULL;
+}
+
+static void run_bad_ch(const char *name, int case_id, uint16_t srv_group) {
     int fds[2];
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair prof");
     int cfd = fds[0], sfd = fds[1];
@@ -733,6 +751,22 @@ static void run_bad_ch(const char *name, int case_id) {
         tamper_ok = d && dl >= 6;
         if (tamper_ok) ntx_wire_wr16(d + 2 + 2, NTX_MLKEM1024_EK - 1);
         break;
+    case 6: { /* 0x11ED share: ECDHE point tag != 0x04 (RFC 9846 §4.2.8.2 -> 47) */
+        size_t xl = 0;
+        d = ch_find_ext(ch, n, 0x0033, &dl);
+        uint8_t *x = d ? ks_find_entry(d, dl, NTX_TLS13_GROUP_SECP384R1_MLKEM1024, &xl) : NULL;
+        tamper_ok = x && xl == 97u + NTX_MLKEM1024_EK;
+        if (tamper_ok) x[0] = 0x05; /* not the uncompressed-point tag */
+        break;
+    }
+    case 7: { /* 0x11ED share: ECDHE X = 0xFF..FF >= p (out of range -> 47) */
+        size_t xl = 0;
+        d = ch_find_ext(ch, n, 0x0033, &dl);
+        uint8_t *x = d ? ks_find_entry(d, dl, NTX_TLS13_GROUP_SECP384R1_MLKEM1024, &xl) : NULL;
+        tamper_ok = x && xl == 97u + NTX_MLKEM1024_EK;
+        if (tamper_ok) memset(x + 1, 0xFF, 48); /* tag stays 0x04, X >= p */
+        break;
+    }
     default:
         tamper_ok = 0;
     }
@@ -742,7 +776,7 @@ static void run_bad_ch(const char *name, int case_id) {
 
     pqc_tls_srv_cfg cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.group = NTX_TLS13_GROUP_MLKEM1024;
+    cfg.group = srv_group;
     cfg.mode = PQC_TLS_MODE_NORMAL;
     cfg.pk = g_pk;
     cfg.sk = g_sk;
@@ -757,12 +791,18 @@ static void run_bad_ch(const char *name, int case_id) {
 }
 
 static void test_server_profile(void) {
-    run_bad_ch("CH suite 0x1301 -> alert 47", 0);
-    run_bad_ch("CH group x25519 -> alert 47", 1);
-    run_bad_ch("CH sigalgs no 0x0906 -> alert 47", 2);
-    run_bad_ch("CH early_data -> alert 47", 3);
-    run_bad_ch("CH supported_versions 0x0303 -> alert 47", 4);
-    run_bad_ch("CH key_share len 1567 -> alert 47", 5);
+    run_bad_ch("CH suite 0x1301 -> alert 47", 0, NTX_TLS13_GROUP_MLKEM1024);
+    run_bad_ch("CH group x25519 -> alert 47", 1, NTX_TLS13_GROUP_MLKEM1024);
+    run_bad_ch("CH sigalgs no 0x0906 -> alert 47", 2, NTX_TLS13_GROUP_MLKEM1024);
+    run_bad_ch("CH early_data -> alert 47", 3, NTX_TLS13_GROUP_MLKEM1024);
+    run_bad_ch("CH supported_versions 0x0303 -> alert 47", 4, NTX_TLS13_GROUP_MLKEM1024);
+    run_bad_ch("CH key_share len 1567 -> alert 47", 5, NTX_TLS13_GROUP_MLKEM1024);
+    /* RFC 10024 §4.2 / RFC 9846 §4.2.8.2: invalid ECDHE share on the hybrid
+     * path -> illegal_parameter(47) (server selects 0x11ED so p384_ecdh runs) */
+    run_bad_ch("CH 0x11ED ecdhe tag != 0x04 -> alert 47", 6,
+               NTX_TLS13_GROUP_SECP384R1_MLKEM1024);
+    run_bad_ch("CH 0x11ED ecdhe X >= p -> alert 47", 7,
+               NTX_TLS13_GROUP_SECP384R1_MLKEM1024);
     printf("PASS server CNSA profile §5 CH enforcement (alert 47)\n");
 }
 
