@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#define NTX_WITH_SHA384 1 /* compile the SHA-384 sections of ntx_hmac.c / ntx_hkdf.c (ntx_sha512.c included below) */
+
 #include "../src/crypto/ntx_hkdf.c"
 #include "../src/crypto/ntx_hmac.c"
 #include "../src/crypto/ntx_sha1.c"

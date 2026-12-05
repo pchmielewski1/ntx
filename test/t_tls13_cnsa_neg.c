@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#define NTX_WITH_SHA384 1 /* compile the SHA-384 sections of ntx_hmac.c / ntx_hkdf.c and the CNSA section of ntx_tls13.c (ntx_sha512.c included below) */
+
 /* The in-tree units use colliding file-scope names (Q, K, N, ZT, P, ...);
  * isolate each include with #undef / #define renames. */
 #include "../src/crypto/ntx_sha3.c"

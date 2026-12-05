@@ -497,7 +497,16 @@ int ntx_tls13_parse_key_update(const uint8_t *msg, size_t len, int *request_upda
     return 0;
 }
 
-/* ==== CNSA 2.0 TLS 1.3 profile (draft-becker-cnsa2-tls-profile-06, RFC 10024) */
+/* ==== CNSA 2.0 TLS 1.3 profile (draft-becker-cnsa2-tls-profile-06, RFC 10024)
+ *
+ * Gated behind NTX_WITH_SHA384 together with the SHA-384 sections of
+ * ntx_hmac.c / ntx_hkdf.c: this code needs the HMAC/HKDF-SHA-384 primitives
+ * from ntx_sha512.c, which the unity test TUs and fuzz targets including this
+ * file do not link. Consumers that also include ntx_sha512.c (the CNSA TLS
+ * tests; the Task 9-11 driver will when it rewires the live handshake) define
+ * the macro before including this file; ntx_tls13.h declares the API either
+ * way. */
+#ifdef NTX_WITH_SHA384
 
 /* id-ml-dsa-87 = 2.16.840.1.101.3.4.3.19 (RFC 9881), DER-encoded as a complete
  * AlgorithmIdentifier with absent parameters: SEQUENCE(11) { OID(9) }. */
@@ -953,3 +962,5 @@ int ntx_tls13_cnsa_finished_verify(const uint8_t *msg, size_t len,
     memset(expect, 0, sizeof expect);
     return ok ? 0 : -1;
 }
+
+#endif /* NTX_WITH_SHA384 */

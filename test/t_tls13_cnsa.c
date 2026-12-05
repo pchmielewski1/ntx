@@ -13,12 +13,16 @@
  *     no early_data (§12);
  *   - RFC 10024 §4: key_share entries 1568 B (ek) and 1665 B
  *     (0x04||X||Y || ek) respectively.
- * Key-schedule / HKDF / record vectors were computed with an independent
- * implementation (CPython hashlib/hmac + cryptography) — see task-8-report.md.
+ * Key-schedule / HKDF vectors were computed with an independent implementation
+ * (CPython hashlib/hmac); the AES-256-GCM record-layer vectors were generated
+ * with pycryptodome and cross-checked byte-for-byte against the repo's own
+ * NIST-verified ntx_aes256_gcm — see task-8-report.md "Deviations".
  */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+
+#define NTX_WITH_SHA384 1 /* compile the SHA-384 sections of ntx_hmac.c / ntx_hkdf.c and the CNSA section of ntx_tls13.c (ntx_sha512.c included below) */
 
 /* The in-tree units use colliding file-scope names (Q, K, N, ZT, P, ...);
  * isolate each include with #undef / #define renames. */

@@ -2,7 +2,6 @@
 #include "ntx_ct.h"
 #include "ntx_sha1.h"
 #include "ntx_sha256.h"
-#include "ntx_sha512.h"
 #include <string.h>
 
 /* The key block is K (zero padded to 64 bytes) or H(K) for keys longer than 64 bytes. */
@@ -68,7 +67,14 @@ void ntx_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n,
     ntx_hmac_sha256_final(&c, out);
 }
 
-/* ---- SHA-384, block size 128 (FIPS 180-4 / RFC 2104 / RFC 9846 KDF path) --- */
+/* ---- SHA-384, block size 128 (FIPS 180-4 / RFC 2104 / RFC 9846 KDF path) ---
+ * Gated: the implementation pulls ntx_sha512_update/final + ntx_sha384_* from
+ * ntx_sha512.c, which the unity test TUs and fuzz targets that include this
+ * file do not link. Consumers that also include ntx_sha512.c (the CNSA TLS
+ * tests, and the Task 9-11 TLS driver when it lands) define NTX_WITH_SHA384
+ * before including this file; ntx_hmac.h declares the API either way. */
+#ifdef NTX_WITH_SHA384
+#include "ntx_sha512.h"
 
 void ntx_hmac_sha384_init(ntx_hmac_sha384_ctx *c, const uint8_t *key, size_t klen) {
     uint8_t k[128], pad[128];
@@ -106,3 +112,4 @@ void ntx_hmac_sha384(const uint8_t *key, size_t klen, const void *msg, size_t n,
     ntx_hmac_sha384_update(&c, msg, n);
     ntx_hmac_sha384_final(&c, out);
 }
+#endif /* NTX_WITH_SHA384 */

@@ -24,7 +24,10 @@ void ntx_hmac_sha256_final(ntx_hmac_sha256_ctx *c, uint8_t out[32]);
 
 /* ---- SHA-384 (block size 128) — CNSA 2.0 TLS 1.3 profile (Task 8). Same
  * semantics as the SHA-256 trio above; keys longer than 128 B are hashed with
- * SHA-384 first. The SHA-256 APIs above are byte-for-byte unchanged. */
+ * SHA-384 first. The SHA-256 APIs above are byte-for-byte unchanged.
+ * The implementations in ntx_hmac.c compile only when NTX_WITH_SHA384 is
+ * defined (they need the ntx_sha512.c primitives); unity consumers must also
+ * include ntx_sha512.c and define the macro before including ntx_hmac.c. */
 void ntx_hmac_sha384(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[48]);
 
 typedef struct {

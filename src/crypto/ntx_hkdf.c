@@ -41,7 +41,12 @@ int ntx_hkdf_expand(const uint8_t prk[32], const uint8_t *info, size_t info_len,
     return 0;
 }
 
-/* ---- SHA-384 (HashLen = 48) ---------------------------------------------- */
+/* ---- SHA-384 (HashLen = 48) -----------------------------------------------
+ * Gated with the same NTX_WITH_SHA384 flag as the ntx_hmac.c SHA-384 section
+ * (this code calls ntx_hmac_sha384*, which needs the ntx_sha512.c primitives).
+ * Consumers that include ntx_sha512.c define the macro; ntx_hkdf.h declares
+ * the API either way. */
+#ifdef NTX_WITH_SHA384
 
 void ntx_hkdf_extract_sha384(const uint8_t *salt, size_t salt_len,
                              const uint8_t *ikm, size_t ikm_len, uint8_t prk[48]) {
@@ -80,3 +85,4 @@ int ntx_hkdf_expand_sha384(const uint8_t prk[48], const uint8_t *info, size_t in
     ntx_wipe(&base, sizeof base);
     return 0;
 }
+#endif /* NTX_WITH_SHA384 */

@@ -150,6 +150,10 @@ int ntx_tls13_parse_key_update(const uint8_t *msg, size_t len, int *request_upda
  * hash is SHA-384 (RFC 9846 §7.1); early_data MUST NOT be offered or accepted;
  * TLS < 1.3 MUST NOT be negotiated. Everything else on the wire -> abort.
  * Pure (memory in, memory out); the driver / socket I/O stays in ntx_tls.c.
+ * The implementations in ntx_tls13.c compile only when NTX_WITH_SHA384 is
+ * defined, together with the gated SHA-384 sections of ntx_hmac.c /
+ * ntx_hkdf.c; unity consumers must also include ntx_sha512.c and define the
+ * macro before including those files.
  */
 
 #include "../crypto/ntx_mlkem.h"
