@@ -6,6 +6,11 @@ LDFLAGS ?= -Wl,--gc-sections
 # + bounds-checked libc string functions.
 HARDEN_CFLAGS ?= -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -fPIE
 HARDEN_LDFLAGS ?= -pie -Wl,-z,relro,-z,now,-z,noexecstack
+# Production src/ compile flag for the SHA-384 code sections (ntx_hmac.c / ntx_hkdf.c /
+# ntx_tls13.c are gated all-or-nothing per TU, Task 8 macro contract). NSEC's KDF is
+# HKDF/HMAC-SHA384, so the shipped binary must carry those symbols even though the
+# unity test TUs define the macro themselves before including the gated .c files.
+PQC_CFLAGS ?= -DNTX_WITH_SHA384
 LDLIBS := -lm
 SRCS := $(shell find src -name '*.c')
 # Release builds set the version from the git tag: make ntx NTX_VERSION=1.2.3 (default: see src/core/ntx_config.h).
@@ -24,16 +29,16 @@ pins-update: ; @$(PINS) update
 # Test build: -DNTX_SHARE_TRACKERS_INC replaces the table (Task 1 hook) and the
 # .inc prints the banner below, so a stray test binary cannot pass for a release.
 SHARETEST_INC := $(CURDIR)/scripts/pins/sharetest_trackers.inc
-ntx-sharetest: $(SRCS) $(SHARETEST_INC) ; $(CC) $(CFLAGS) $(HARDEN_CFLAGS) $(VERSION_DEFINE) -DNTX_SHARE_TRACKERS_INC='"$(SHARETEST_INC)"' -o $@ $(SRCS) $(LDFLAGS) $(HARDEN_LDFLAGS) $(LDLIBS)
+ntx-sharetest: $(SRCS) $(SHARETEST_INC) ; $(CC) $(CFLAGS) $(PQC_CFLAGS) $(HARDEN_CFLAGS) $(VERSION_DEFINE) -DNTX_SHARE_TRACKERS_INC='"$(SHARETEST_INC)"' -o $@ $(SRCS) $(LDFLAGS) $(HARDEN_LDFLAGS) $(LDLIBS)
 
-ntx: $(SRCS) ; $(CC) $(CFLAGS) $(HARDEN_CFLAGS) $(VERSION_DEFINE) -o $@ $(SRCS) $(LDFLAGS) $(HARDEN_LDFLAGS) $(LDLIBS)
+ntx: $(SRCS) ; $(CC) $(CFLAGS) $(PQC_CFLAGS) $(HARDEN_CFLAGS) $(VERSION_DEFINE) -o $@ $(SRCS) $(LDFLAGS) $(HARDEN_LDFLAGS) $(LDLIBS)
 # Mirrors the `static` target precedent for -static musl: HARDEN_CFLAGS compile mitigations
 # (-fstack-protector-strong, _FORTIFY_SOURCE=2, -fPIE) are KEPT; only the PIE *link* flag (-pie)
 # is dropped (impossible for a static binary); relro/now/noexecstack link flags are kept.
-mips: $(SRCS) ; $(MIPS_CC) $(CFLAGS) $(HARDEN_CFLAGS) -static $(VERSION_DEFINE) -o ntx-mipsel $(SRCS) $(LDFLAGS) -Wl,-z,relro,-z,now,-z,noexecstack $(LDLIBS)
+mips: $(SRCS) ; $(MIPS_CC) $(CFLAGS) $(PQC_CFLAGS) $(HARDEN_CFLAGS) -static $(VERSION_DEFINE) -o ntx-mipsel $(SRCS) $(LDFLAGS) -Wl,-z,relro,-z,now,-z,noexecstack $(LDLIBS)
 # riscv64 (glibc, dynamic) keeps every hardening flag of `ntx` and writes its own file, so the native ./ntx is
 # never rebuilt. Always rebuilds (like `mips`); the riscv check targets below must not depend on it.
-riscv: $(SRCS) ; $(RISCV_CC) $(CFLAGS) $(HARDEN_CFLAGS) $(VERSION_DEFINE) -o ntx-riscv64 $(SRCS) $(LDFLAGS) $(HARDEN_LDFLAGS) $(LDLIBS)
+riscv: $(SRCS) ; $(RISCV_CC) $(CFLAGS) $(PQC_CFLAGS) $(HARDEN_CFLAGS) $(VERSION_DEFINE) -o ntx-riscv64 $(SRCS) $(LDFLAGS) $(HARDEN_LDFLAGS) $(LDLIBS)
 all: ntx
 probe: test/trk_http_probe.c src/proto/ntx_http.c src/proto/ntx_tracker.c src/proto/ntx_bencode.c src/net/ntx_sock.c src/net/ntx_addr.c src/net/ntx_proxy.c src/proto/ntx_doh.c src/proto/ntx_h2.c src/net/ntx_tls.c src/net/ntx_tls_rec.c src/ui/ntx_diag.c src/crypto/ntx_sha1.c src/crypto/ntx_sha256.c src/crypto/ntx_hmac.c src/crypto/ntx_aes.c src/crypto/ntx_rng.c src/crypto/ntx_x25519_fe.c src/crypto/ntx_x25519.c src/crypto/ntx_bignum.c src/crypto/ntx_rsa_pkcs1.c src/crypto/ntx_p256.c src/proto/ntx_http_url.c src/proto/ntx_https.c src/proto/ntx_https_pin.c src/crypto/ntx_hkdf.c src/net/ntx_tls13.c
 	$(CC) $(CFLAGS) -I. -o trk_http_probe test/trk_http_probe.c src/proto/ntx_http.c src/proto/ntx_tracker.c src/proto/ntx_bencode.c src/net/ntx_sock.c src/net/ntx_addr.c src/net/ntx_proxy.c src/proto/ntx_doh.c src/proto/ntx_h2.c src/net/ntx_tls.c src/net/ntx_tls_rec.c src/ui/ntx_diag.c src/crypto/ntx_sha1.c src/crypto/ntx_sha256.c src/crypto/ntx_hmac.c src/crypto/ntx_aes.c src/crypto/ntx_rng.c src/crypto/ntx_x25519_fe.c src/crypto/ntx_x25519.c src/crypto/ntx_bignum.c src/crypto/ntx_rsa_pkcs1.c src/crypto/ntx_p256.c src/proto/ntx_http_url.c src/proto/ntx_https.c src/proto/ntx_https_pin.c src/crypto/ntx_hkdf.c src/net/ntx_tls13.c $(LDFLAGS) $(LDLIBS)
