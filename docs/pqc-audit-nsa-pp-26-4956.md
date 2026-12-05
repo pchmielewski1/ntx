@@ -37,9 +37,9 @@ recorded as RESIDUAL with a mitigation, per advisory action 6.
 | Only `TLS_AES_256_GCM_SHA384` (`0x1302`), first and only suite | `test/t_tls13_cnsa.c` golden CH bytes | DONE (Task 8) |
 | Key establishment: client offers `MLKEM1024` `0x0202` first, `SecP384r1MLKEM1024` `0x11ED` second (RFC 10024 §7.3); anything else on the wire → abort | `t_tls13_cnsa.c` (group order, share lengths 1568/1665), `t_tls13_cnsa_neg.c` (`0x001d`/`0x11EB`/`0x11EC` → `illegal_parameter`) | DONE (Task 8) |
 | Signature algorithms: only `ML-DSA-87` `0x0906`; non-ML-DSA SPKI / bad OID aborts before signature math | `t_tls13_cnsa_neg.c` (`0x0403` reject, OID gate) | DONE (Task 8) |
-| TLS < 1.3 never negotiated; `early_data` never offered/accepted | `t_tls13_cnsa.c` (no early_data, supported_versions `[0x0304]`), `t_tls13_pqc_handshake.c MODE_TLS12` (Task 8 half: golden CH + SH V12/HRR rejection) | PENDING (Task 9) |
+| TLS < 1.3 never negotiated; `early_data` never offered/accepted | `t_tls13_cnsa.c` (no early_data, supported_versions `[0x0304]`), `t_tls13_pqc_handshake.c` (`MODE_TLS12` SH-without-supported_versions -> client abort; server CH enforcement rejects `early_data`/`0x0303` offers with alert 47) | DONE (Task 9) |
 | Weak classical options removed from the tree (TLS 1.2 file, RSA, P-256, X25519, RC4, uTP deleted, not disabled) | Task 11 grep gate over `src/` (`rc4|tls12|0x1301|x25519|p256|rsa|utp` → only documented carve-outs), commit size delta | PENDING (Task 11) |
-| Full handshake validated against an in-process CNSA server | `test/t_tls13_pqc_handshake.c` (roundtrip + negative modes) | PENDING (Task 9) |
+| Full handshake validated against an in-process CNSA server | `test/t_tls13_pqc_handshake.c` (socketpair loopback vs `test/support/pqc_tls_server.c`: full handshake both groups 0x0202/0x11ED, AES-256-GCM app roundtrip both directions + seq continuity, negative modes TLS12/BAD_FINISHED/BAD_CV/WRONG_GROUP(0x11EB->alert 47)/MLEK_BAD (FIPS 203 implicit rejection, clean death), server profile §5 alert 47; ML-DSA-87 identity fixtures `test/fixtures/pqc/tls/`) | DONE (Task 9) |
 | Servers that cannot do TLS 1.3 recorded in mitigation plan | DoH pool + tracker pins rows, inventory §3/§4/§5 | DONE (Task 7) — provider side tracked under Action 6 |
 
 ## Action 3 — Stand up PQC certificate authorities and roots trust
