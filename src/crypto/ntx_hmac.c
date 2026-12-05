@@ -2,6 +2,7 @@
 #include "ntx_ct.h"
 #include "ntx_sha1.h"
 #include "ntx_sha256.h"
+#include "ntx_sha512.h"
 #include <string.h>
 
 /* The key block is K (zero padded to 64 bytes) or H(K) for keys longer than 64 bytes. */
@@ -65,4 +66,43 @@ void ntx_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n,
     ntx_hmac_sha256_init(&c, key, klen);
     ntx_hmac_sha256_update(&c, msg, n);
     ntx_hmac_sha256_final(&c, out);
+}
+
+/* ---- SHA-384, block size 128 (FIPS 180-4 / RFC 2104 / RFC 9846 KDF path) --- */
+
+void ntx_hmac_sha384_init(ntx_hmac_sha384_ctx *c, const uint8_t *key, size_t klen) {
+    uint8_t k[128], pad[128];
+    memset(k, 0, sizeof k);
+    if (klen > 128) ntx_sha384_oneshot(key, klen, k); /* 48 bytes, rest stays zero */
+    else if (klen) memcpy(k, key, klen);
+
+    for (int i = 0; i < 128; i++) pad[i] = (uint8_t)(k[i] ^ 0x36);
+    ntx_sha384_init(&c->in);
+    ntx_sha512_update(&c->in, pad, 128);
+    for (int i = 0; i < 128; i++) pad[i] = (uint8_t)(k[i] ^ 0x5C);
+    ntx_sha384_init(&c->out);
+    ntx_sha512_update(&c->out, pad, 128);
+
+    ntx_wipe(k, sizeof k);
+    ntx_wipe(pad, sizeof pad);
+}
+
+void ntx_hmac_sha384_update(ntx_hmac_sha384_ctx *c, const void *msg, size_t n) {
+    ntx_sha512_update(&c->in, msg, n);
+}
+
+void ntx_hmac_sha384_final(ntx_hmac_sha384_ctx *c, uint8_t out[48]) {
+    uint8_t inner[48];
+    ntx_sha512_final(&c->in, inner);
+    ntx_sha512_update(&c->out, inner, 48);
+    ntx_sha512_final(&c->out, out);
+    ntx_wipe(inner, sizeof inner);
+    ntx_wipe(c, sizeof *c);
+}
+
+void ntx_hmac_sha384(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[48]) {
+    ntx_hmac_sha384_ctx c;
+    ntx_hmac_sha384_init(&c, key, klen);
+    ntx_hmac_sha384_update(&c, msg, n);
+    ntx_hmac_sha384_final(&c, out);
 }

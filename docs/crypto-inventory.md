@@ -17,7 +17,7 @@ RESIDUAL (cannot be remediated now; mitigation stated).
 |---|---|---|---|---|
 | X25519 (`0x001d`) | key establishment | `ntx_tls13.c:287,306` (CH supported_groups + key_share), `src/crypto/ntx_x25519.c` | ❌ (EdDSA/X25519 not CNSA-approved) | REPLACED: groups `[0x0202 MLKEM1024, 0x11ED SecP384r1MLKEM1024]` in that order — Task 8 |
 | `TLS_AES_128_GCM_SHA256` (`0x1301`) | AEAD suite / transcript hash | `ntx_tls13.c:269` (only suite offered), `ntx_tls.c:72` | ❌ (AES-128, SHA-256) | REPLACED: only `0x1302 TLS_AES_256_GCM_SHA384`, MUST be first — Task 8 |
-| ECDSA secp256r1 (`0x0403`), RSA-PSS-RSAE-SHA-256 (`0x0804`) | signature (CertificateVerify) | `ntx_tls13.c:293` (sigalgs), `:461,467` (verify via `ntx_p256.c`, `ntx_rsa_pkcs1.c`) | ❌ (P-256 ECDSA, RSA) | REPLACED: only `ML-DSA-87` `0x0906` (FIPS 204 sizes: pk 4627 B, sk 4896 B, sig 4627 B) — Task 8 |
+| ECDSA secp256r1 (`0x0403`), RSA-PSS-RSAE-SHA-256 (`0x0804`) | signature (CertificateVerify) | `ntx_tls13.c:293` (sigalgs), `:461,467` (verify via `ntx_p256.c`, `ntx_rsa_pkcs1.c`) | ❌ (P-256 ECDSA, RSA) | REPLACED: only `ML-DSA-87` `0x0906` (FIPS 204 sizes: pk 2592 B, sk 4896 B, sig 4627 B) — Task 8 |
 | HKDF/HMAC-SHA-256 key schedule | KDF | `ntx_tls13.c:28–133`, `src/crypto/ntx_hkdf.c`, `ntx_hmac.c` | ❌ (SHA-256) | REPLACED: HKDF/HMAC-SHA-384 — Task 8 |
 | AES-128-GCM record layer | AEAD | `ntx_tls13_dir_seal/open` (`ntx_tls13.c:148,174`) over `src/crypto/ntx_aes.c` | ❌ (128-bit key) | REPLACED: AES-256-GCM (`ntx_aes256_gcm_*`, Task 6) wired in Task 8 |
 | SHA-256 SPKI pin digest | certificate pinning | `ntx_tls.c:136` `ntx_tls_spki_sha256` | ❌ (SHA-256) | REPLACED: SHA-384 over SPKI DER — Task 8 (pins tooling Task 12) |
@@ -62,7 +62,7 @@ RESIDUAL (cannot be remediated now; mitigation stated).
 | RC4 (BEP 9 obfuscation) | stream cipher | `src/crypto/ntx_rc4.c`, `ntx_pe.c:135–167`, `ntx_pe.h:38` | ❌ | DELETED — Task 10; REPLACED by AES-256-GCM record layer (NSEC) |
 | SHA-1 `S_KEY`/`SKEYPRO`/sync-hash | **KDF / handshake auth** (protection path — NOT the data-hash carve-out) | `src/proto/ntx_pe_vc.c:28–113` | ❌ | REPLACED: HKDF-SHA384 + HMAC-SHA384 confirm tags (NSEC, Task 10) |
 | Plaintext peer fallback (`--compat-peers`) | no crypto | `src/core/ntx_config.h:16`, `ntx_session_pe.c:69–94`, `ntx_pe.c:51` | ❌ | DELETED — Task 10 (flag becomes an error) |
-| NSEC (new): fixed group `0x11ED` + fixed suite `0x1302`; ML-KEM-1024 + P-384, ML-DSA-87 ephemeral (pk 4627 B, sk 4896 B, sig 4627 B), HKDF-SHA384, AES-256-GCM | KE / signature / KDF / AEAD | `src/proto/ntx_nsec.c` (Task 10) | ✅ | REPLACED (target state). **RESIDUAL note**: BitTorrent has no PKI — peers are unauthenticated-by-PKI; per-connection binding is via ephemeral ML-DSA-87 keys (same trust level as MSE, now quantum-safe). Listed in the mitigation table (audit doc, action 6) |
+| NSEC (new): fixed group `0x11ED` + fixed suite `0x1302`; ML-KEM-1024 + P-384, ML-DSA-87 ephemeral (pk 2592 B, sk 4896 B, sig 4627 B), HKDF-SHA384, AES-256-GCM | KE / signature / KDF / AEAD | `src/proto/ntx_nsec.c` (Task 10) | ✅ | REPLACED (target state). **RESIDUAL note**: BitTorrent has no PKI — peers are unauthenticated-by-PKI; per-connection binding is via ephemeral ML-DSA-87 keys (same trust level as MSE, now quantum-safe). Listed in the mitigation table (audit doc, action 6) |
 
 ## 7. uTP — `src/net/ntx_utp.c`, `ntx_utp_hdr.c`, `ntx_utp_cc.c`, `ntx_utp_sm.c`
 

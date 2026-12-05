@@ -16,4 +16,15 @@ void ntx_hkdf_extract(const uint8_t *salt, size_t salt_len,
 int ntx_hkdf_expand(const uint8_t prk[32], const uint8_t *info, size_t info_len,
                     size_t L, uint8_t *okm);
 
+/* ---- SHA-384 siblings (CNSA 2.0 TLS 1.3 profile, Task 8; RFC 5869 with
+ * Hash = SHA-384, HashLen = 48). Same semantics as above. ------------------ */
+
+/* PRK = HMAC-SHA384(salt, IKM); RFC 5869 §2.2. salt NULL/0 → 48×0x00. */
+void ntx_hkdf_extract_sha384(const uint8_t *salt, size_t salt_len,
+                             const uint8_t *ikm, size_t ikm_len, uint8_t prk[48]);
+
+#define NTX_HKDF_SHA384_MAX_OKM (255u * 48u)
+int ntx_hkdf_expand_sha384(const uint8_t prk[48], const uint8_t *info, size_t info_len,
+                           size_t okm_len, uint8_t *okm);
+
 #endif

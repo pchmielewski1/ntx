@@ -1,7 +1,8 @@
 # PQC audit — NSA CSA advisory PP-26-4956
 
 Track closure document for the ntx PQC/CNSA-2.0 transition
-(plan: [`superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md`](superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md);
+(plan: [`superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md`](superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md)
+— Status ledger + Tasks 3–6 / 8–13 / **11b** refined 2026-12-03 without reopening DONE Tasks 1–2–7;
 advisory text: [`nsa-pqc-advisory-pp-26-4956.md`](nsa-pqc-advisory-pp-26-4956.md)).
 
 One section per advisory **Immediate Action 1–6**. Evidence lines are filled as the
@@ -33,10 +34,10 @@ recorded as RESIDUAL with a mitigation, per advisory action 6.
 
 | Claim | Evidence | Status |
 |---|---|---|
-| Only `TLS_AES_256_GCM_SHA384` (`0x1302`), first and only suite | `test/t_tls13_cnsa.c` golden CH bytes | PENDING (Task 8) |
-| Key establishment: client offers `MLKEM1024` `0x0202` first, `SecP384r1MLKEM1024` `0x11ED` second (RFC 10024 §7.3); anything else on the wire → abort | `t_tls13_cnsa.c` (group order, share lengths 1568/1665), `t_tls13_cnsa_neg.c` (`0x001d`/`0x11EB`/`0x11EC` → `illegal_parameter`) | PENDING (Task 8) |
-| Signature algorithms: only `ML-DSA-87` `0x0906`; non-ML-DSA SPKI / bad OID aborts before signature math | `t_tls13_cnsa_neg.c` (`0x0403` reject, OID gate) | PENDING (Task 8) |
-| TLS < 1.3 never negotiated; `early_data` never offered/accepted | `t_tls13_cnsa.c` (no early_data, supported_versions `[0x0304]`), `t_tls13_pqc_handshake.c MODE_TLS12` | PENDING (Tasks 8, 9) |
+| Only `TLS_AES_256_GCM_SHA384` (`0x1302`), first and only suite | `test/t_tls13_cnsa.c` golden CH bytes | DONE (Task 8) |
+| Key establishment: client offers `MLKEM1024` `0x0202` first, `SecP384r1MLKEM1024` `0x11ED` second (RFC 10024 §7.3); anything else on the wire → abort | `t_tls13_cnsa.c` (group order, share lengths 1568/1665), `t_tls13_cnsa_neg.c` (`0x001d`/`0x11EB`/`0x11EC` → `illegal_parameter`) | DONE (Task 8) |
+| Signature algorithms: only `ML-DSA-87` `0x0906`; non-ML-DSA SPKI / bad OID aborts before signature math | `t_tls13_cnsa_neg.c` (`0x0403` reject, OID gate) | DONE (Task 8) |
+| TLS < 1.3 never negotiated; `early_data` never offered/accepted | `t_tls13_cnsa.c` (no early_data, supported_versions `[0x0304]`), `t_tls13_pqc_handshake.c MODE_TLS12` (Task 8 half: golden CH + SH V12/HRR rejection) | PENDING (Task 9) |
 | Weak classical options removed from the tree (TLS 1.2 file, RSA, P-256, X25519, RC4, uTP deleted, not disabled) | Task 11 grep gate over `src/` (`rc4|tls12|0x1301|x25519|p256|rsa|utp` → only documented carve-outs), commit size delta | PENDING (Task 11) |
 | Full handshake validated against an in-process CNSA server | `test/t_tls13_pqc_handshake.c` (roundtrip + negative modes) | PENDING (Task 9) |
 | Servers that cannot do TLS 1.3 recorded in mitigation plan | DoH pool + tracker pins rows, inventory §3/§4/§5 | DONE (Task 7) — provider side tracked under Action 6 |
@@ -48,8 +49,8 @@ recorded as RESIDUAL with a mitigation, per advisory action 6.
 
 | Claim | Evidence | Status |
 |---|---|---|
-| Client validates ML-DSA-87 leaves: SPKI alg OID must be `id-ml-dsa-87` (2.16.840.1.101.3.4.3.19, RFC 9881); cert + CertificateVerify via `mldsa87_verify` | `t_tls13_cnsa_neg.c` OID gate, `t_tls13_pqc_handshake.c` (fixture ML-DSA cert) | PENDING (Tasks 8, 9) |
-| Trust anchors = SHA-384 SPKI pins (replaces SHA-256 digest) | Task 8 pin digest; `scripts/pins/pins.py` SHA-384 migration, `make pins-check` | PENDING (Tasks 8, 12) |
+| Client validates ML-DSA-87 leaves: SPKI alg OID must be `id-ml-dsa-87` (2.16.840.1.101.3.4.3.19, RFC 9881); cert + CertificateVerify via `mldsa87_verify` | `t_tls13_cnsa_neg.c` OID gate, `t_tls13_pqc_handshake.c` (fixture ML-DSA cert) (Task 8 half: certverify + OID gate) | PENDING (Task 9) |
+| Trust anchors = SHA-384 SPKI pins (replaces SHA-256 digest) | `ntx_tls13_cnsa_spki_sha384` + `t_tls13_cnsa.c` pin == SHA-384(SPKI); `scripts/pins/pins.py` SHA-384 migration, `make pins-check` | PENDING (Task 12) |
 | Provider roots not yet PQC: DoH pool (OpenDNS, LibreDNS, UncensoredDNS, DNSPod) and share-tracker pins serve RSA/ECDSA certs → pins are RESIDUAL and cannot be updated until providers serve ML-DSA certs; DoH **fails closed** (never plaintext DNS) | inventory §3/§5 RESIDUAL rows; `test/t_https_only.c` (no fallback path exists) | DONE (Task 7, design) / PENDING (Task 11, enforcement test) |
 
 ## Action 4 — Replace or reconfigure certificates, PKI, and code signing
