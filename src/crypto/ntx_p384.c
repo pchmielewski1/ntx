@@ -284,6 +284,11 @@ int p384_valid_pub(const uint8_t pub97[97]) {
 
 int p384_ecdh(const uint8_t priv[48], const uint8_t peer97[97], uint8_t x48[48]) {
     if (!priv || !peer97 || !x48) return -1;
+    /* SP 800-56A Rev.3 5.6.4.1.2: the private scalar must be in [1, n-1]. */
+    if (fe_is_zero(priv) || ntx_bn_cmp(priv, N, P384_BYTES) >= 0) {
+        memset(x48, 0, P384_BYTES);
+        return -1;
+    }
     ntx_mont mc;
     if (ntx_mont_init(&mc, P, P384_BYTES) != 0) {
         memset(x48, 0, P384_BYTES);
@@ -382,6 +387,10 @@ int p384_keypair(uint8_t priv[48], uint8_t pub97[97], const uint8_t d64[64]) {
     unsigned eq = (unsigned)ntx_ct_eq(y1, y2, P384_BYTES);
     fail |= (unsigned)((ok1 | ok2) == 0);
     fail |= (unsigned)(ok1 & ok2 & (eq ^ 1u));
+    /* Degenerate chord: x_A == x_G means A = ±G, where both candidates collapse
+     * to +GY. Only A = +G (priv == 1) recovers correctly; A = -G must be
+     * rejected rather than emit the wrong public key. */
+    fail |= (unsigned)(fe_is_zero(dxa) & (ntx_ct_eq(priv, ONE, P384_BYTES) ^ 1u));
     uint8_t mask = (uint8_t)(0u - ok1); /* both-ok implies eq here, so either select works */
     for (int i = 0; i < P384_BYTES; i++)
         y1[i] = (uint8_t)((y2[i] & ~mask) | (y1[i] & mask));

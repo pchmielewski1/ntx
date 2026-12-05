@@ -5,7 +5,9 @@
  * Covers: exact shared X (965 vectors), invalid-point rejection with zeroized
  * output (22 vectors), G-based sanity (priv=1 ⇒ pub=G, ECDH(1,G)=X(G)),
  * tag/coordinate/on-curve/infinity negatives, zero-output rejection
- * (priv=n ⇒ n·G = O ⇒ x48 zero, -1), keypair validity and DH agreement. */
+ * (priv=n ⇒ n·G = O ⇒ x48 zero, -1), degenerate A=-G keypair rejection
+ * (d64=n-2), SP 800-56A priv-range validation (priv=n+5 rejected,
+ * priv=n-1 accepted), keypair validity and DH agreement. */
 #include "../src/crypto/ntx_bignum.c"
 #include "../src/crypto/ntx_p384.c"
 #include "util.h"
@@ -134,6 +136,27 @@ int main(void) {
     memset(x, 0xAA, sizeof x);
     if (p384_ecdh(zero48, g97, x) != -1 || !all_zero(x, 48)) fail("ecdh priv=0", NULL);
     printf("PASS p384-zero-output\n");
+
+    /* (f) degenerate Y-recovery: d64 = n-2 ⇒ priv = n-1 ⇒ A = -G ⇒ x_A == x_G,
+     * chord recovery degenerates to Y = +GY (wrong). Must be rejected. */
+    uint8_t dn2[64];
+    memset(dn2, 0, 16);
+    memcpy(dn2 + 16, TN48, 48);
+    dn2[63] = (uint8_t)(TN48[47] - 2); /* d64 = n - 2 ⇒ priv = n - 1 ⇒ A = -G */
+    if (p384_keypair(pk, pub97, dn2) != -1) fail("keypair d64=n-2 (A=-G) accepted", NULL);
+    printf("PASS p384-degenerate-negG\n");
+
+    /* (g) SP 800-56A 5.6.4.1.2: p384_ecdh priv must be in [1, n-1] */
+    uint8_t pn5[48];
+    memcpy(pn5, TN48, 48);
+    pn5[47] = (uint8_t)(TN48[47] + 5); /* priv = n + 5 ⇒ reject + zeroize */
+    memset(x, 0xAA, sizeof x);
+    if (p384_ecdh(pn5, g97, x) != -1 || !all_zero(x, 48)) fail("ecdh priv=n+5 accepted", NULL);
+    uint8_t pn1[48];
+    memcpy(pn1, TN48, 48);
+    pn1[47] = (uint8_t)(TN48[47] - 1); /* priv = n - 1 is valid: (n-1)·G = -G, X = X(G) */
+    if (p384_ecdh(pn1, g97, x) != 0 || memcmp(x, TGX, 48) != 0) fail("ecdh priv=n-1", NULL);
+    printf("PASS p384-priv-range\n");
 
     /* keypair validity + DH agreement over random entropy */
     uint64_t st = 0x9E3779B97F4A7C15ULL;
