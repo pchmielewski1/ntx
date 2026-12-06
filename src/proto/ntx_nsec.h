@@ -36,12 +36,16 @@
  * ephemeral ML-DSA-87 key per connection and the initiator's ih must match a
  * responder infohash candidate or the responder closes after the confirms.
  *
- * Memory contract (controller ruling, Task 10): the 128-slot session peer
- * array carries only the steady state below (~150 B/slot): per-direction AEAD
+ * Memory contract (controller ruling, Task 10; sizes corrected in fix round
+ * 1): the 128-slot session peer array carries only the steady state below —
+ * sizeof(ntx_nsec) = 192 B/slot (24 KiB for all 128): per-direction AEAD
  * key+iv (44 B each), seq counters, SM state, reject reason. Every handshake
  * key material and message buffer (ek, dk, ct, pk, sk, sig, ss, transcript,
- * in/out buffers) lives in a scratch block allocated by ntx_nsec_init and
- * wiped + freed on ESTAB and on every close/abort path.
+ * in/out buffers) lives in ONE scratch block allocated by ntx_nsec_init:
+ * sizeof(ntx_nsec_hs) + NSEC_OUT_CAP + NSEC_IN_CAP = 11656 + 8948 + 13044 =
+ * 33648 B per ACTIVE handshake (NTX_NSEC_SIZE_PROBE build pins it), wiped +
+ * freed on ESTAB and on every close/abort path. Peak bound: at most one
+ * scratch per peer slot in PH_NSEC, i.e. <= 128 x 33648 B ~ 4.1 MiB transient.
  */
 
 #include <stddef.h>

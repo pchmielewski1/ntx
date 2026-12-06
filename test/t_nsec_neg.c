@@ -13,16 +13,49 @@
  * a ciphertext for the wrong key) always closes as "confirm_r" — a decap
  * failure is indistinguishable from a wrong-key / bad-confirm close.
  */
+#define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <arpa/inet.h>
 
 #define NTX_WITH_SHA384 1 /* SHA-384 sections of ntx_hmac.c / ntx_hkdf.c (Task 8 macro contract) */
 
+/* Full-session TU (same #include block as t_priv_bep27.c): the coalesced
+ * post-handshake case has to run through the REAL session glue
+ * (sp_nsec_finish / sp_nsec_pump / sp_bths_try), not just the module. */
+#include "../src/core/ntx_session.c"
+#include "../src/core/ntx_torrent_meta.c"
+#include "../src/core/ntx_torrent_v2.c"
+#include "../src/core/ntx_torrent_v2_layers.c"
+#include "../src/core/ntx_merkle.c"
+#include "../src/core/ntx_hash_msg.c"
+#include "../src/core/ntx_session_trk.c"
+#include "../src/core/ntx_session_peer.c"
+#include "../src/core/ntx_pex_tx.c"
+#include "../src/core/ntx_session_data.c"
+#include "../src/core/ntx_torrent.c"
+#include "../src/core/ntx_peer.c"
+#include "../src/core/ntx_store.c"
+#include "../src/net/ntx_netx.c"
+#include "../src/net/ntx_sock.c"
+#include "../src/net/ntx_addr.c"
+#include "../src/net/ntx_proxy.c"
+#include "../src/net/ntx_tunnel.c"
+#include "../src/crypto/ntx_aes.c"
+#include "../src/crypto/ntx_hmac.c"
+#include "../src/crypto/ntx_sha256.c"
+#include "../src/proto/ntx_bencode.c"
+#include "../src/crypto/ntx_sha1.c"
+#include "../src/crypto/ntx_rng.c"
+#include "../src/proto/ntx_nsec.c"
 #include "../src/crypto/ntx_sha3.c"
 #include "../src/crypto/ntx_mlkem.c"
 #undef Q
@@ -47,7 +80,6 @@
 #undef CL
 #undef INV256
 #undef ZETA
-#include "../src/crypto/ntx_bignum.c"
 #define P ntx_p384_P
 #define CURVE_B ntx_p384_CURVE_B
 #define GX ntx_p384_GX
@@ -74,26 +106,55 @@
 #define K sha512_K
 #include "../src/crypto/ntx_sha512.c"
 #undef K
-#define K sha256_K
-#include "../src/crypto/ntx_sha256.c"
-#undef K
-#include "../src/crypto/ntx_sha1.c"
-#include "../src/crypto/ntx_aes.c"
-#include "../src/crypto/ntx_hmac.c"
+#include "../src/proto/ntx_ext.c"
+#include "../src/proto/ntx_holepunch.c"
+#include "../src/proto/ntx_pex.c"
+#include "../src/proto/ntx_http.c"
+#include "../src/proto/ntx_http_url.c"
+#include "../src/proto/ntx_https.c"
+#include "../src/proto/ntx_https_pin.c"
+#include "../src/net/ntx_tls.c"
+#include "../src/net/ntx_tls_rec.c"
+#include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_rng.c"
-#include "../src/proto/ntx_nsec.c"
+#include "../src/crypto/ntx_x25519_fe.c"
+#include "../src/crypto/ntx_x25519.c"
+#include "../src/crypto/ntx_bignum.c"
+#include "../src/crypto/ntx_p256.c"
+#include "../src/crypto/ntx_rsa_pkcs1.c"
+#include "../src/proto/ntx_tracker.c"
+#include "../src/proto/ntx_magnet.c"
+#include "../src/proto/ntx_dht_rt.c"
+#include "../src/proto/ntx_dht_lookup.c"
+#include "../src/proto/ntx_dht_tid.c"
+#include "../src/proto/ntx_dht_token.c"
+#include "../src/proto/ntx_dht_msg.c"
+#include "../src/proto/ntx_dht.c"
+#include "../src/ui/ntx_diag.c"
 
-/* link support: netx I/O stubs (tests pass netx = NULL and use raw sockets) */
-#include "../src/net/ntx_netx.h"
-ssize_t ntx_netx_read(ntx_netx *n, int fd, uint8_t *buf, size_t cap) {
-    (void)n;
-    return recv(fd, buf, cap, 0);
-}
-ssize_t ntx_netx_write(ntx_netx *n, int fd, const uint8_t *buf, size_t len) {
-    (void)n;
-    return send(fd, buf, len, 0);
-}
+#include "../src/core/ntx_session_stats.c"
+#include "../src/core/ntx_pieceblk.c"
+#include "../src/core/ntx_session_webseed.c"
+#include "../src/core/ntx_session_pex.c"
+#include "../src/core/ntx_session_meta.c"
+#include "../src/core/ntx_session_vlog.c"
+#include "../src/core/ntx_session_pe.c"
+#include "../src/core/ntx_session_bt_hs.c"
+#include "../src/proto/ntx_btmsg.c"
+#include "../src/proto/ntx_utmeta.c"
+
+#include "../src/core/ntx_share.c"
+#include "../src/core/ntx_share_meta.c"
+#include "../src/core/ntx_share_out.c"
+#include "../src/core/ntx_session_priv.c"
+#include "../src/core/ntx_session_portmap.c"
+#include "../src/proto/ntx_share_trackers.c"
+#include "../src/proto/ntx_pcp.c"
+
+/* Produced by Task B1 in ntx_session.c. Declared here because the prototype
+ * belongs in ntx_session_internal.h, which Task 1 owns. */
+int ntx_session_add_peer_src(struct ntx_session *s, int ti, const ntx_addr *a,
+                             uint16_t port, uint8_t src);
 
 static int fails_;
 static int fail(const char *what, int line) {
@@ -378,9 +439,142 @@ static int feed_ac(const uint8_t A[NTX_NSEC_A_LEN], const uint8_t C[NTX_NSEC_C_L
     return feed_ac_ih(A, C, res_out, 0);
 }
 
+/* ---- session-level coalesced post-handshake case (Task 10 fix round 1) ----
+ *
+ * The hazard: a TCP-coalescing initiator delivers Msg C and its sealed BT
+ * handshake in ONE recv. nsec_estab stashes the bytes read past C — those are
+ * ENCRYPTED records, not plaintext. If sp_nsec_finish hands the stash to
+ * peer_buf directly, sp_bths_try finds no magic in the ciphertext and drops
+ * the peer with bths_bad_magic (review round 0, Important finding 1). This
+ * test drives the REAL session glue: A and B are relayed normally; then C and
+ * the sealed record are written to the session's socket in a SINGLE write;
+ * the peer must reach PH_OK with the handshake consumed as plaintext (before
+ * the fix the peer is dropped instead).
+ */
+static const char *COAL_MAGNET =
+    "magnet:?xt=urn:btih:0123456789abcdeffedcba98765432100f1e2d3c&dn=coal"
+    "&tr=udp://tracker.example.com:6969";
+
+/* Move everything readable on `from` to `to` (both non-blocking). */
+static ssize_t relay_nb(int from, int to, uint8_t *tmp, size_t cap) {
+    ssize_t total = 0;
+    for (;;) {
+        ssize_t r = recv(from, tmp, cap, MSG_DONTWAIT);
+        if (r <= 0) return total;
+        size_t off = 0;
+        while (off < (size_t)r) {
+            ssize_t w = send(to, tmp + off, (size_t)r - off, MSG_NOSIGNAL);
+            if (w <= 0) return total;
+            off += (size_t)w;
+        }
+        total += r;
+    }
+}
+
+static int test_coalesce(void) {
+    if (mkdir("test/.scratch", 0755) != 0 && errno != EEXIST) return fail("scratch", __LINE__);
+    if (mkdir("test/.scratch/nsec_neg", 0755) != 0 && errno != EEXIST)
+        return fail("scratch_dir", __LINE__);
+    ntx_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.store_dir = "test/.scratch/nsec_neg";
+    cfg.port_lo = 6881;
+    cfg.port_hi = 6891;
+    cfg.max_peers = 50;
+    ntx_netx *n = ntx_netx_init(&cfg);
+    if (!n) return fail("coal-netx", __LINE__);
+    ntx_session *s = ntx_session_init(n, &cfg);
+    if (!s) return fail("coal-session", __LINE__);
+    if (ntx_session_add_magnet(s, COAL_MAGNET) != 0) return fail("coal-magnet", __LINE__);
+
+    int sfd[2], ifd[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sfd) < 0) return fail("coal-sfd", __LINE__);
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, ifd) < 0) return fail("coal-ifd", __LINE__);
+    set_nb(sfd[0]);
+    set_nb(sfd[1]);
+    set_nb(ifd[0]);
+    set_nb(ifd[1]);
+
+    ntx_session_accept_cb(s, n, sfd[0], NULL);
+    int pi = -1;
+    for (int i = 0; i < NTX_SESSION_MAX_PEERS; i++)
+        if (s->peers[i].fd == sfd[0]) pi = i;
+    if (pi < 0) return fail("coal-slot", __LINE__);
+    if (s->peer_phase[pi] != PH_NSEC) return fail("coal-phase", __LINE__);
+    s->peer_tts[pi] = 0; /* what the BT-handshake hash match assigns */
+
+    ntx_nsec ini;
+    if (ntx_nsec_init(&ini, NTX_NSEC_INITIATOR, ifd[0]) != 0) return fail("coal-ini", __LINE__);
+    seed_ini(&ini);
+    ntx_nsec_set_infohash(&ini, IH);
+
+    uint8_t tmp[NTX_NSEC_MAX_RECORD];
+    void *ctx = (void *)(intptr_t)(pi + 1);
+
+    /* A: initiator -> relay -> session; B: session -> relay -> initiator. */
+    ntx_nsec_step(&ini); /* generates A and starts writing it */
+    for (int it = 0; it < 64 && ntx_nsec_out_pending(&ini); it++) ntx_nsec_step(&ini);
+    relay_nb(ifd[1], sfd[1], tmp, sizeof tmp);
+    ntx_session_peer_on_rw(s, sfd[0], ctx);
+    relay_nb(sfd[1], ifd[1], tmp, sizeof tmp);
+    for (int it = 0; it < 400 && !ntx_nsec_done(&ini); it++) ntx_nsec_step(&ini);
+    if (!ntx_nsec_done(&ini)) return fail("coal-ini-done", __LINE__);
+    for (int it = 0; it < 64 && ntx_nsec_out_pending(&ini); it++) ntx_nsec_step(&ini);
+
+    /* Collect C from the relay queue so the test controls delivery. */
+    uint8_t coal[NTX_NSEC_C_LEN];
+    ssize_t cn = 0;
+    for (;;) {
+        ssize_t r = recv(ifd[1], coal + cn, (size_t)NTX_NSEC_C_LEN - (size_t)cn, MSG_DONTWAIT);
+        if (r <= 0) break;
+        cn += r;
+        if (cn == NTX_NSEC_C_LEN) break;
+    }
+    if (cn != NTX_NSEC_C_LEN) return fail("coal-C", __LINE__);
+
+    /* Seal the BT handshake with the initiator's fresh send keys. */
+    uint8_t hs68[68];
+    memset(hs68, 0, sizeof hs68);
+    hs68[0] = 19;
+    memcpy(hs68 + 1, "BitTorrent protocol", 19);
+    memcpy(hs68 + 28, IH, 20);
+    memset(hs68 + 48, 0x77, 20);
+    uint8_t rec[NTX_NSEC_MAX_RECORD];
+    int rl = ntx_nsec_seal(&ini, hs68, 68, rec, sizeof rec);
+    if (rl != 2 + 68 + 16) return fail("coal-seal", __LINE__);
+
+    /* THE coalesced delivery: Msg C and the sealed record in ONE write. */
+    uint8_t wire[NTX_NSEC_C_LEN + NTX_NSEC_MAX_RECORD];
+    memcpy(wire, coal, (size_t)cn);
+    memcpy(wire + cn, rec, (size_t)rl);
+    size_t off = 0;
+    while (off < (size_t)cn + (size_t)rl) {
+        ssize_t w = send(sfd[1], wire + off, (size_t)cn + (size_t)rl - off, MSG_NOSIGNAL);
+        if (w <= 0) return fail("coal-write", __LINE__);
+        off += (size_t)w;
+    }
+    ntx_session_peer_on_rw(s, sfd[0], ctx);
+
+    /* (a) handshake ESTAB, (b) the sealed handshake reached the BTHS layer as
+     * PLAINTEXT and was consumed (PH_OK), (c) no ciphertext ever entered
+     * peer_buf: a plaintext-dumped stash fails the magic scan and drops the
+     * peer with bths_bad_magic (fd == -1) — which is exactly what a
+     * pre-fix build does here. */
+    if (s->peers[pi].fd == -1) return fail("coal-peer-dropped-bths_bad_magic", __LINE__);
+    if (s->nsec[pi].state != NTX_NSEC_ST_ESTAB) return fail("coal-estab", __LINE__);
+    if (s->peer_phase[pi] != PH_OK) return fail("coal-ph_ok", __LINE__);
+    if (s->nsec[pi].recv_seq != 1) return fail("coal-recv-seq", __LINE__);
+    relay_nb(sfd[1], ifd[1], tmp, sizeof tmp); /* drain our sealed handshake */
+    ntx_nsec_free(&ini);
+    ntx_session_free(s);
+    ntx_netx_free(n);
+    return 0;
+}
+
 int main(void) {
     uint8_t A[NTX_NSEC_A_LEN], B[NTX_NSEC_B_LEN];
     mk_neg_seeds();
+    CHECK(test_coalesce() == 0, "coalesced-post-handshake");
     const char *reasons[16];
     const char *names[16];
     int nreasons = 0;

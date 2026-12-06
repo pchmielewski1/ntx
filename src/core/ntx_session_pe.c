@@ -163,11 +163,31 @@ void sp_nsec_finish(struct ntx_session *s, int pi) {
     s->peer_phase[pi] = PH_BTHS;
     s->peers[pi].st = NTX_PEER_ST_HS;
     s->peers[pi].hs_t0 = ntx_mono_ms();
-    size_t n = ntx_nsec_drain(&s->nsec[pi], s->peer_buf[pi], NTX_PEER_BUF);
-    s->peer_buflen[pi] = n;
+    /* The ESTAB stash holds raw wire bytes read past the final handshake
+     * message (TCP coalescing: Msg C and the initiator's sealed BT handshake
+     * can land in one recv). They are ENCRYPTED records — route them through
+     * the same record-staging path as live traffic (peer_rec + sp_nsec_pump
+     * -> ntx_nsec_open) so only PLAINTEXT ever reaches peer_buf; a direct
+     * drain would hand ciphertext to sp_bths_try, whose magic scan drops the
+     * peer with bths_bad_magic. The stash is bounded by NTX_NSEC_IN_CAP
+     * (13044 B) < NTX_NSEC_MAX_RECORD, so the staging buffer always holds it
+     * whole; a record cut short by the stash boundary is topped up from the
+     * fd by the pump on this or a later call. */
+    s->peer_buflen[pi] = 0;
+    if (s->peer_rec[pi]) {
+        s->peer_rec_n[pi] =
+            ntx_nsec_drain(&s->nsec[pi], s->peer_rec[pi], NTX_NSEC_MAX_RECORD);
+        while (s->peer_rec_n[pi] > 0) {
+            size_t sn0 = s->peer_rec_n[pi], bl0 = s->peer_buflen[pi];
+            if (sp_nsec_pump(s, pi)) return; /* dropped: record_len / record_auth */
+            if (s->peer_rec_n[pi] == sn0 && s->peer_buflen[pi] == bl0)
+                break; /* EAGAIN with nothing new: continue on the next rw */
+        }
+    }
     {
         char x[64];
-        snprintf(x, sizeof x, "bl=%zu b0=%u", n, n ? s->peer_buf[pi][0] : 0);
+        snprintf(x, sizeof x, "bl=%zu b0=%u", s->peer_buflen[pi],
+                 s->peer_buflen[pi] ? s->peer_buf[pi][0] : 0);
         sp_vlog_peer(s, pi, "nsec_to_bths", x);
     }
     sp_peer_arm_io(s, pi);
@@ -255,6 +275,10 @@ int sp_nsec_pump(struct ntx_session *s, int pi) {
         return 1;
     }
     s->peer_buflen[pi] += pl;
-    *sn = 0;
+    /* Shift, don't reset: a coalesced read can stage several whole records
+     * (and the ESTAB stash is routed here too); the next call must see the
+     * ones still queued behind the record just consumed. */
+    memmove(st, st + total, *sn - total);
+    *sn -= total;
     return 0;
 }
