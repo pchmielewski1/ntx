@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 #include "../src/core/ntx_session.c"
 #include "../src/core/ntx_torrent_meta.c"
 #include "../src/core/ntx_torrent_v2.c"
@@ -28,10 +29,58 @@
 #include "../src/crypto/ntx_sha256.c"
 #include "../src/proto/ntx_bencode.c"
 #include "../src/crypto/ntx_sha1.c"
-#include "../src/crypto/ntx_rc4.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_dh.c"
-#include "../src/proto/ntx_pe.c"
+#include "../src/proto/ntx_nsec.c"
+#include "../src/crypto/ntx_sha3.c"
+#include "../src/crypto/ntx_mlkem.c"
+#undef Q
+#undef K
+#undef MU1
+#undef INV128_MONT
+#define ZT ntx_mldsa_ZT
+#include "../src/crypto/ntx_mldsa.c"
+#undef ZT
+#undef Q
+#undef N
+#undef NK
+#undef NL
+#undef ETA
+#undef TAU
+#undef BETA
+#undef GAMMA1
+#undef GAMMA2
+#undef TWOG2
+#undef OMEGA
+#undef D13
+#undef CL
+#undef INV256
+#undef ZETA
+#define P ntx_p384_P
+#define CURVE_B ntx_p384_CURVE_B
+#define GX ntx_p384_GX
+#define GY ntx_p384_GY
+#define N ntx_p384_N
+#define ONE ntx_p384_ONE
+#define fe_add ntx_p384_fe_add
+#define fe_inv ntx_p384_fe_inv
+#define fe_mul ntx_p384_fe_mul
+#define fe_sqr ntx_p384_fe_sqr
+#define fe_sub ntx_p384_fe_sub
+#include "../src/crypto/ntx_p384.c"
+#undef P
+#undef CURVE_B
+#undef GX
+#undef GY
+#undef N
+#undef ONE
+#undef fe_add
+#undef fe_inv
+#undef fe_mul
+#undef fe_sqr
+#undef fe_sub
+#define K sha512_K
+#include "../src/crypto/ntx_sha512.c"
+#undef K
 #include "../src/proto/ntx_ext.c"
 #include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
@@ -69,7 +118,6 @@
 #include "../src/core/ntx_session_bt_hs.c"
 #include "../src/proto/ntx_btmsg.c"
 #include "../src/proto/ntx_utmeta.c"
-#include "../src/proto/ntx_pe_vc.c"
 
 #include "../src/core/ntx_share.c"
 #include "../src/core/ntx_share_meta.c"
@@ -104,13 +152,16 @@ int main(void) {
     int pi = ntx_session_peer_alloc(s, 0, &a, 6881, 0);
     if (pi < 0) return fail("alloc");
     s->peers[pi].fd = sv[0];
-    s->peer_phase[pi] = PH_OK;
-    s->peer_plain[pi] = 1;
+    s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(s, pi);
+    sp_nsec_test_establish(s, pi);
     s->peer_tts[pi] = 0;
     s->peers[pi].rx_t0 = 1; /* "a very long time ago" */
 
     const uint8_t keepalive[4] = {0, 0, 0, 0};
-    if (write(sv[1], keepalive, sizeof keepalive) != 4) return fail("write");
+    uint8_t rec[NTX_NSEC_MAX_RECORD];
+    ssize_t rl = sp_nsec_test_seal(&s->nsec[pi], keepalive, sizeof keepalive, rec, sizeof rec);
+    if (rl <= 0) return fail("seal");
+    if (write(sv[1], rec, (size_t)rl) != rl) return fail("write");
     sp_peer_ok_poll(s, pi);
     if (s->peers[pi].rx_t0 <= 1) return fail("poll_read_refreshes_idle_clock");
     printf("PASS poll_read_refreshes_idle_clock\n");

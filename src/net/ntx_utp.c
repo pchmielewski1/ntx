@@ -732,11 +732,11 @@ ssize_t ntx_utp_virt_write(ntx_utp *u, int virt_fd, const uint8_t *buf, size_t n
     /* Write-side twin of virt_read's non-blocking-socket mirror: the SM's
      * conn_write returns 0 when the send window/queue cannot accept a single
      * byte (the D12 gate) — that is "would block", not "wrote nothing".
-     * Callers (peer_out_flush, send_raw, pe_send_out) recognize only
+     * Callers (peer_out_flush, send_raw) recognize only
      * -1/EAGAIN as back-pressure and buffer for retry; a leaked 0 drives
      * out_flush down its fatal path and send_raw discards the message AFTER
-     * ntx_pe_encrypt advanced the send RC4 — wire bytes lost, keystream
-     * advanced, the peer's next BT message decrypts to garbage (bad_msg_len). */
+     * ntx_nsec_seal consumed its send seq — a record half on the wire, the
+     * peer's next open fails auth and the connection dies. */
     if (acc == 0) { errno = EAGAIN; return -1; }
     return acc;
 }

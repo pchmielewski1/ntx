@@ -35,14 +35,21 @@
  * Both peers are unauthenticated-by-PKI by design; each side binds an
  * ephemeral ML-DSA-87 key per connection and the initiator's ih must match a
  * responder infohash candidate or the responder closes after the confirms.
+ *
+ * Memory contract (controller ruling, Task 10): the 128-slot session peer
+ * array carries only the steady state below (~150 B/slot): per-direction AEAD
+ * key+iv (44 B each), seq counters, SM state, reject reason. Every handshake
+ * key material and message buffer (ek, dk, ct, pk, sk, sig, ss, transcript,
+ * in/out buffers) lives in a scratch block allocated by ntx_nsec_init and
+ * wiped + freed on ESTAB and on every close/abort path.
  */
 
 #include <stddef.h>
 #include <stdint.h>
-#include "../crypto/ntx_aes.h"
-#include "../crypto/ntx_sha512.h"
 
 struct ntx_netx;
+struct ntx_nsec_hs; /* handshake scratch: opaque, heap, freed at ESTAB/close */
+typedef struct ntx_nsec_hs ntx_nsec_hs;
 
 #define NTX_NSEC_MAGIC "NTXSEC"
 #define NTX_NSEC_MAGIC_LEN 6
@@ -82,55 +89,28 @@ typedef struct ntx_nsec {
     int role;
     int state;
     int fd;
+    int started;               /* 0 = slot never initialised (memset state) */
     struct ntx_netx *netx;
-    int done;
     int failed;
+    char reject[24];           /* diagnostic reason; session logs "nsec reject <r> from <addr>" */
+    int ih_matched;            /* responder: peer ih matched a candidate */
 
-    /* initiator: the infohash to announce. responder: matchable hashes. */
-    uint8_t infohash[20];
-    uint8_t infohash_cand[NTX_NSEC_INFOHASH_CAND][20];
-    int infohash_cand_n;
-    int ih_matched; /* responder: peer ih matched a candidate */
-
-    /* deterministic test hooks (all NULL = CSPRNG) */
-    const uint8_t *t_kem_d;    /* 64 B ML-KEM keypair seed d */
-    const uint8_t *t_kem_m;    /* 32 B ML-KEM encap seed m */
-    const uint8_t *t_ec_d64;   /* 64 B P-384 keypair seed */
-    const uint8_t *t_sig_seed; /* 32 B ML-DSA keypair seed */
-    const uint8_t *t_nonce;    /* 32 B connection nonce */
-
-    uint8_t out[NTX_NSEC_B_LEN];
-    size_t outn;
-    size_t sent;
-    uint8_t in[NTX_NSEC_B_LEN + NTX_NSEC_IN_SLACK];
-    size_t inn;
-    size_t need;
-
-    /* own long-lived-for-this-connection secrets */
-    uint8_t kem_dk[3168];  /* initiator only (responder never decaps) */
-    uint8_t ec_priv[48];
-    uint8_t sig_sk[4896];
-    uint8_t peer_pk[2592]; /* peer ML-DSA-87 pk, kept after the transcript buffer is consumed */
-
-    /* transcript: running SHA384 over A || B-head, then forked for sig_i msg */
-    ntx_sha512_ctx ts_ctx; /* fed A||B-head; copied before final for the sig_i chain */
-    int ts_fed_a;
-    int ts_fed_b;
-    uint8_t ts[48];
-
-    /* key schedule */
-    uint8_t dk_i[48], dk_r[48], fk_i[48], fk_r[48];
-    uint8_t confirm_i[32], confirm_r[32];
-
-    /* record layer */
-    ntx_aes256_gcm send_gcm, recv_gcm;
-    uint8_t send_iv[12], recv_iv[12];
+    /* established-channel steady state: per-direction AEAD key+iv + seq only */
+    uint8_t send_key[32], send_iv[12];
+    uint8_t recv_key[32], recv_iv[12];
     uint64_t send_seq, recv_seq;
 
-    char reject[24]; /* diagnostic reason; session logs "nsec reject <r> from <addr>" */
+    uint8_t *left;             /* bytes read past Msg C, stashed at ESTAB (not key material) */
+    size_t leftn, left_off;
+
+    struct ntx_nsec_hs *hs;    /* handshake scratch; NULL once ESTAB or freed */
 } ntx_nsec;
 
+/* Allocates the handshake scratch; -1 on allocation failure (fail closed). */
 int ntx_nsec_init(ntx_nsec *n, int role, int fd);
+/* Wipes + frees the scratch and any stashed bytes (idempotent; keeps the
+ * reject reason readable afterwards for logging). */
+void ntx_nsec_free(ntx_nsec *n);
 void ntx_nsec_set_netx(ntx_nsec *n, struct ntx_netx *netx);
 void ntx_nsec_set_infohash(ntx_nsec *n, const uint8_t hash[20]);
 void ntx_nsec_add_infohash_candidate(ntx_nsec *n, const uint8_t hash[20]);
@@ -143,6 +123,7 @@ int ntx_nsec_failed(const ntx_nsec *n);  /* rejected */
 const char *ntx_nsec_reject_reason(const ntx_nsec *n);
 uint64_t ntx_nsec_reject_count(void);    /* live-detection counter (advisory action 6) */
 int ntx_nsec_ih_matched(const ntx_nsec *n); /* responder: 0 => session must drop after ESTAB */
+int ntx_nsec_out_pending(const ntx_nsec *n); /* handshake output not fully written (EPOLLOUT) */
 
 /* Record layer (ESTAB only). seal: 1..NTX_NSEC_MAX_PLAIN bytes -> len|ct|tag,
  * returns total record length or -1 (bad args, not established, or cap too
@@ -162,8 +143,12 @@ size_t ntx_nsec_drain(ntx_nsec *n, uint8_t *buf, size_t cap);
 void ntx_nsec_test_seeds(ntx_nsec *n, const uint8_t kem_d[64], const uint8_t kem_m[32],
                          const uint8_t ec_d64[64], const uint8_t sig_seed[32],
                          const uint8_t nonce[32]);
-/* Copy the derived key schedule out for KAT assertions (ESTAB only). */
-void ntx_nsec_test_keys(const ntx_nsec *n, uint8_t dk_i[48], uint8_t dk_r[48],
-                        uint8_t fk_i[48], uint8_t fk_r[48]);
+/* Capture the derived key schedule (dk_i||dk_r||fk_i||fk_r, 192 B) at derive
+ * time into a caller buffer — the scratch holding them is freed at ESTAB. */
+void ntx_nsec_test_capture_keys(ntx_nsec *n, uint8_t buf[192]);
+/* Force ESTAB with caller-supplied per-direction key+iv (key32||iv12 each,
+ * 88 B total, seq reset to 0) — session-level tests that jump straight to an
+ * established channel without running the SM. */
+void ntx_nsec_test_establish(ntx_nsec *n, const uint8_t keys[88]);
 
 #endif

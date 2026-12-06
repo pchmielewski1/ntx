@@ -19,6 +19,7 @@
 #include <poll.h>
 #include <errno.h>
 
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 #include "../src/core/ntx_session.c"
 #include "../src/core/ntx_torrent_meta.c"
 #include "../src/core/ntx_torrent_v2.c"
@@ -42,10 +43,58 @@
 #include "../src/crypto/ntx_sha256.c"
 #include "../src/proto/ntx_bencode.c"
 #include "../src/crypto/ntx_sha1.c"
-#include "../src/crypto/ntx_rc4.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_dh.c"
-#include "../src/proto/ntx_pe.c"
+#include "../src/proto/ntx_nsec.c"
+#include "../src/crypto/ntx_sha3.c"
+#include "../src/crypto/ntx_mlkem.c"
+#undef Q
+#undef K
+#undef MU1
+#undef INV128_MONT
+#define ZT ntx_mldsa_ZT
+#include "../src/crypto/ntx_mldsa.c"
+#undef ZT
+#undef Q
+#undef N
+#undef NK
+#undef NL
+#undef ETA
+#undef TAU
+#undef BETA
+#undef GAMMA1
+#undef GAMMA2
+#undef TWOG2
+#undef OMEGA
+#undef D13
+#undef CL
+#undef INV256
+#undef ZETA
+#define P ntx_p384_P
+#define CURVE_B ntx_p384_CURVE_B
+#define GX ntx_p384_GX
+#define GY ntx_p384_GY
+#define N ntx_p384_N
+#define ONE ntx_p384_ONE
+#define fe_add ntx_p384_fe_add
+#define fe_inv ntx_p384_fe_inv
+#define fe_mul ntx_p384_fe_mul
+#define fe_sqr ntx_p384_fe_sqr
+#define fe_sub ntx_p384_fe_sub
+#include "../src/crypto/ntx_p384.c"
+#undef P
+#undef CURVE_B
+#undef GX
+#undef GY
+#undef N
+#undef ONE
+#undef fe_add
+#undef fe_inv
+#undef fe_mul
+#undef fe_sqr
+#undef fe_sub
+#define K sha512_K
+#include "../src/crypto/ntx_sha512.c"
+#undef K
 #include "../src/proto/ntx_ext.c"
 #include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
@@ -82,7 +131,6 @@
 #include "../src/core/ntx_session_bt_hs.c"
 #include "../src/proto/ntx_btmsg.c"
 #include "../src/proto/ntx_utmeta.c"
-#include "../src/proto/ntx_pe_vc.c"
 
 #include "../src/core/ntx_share.c"
 #include "../src/core/ntx_share_meta.c"
@@ -143,8 +191,8 @@ static int setup_two_peers(ntx_session *s, int *cap_fd) {
         close(fds[1]);
         return -1;
     }
-    s->peer_phase[pi] = PH_OK;
-    s->peer_plain[pi] = 1;
+    s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(s, pi);
+    sp_nsec_test_establish(s, pi);
     s->peer_pex_id[pi] = NTX_EXT_LOCAL_PEX;
     s->peer_hello_sent[pi] = 1;
     s->peer_pex_last_ms[pi] = 0;
@@ -157,7 +205,7 @@ static int setup_two_peers(ntx_session *s, int *cap_fd) {
         close(fds[1]);
         return -1;
     }
-    s->peer_phase[pj] = PH_OK;
+    s->peer_phase[pj] = PH_OK; sp_nsec_test_establish(s, pj);
     s->peer_pex_last_ms[pj] = 0;
 
     *cap_fd = fds[1];
@@ -165,18 +213,28 @@ static int setup_two_peers(ntx_session *s, int *cap_fd) {
 }
 
 /* Read one full wire message (4 B BE length + body) from the capture socket. */
-static int read_wire(int fd, uint8_t *wire, size_t cap, size_t *outn) {
+static int read_wire_raw(int fd, uint8_t *wire, size_t cap, size_t *outn);
+static int read_wire(ntx_session *s, int pi, int fd, uint8_t *wire, size_t cap, size_t *outn) {
+    uint8_t raw[8192];
+    size_t rn = 0;
+    if (read_wire_raw(fd, raw, sizeof raw, &rn) != 0) return -1;
+    ssize_t o = sp_nsec_test_unseal(&s->nsec[pi], raw, rn, wire, cap);
+    if (o < 0) return -1;
+    *outn = (size_t)o;
+    return 0;
+}
+
+static int read_wire_raw(int fd, uint8_t *wire, size_t cap, size_t *outn) {
     size_t got = 0;
-    while (got < 4) {
-        ssize_t r = read(fd, wire + got, 4 - got);
+    while (got < 2) {
+        ssize_t r = read(fd, wire + got, 2 - got);
         if (r <= 0) return -1;
         got += (size_t)r;
     }
-    uint32_t body = ((uint32_t)wire[0] << 24) | ((uint32_t)wire[1] << 16) |
-                    ((uint32_t)wire[2] << 8) | (uint32_t)wire[3];
-    /* wire = 4 B length prefix + body (msg_id + ext_id + payload) */
-    if (body < 2 || (size_t)body + 4 > cap) return -1;
-    size_t full = 4 + (size_t)body;
+    size_t len = ((size_t)wire[0] << 8) | (size_t)wire[1];
+    if (len < 1 || len > NTX_NSEC_MAX_PLAIN) return -1;
+    size_t full = 2 + len + 16;
+    if (full > cap) return -1;
     while (got < full) {
         ssize_t r = read(fd, wire + got, full - got);
         if (r <= 0) return -1;
@@ -214,10 +272,10 @@ static void parse_payload(const uint8_t *payload, size_t plen, parsed_pex *r) {
 }
 
 /* Read one wire message from the capture socket and parse its ut_pex payload. */
-static void read_and_parse(int fd, parsed_pex *r) {
+static void read_and_parse(ntx_session *s, int pi, int fd, parsed_pex *r) {
     uint8_t wire[4096];
     size_t wn = 0;
-    if (read_wire(fd, wire, sizeof wire, &wn) != 0) fail("no_wire");
+    if (read_wire(s, pi, fd, wire, sizeof wire, &wn) != 0) fail("no_wire");
     if (wn < 6) fail("wire_short");
     if (wire[4] != MSG_EXT) fail("wire_not_ext");
     if (wire[5] != NTX_EXT_LOCAL_PEX) fail("wire_ext_id");
@@ -280,7 +338,7 @@ static void test_outbound_added_contains_peer(void) {
 
     uint8_t wire[2048];
     size_t wn = 0;
-    if (read_wire(cap_fd, wire, sizeof wire, &wn) != 0) fail("outbound_no_wire");
+    if (read_wire(s, pi, cap_fd, wire, sizeof wire, &wn) != 0) fail("outbound_no_wire");
     if (wn < 6) fail("outbound_short");
     if (wire[4] != MSG_EXT) fail("outbound_not_ext");
     if (wire[5] != NTX_EXT_LOCAL_PEX) fail("outbound_ext_id");
@@ -322,7 +380,7 @@ static void test_tx_dropped_after_drop(void) {
     s->tick_n = 600;
     ntx_session_data_pex_tick(s);
     parsed_pex p1;
-    read_and_parse(cap_fd, &p1);
+    read_and_parse(s, pi, cap_fd, &p1);
     if (p1.na != 1 || p1.nd != 0) fail("drop_phase1_count");
     if (!has4(&p1, htonl(0x0a000002u), 6881, 0)) fail("drop_phase1_added");
     assert_no_same_msg(&p1, "drop_phase1_same_msg");
@@ -334,7 +392,7 @@ static void test_tx_dropped_after_drop(void) {
     s->tick_n = 1200;
     ntx_session_data_pex_tick(s);
     parsed_pex p2;
-    read_and_parse(cap_fd, &p2);
+    read_and_parse(s, pi, cap_fd, &p2);
     if (p2.nd != 1 || p2.na != 0) fail("drop_phase2_count");
     if (p2.nd6 != 0 || p2.na6 != 0) fail("drop_phase2_family");
     if (!has4(&p2, htonl(0x0a000002u), 6881, 1)) fail("drop_phase2_dropped");
@@ -390,7 +448,7 @@ static void test_tx_rate_limit(void) {
     s->tick_n = 600;
     ntx_session_data_pex_tick(s);
     parsed_pex p1;
-    read_and_parse(cap_fd, &p1);
+    read_and_parse(s, pi, cap_fd, &p1);
     if (p1.na != 1 || !has4(&p1, htonl(0x0a000002u), 6881, 0)) fail("rate_phase1_added");
     if (s->peer_pex_last_ms[pi] == 0) fail("rate_last_ms_unset");
 
@@ -404,7 +462,7 @@ static void test_tx_rate_limit(void) {
     s->tick_n = 1800;
     ntx_session_data_pex_tick(s);
     parsed_pex p2;
-    read_and_parse(cap_fd, &p2);
+    read_and_parse(s, pi, cap_fd, &p2);
     if (p2.na != 1 || p2.nd != 0) fail("rate_phase2_count");
     if (!has4(&p2, htonl(0x0a000003u), 6881, 0)) fail("rate_phase2_added");
     if (has4(&p2, htonl(0x0a000002u), 6881, 0)) fail("rate_phase2_resend_b");
@@ -436,7 +494,7 @@ static void test_tx_drop_cap(void) {
     s->tick_n = 600;
     ntx_session_data_pex_tick(s);
     parsed_pex p1;
-    read_and_parse(cap_fd, &p1);
+    read_and_parse(s, pi, cap_fd, &p1);
     if (p1.na != 50 || p1.nd != 0) fail("cap_phase1_count");
     if (p1.na6 != 0 || p1.nd6 != 0) fail("cap_phase1_family");
     assert_no_same_msg(&p1, "cap_phase1_same_msg");
@@ -451,7 +509,7 @@ static void test_tx_drop_cap(void) {
     s->tick_n = 1200;
     ntx_session_data_pex_tick(s);
     parsed_pex p2;
-    read_and_parse(cap_fd, &p2);
+    read_and_parse(s, pi, cap_fd, &p2);
     if (p2.nd != 50 || p2.na != 0) fail("cap_phase2_count");
     if (p2.nd6 != 0 || p2.na6 != 0) fail("cap_phase2_family");
     /* the 10 never-advertised (x=51..60) must be elided, not dropped */
@@ -487,7 +545,7 @@ static void test_tx_no_same_msg(void) {
     s->tick_n = 600;
     ntx_session_data_pex_tick(s);
     parsed_pex p1;
-    read_and_parse(cap_fd, &p1);
+    read_and_parse(s, pi, cap_fd, &p1);
     if (p1.na != 2 || p1.nd != 0) fail("same_phase1_count");
     assert_no_same_msg(&p1, "same_phase1");
 
@@ -499,7 +557,7 @@ static void test_tx_no_same_msg(void) {
     s->tick_n = 1200;
     ntx_session_data_pex_tick(s);
     parsed_pex p2;
-    read_and_parse(cap_fd, &p2);
+    read_and_parse(s, pi, cap_fd, &p2);
     if (p2.na != 1 || p2.nd != 1) fail("same_phase2_count");
     if (!has4(&p2, htonl(0x0a000004u), 6881, 0)) fail("same_phase2_added");
     if (!has4(&p2, htonl(0x0a000002u), 6881, 1)) fail("same_phase2_dropped");

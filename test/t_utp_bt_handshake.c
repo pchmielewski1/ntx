@@ -16,6 +16,7 @@
  * two-session scenario is driven by setting them to the session whose netx loop
  * is about to be pumped. Both instances load the SAME magnet (same info_hash) so
  * sp_match_tts accepts the handshake and promotes the peer to PH_OK. */
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 #include "../src/core/ntx_session.c"
 #include "../src/core/ntx_session_trk.c"
 #include "../src/core/ntx_session_peer.c"
@@ -43,10 +44,58 @@
 #include "../src/crypto/ntx_sha256.c"
 #include "../src/proto/ntx_bencode.c"
 #include "../src/crypto/ntx_sha1.c"
-#include "../src/crypto/ntx_rc4.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_dh.c"
-#include "../src/proto/ntx_pe.c"
+#include "../src/proto/ntx_nsec.c"
+#include "../src/crypto/ntx_sha3.c"
+#include "../src/crypto/ntx_mlkem.c"
+#undef Q
+#undef K
+#undef MU1
+#undef INV128_MONT
+#define ZT ntx_mldsa_ZT
+#include "../src/crypto/ntx_mldsa.c"
+#undef ZT
+#undef Q
+#undef N
+#undef NK
+#undef NL
+#undef ETA
+#undef TAU
+#undef BETA
+#undef GAMMA1
+#undef GAMMA2
+#undef TWOG2
+#undef OMEGA
+#undef D13
+#undef CL
+#undef INV256
+#undef ZETA
+#define P ntx_p384_P
+#define CURVE_B ntx_p384_CURVE_B
+#define GX ntx_p384_GX
+#define GY ntx_p384_GY
+#define N ntx_p384_N
+#define ONE ntx_p384_ONE
+#define fe_add ntx_p384_fe_add
+#define fe_inv ntx_p384_fe_inv
+#define fe_mul ntx_p384_fe_mul
+#define fe_sqr ntx_p384_fe_sqr
+#define fe_sub ntx_p384_fe_sub
+#include "../src/crypto/ntx_p384.c"
+#undef P
+#undef CURVE_B
+#undef GX
+#undef GY
+#undef N
+#undef ONE
+#undef fe_add
+#undef fe_inv
+#undef fe_mul
+#undef fe_sqr
+#undef fe_sub
+#define K sha512_K
+#include "../src/crypto/ntx_sha512.c"
+#undef K
 #include "../src/proto/ntx_ext.c"
 #include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
@@ -82,7 +131,6 @@
 #include "../src/core/ntx_session_bt_hs.c"
 #include "../src/proto/ntx_btmsg.c"
 #include "../src/proto/ntx_utmeta.c"
-#include "../src/proto/ntx_pe_vc.c"
 
 #include "../src/core/ntx_share.c"
 #include "../src/core/ntx_share_meta.c"
@@ -314,17 +362,17 @@ int main(void) {
     for (int i = 0; i < 50; i++) ntx_netx_run_once(nd, 1);
     check(1, "f2-demux-tick-after-free-no-crash");
 
-    /* ---- uTP+PE RC4 keystream desync: once
+    /* ---- uTP+NSEC record desync: once
      * a uTP peer reaches PH_OK, the first post-handshake message from the side
-     * whose send window ever filled decrypts to garbage at the peer (bad_msg_len
-     * drop -> FIN cascade). Root cause (verified by keystream-position
+     * whose send window ever filled decrypts to garbage at the peer (record
+     * auth drop -> FIN cascade). Root cause (verified by keystream-position
      * instrumentation): ntx_utp_virt_write leaked the SM's window/queue-full
      * zero-accept as a plain 0, while every session write path recognizes
      * would-block only as -1/EAGAIN — ntx_session_peer_out_flush read w==0 as
      * fatal and ntx_session_peer_send_raw then DISCARDED the message after
-     * ntx_pe_encrypt had already advanced the send RC4. Wire bytes lost,
-     * keystream advanced => the peer's recv keystream desyncs and the next
-     * message misparses. Fix: virt_write mirrors virt_read's documented
+     * ntx_nsec_seal had already consumed the send seq. Wire bytes lost,
+     * seq advanced => the peer's recv seq desyncs and the next record fails
+     * auth. Fix: virt_write mirrors virt_read's documented
      * non-blocking-socket contract (nothing accepted while alive => -1/EAGAIN),
      * so the message is buffered in peer_out and flushed in order; and
      * sp_peer_ok_poll's `fd < 0` bail (wrong for a live NEGATIVE uTP virt fd)

@@ -35,7 +35,29 @@
 #undef INV256
 #undef ZETA
 #include "../src/crypto/ntx_bignum.c"
+#define P ntx_p384_P
+#define CURVE_B ntx_p384_CURVE_B
+#define GX ntx_p384_GX
+#define GY ntx_p384_GY
+#define N ntx_p384_N
+#define ONE ntx_p384_ONE
+#define fe_add ntx_p384_fe_add
+#define fe_inv ntx_p384_fe_inv
+#define fe_mul ntx_p384_fe_mul
+#define fe_sqr ntx_p384_fe_sqr
+#define fe_sub ntx_p384_fe_sub
 #include "../src/crypto/ntx_p384.c"
+#undef P
+#undef CURVE_B
+#undef GX
+#undef GY
+#undef N
+#undef ONE
+#undef fe_add
+#undef fe_inv
+#undef fe_mul
+#undef fe_sqr
+#undef fe_sub
 #define K sha512_K
 #include "../src/crypto/ntx_sha512.c"
 #undef K

@@ -20,33 +20,23 @@ void sp_addr_str(const ntx_addr *a, char *out, size_t cap) {
 
 const char *sp_phase_name(int ph) {
     switch (ph) {
-    case PH_PE: return "PE";
+    case PH_NSEC: return "NSEC";
     case PH_BTHS: return "BTHS";
     case PH_OK: return "OK";
     default: return "?";
     }
 }
 
-/* Must match PE_ST_* in ntx_pe.c (not exported). */
-const char *sp_pe_st_name(int st) {
+/* Must match NTX_NSEC_ST_* in ntx_nsec.h. */
+const char *sp_nsec_st_name(int st) {
     switch (st) {
-    case 0: return "init";
-    case 1: return "SEND_DH";
-    case 2: return "RECV_DH";
-    case 3: return "SEND_PE3";
-    case 4: return "SEND_HS";
-    case 5: return "RECV_VC";
-    case 6: return "RECV_CRYPTO";
-    case 7: return "RECV_PAD";
-    case 8: return "RECV_SYNCHASH";
-    case 9: return "RECV_SKEY";
-    case 10: return "RECV_VC_R";
-    case 11: return "RECV_CPROVIDE";
-    case 12: return "RECV_PADLEN";
-    case 13: return "RECV_PADIA";
-    case 14: return "SEND_RHS";
-    case 15: return "RECV_HS";
-    case 16: return "DONE";
+    case 0: return "SEND_A";
+    case 1: return "AWAIT_B";
+    case 2: return "SEND_C";
+    case 3: return "AWAIT_A";
+    case 4: return "SEND_B";
+    case 5: return "AWAIT_C";
+    case 6: return "ESTAB";
     default: return "unk";
     }
 }
@@ -73,11 +63,11 @@ void sp_vlog_peer(const struct ntx_session *s, int pi, const char *evt, const ch
                          ? now - s->peers[pi].conn_t0
                          : 0;
     uint64_t age_h = s->peers[pi].hs_t0 && now >= s->peers[pi].hs_t0 ? now - s->peers[pi].hs_t0 : 0;
-    int pe_st = (s->peer_phase[pi] == PH_PE) ? s->pe[pi].state : -1;
+    int nsec_st = (s->peer_phase[pi] == PH_NSEC) ? s->nsec[pi].state : -1;
     ntx_diag(
-            "ntx: hs %s pi=%d %s:%u ph=%s pe=%s(%d) out=%d plain=%d bl=%zu age_c=%llums age_h=%llums%s%s\n",
+            "ntx: hs %s pi=%d %s:%u ph=%s nsec=%s(%d) out=%d bl=%zu age_c=%llums age_h=%llums%s%s\n",
             evt, pi, ip, (unsigned)s->peers[pi].port, sp_phase_name(s->peer_phase[pi]),
-            pe_st >= 0 ? sp_pe_st_name(pe_st) : "-", pe_st, s->peer_outbound[pi] ? 1 : 0,
-            s->peer_plain[pi] ? 1 : 0, s->peer_buflen[pi], (unsigned long long)age_c,
+            nsec_st >= 0 ? sp_nsec_st_name(nsec_st) : "-", nsec_st, s->peer_outbound[pi] ? 1 : 0,
+            s->peer_buflen[pi], (unsigned long long)age_c,
             (unsigned long long)age_h, extra && extra[0] ? " " : "", extra ? extra : "");
 }

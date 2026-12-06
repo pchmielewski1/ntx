@@ -45,7 +45,29 @@
 #undef INV256
 #undef ZETA
 #include "../src/crypto/ntx_bignum.c"
+#define P ntx_p384_P
+#define CURVE_B ntx_p384_CURVE_B
+#define GX ntx_p384_GX
+#define GY ntx_p384_GY
+#define N ntx_p384_N
+#define ONE ntx_p384_ONE
+#define fe_add ntx_p384_fe_add
+#define fe_inv ntx_p384_fe_inv
+#define fe_mul ntx_p384_fe_mul
+#define fe_sqr ntx_p384_fe_sqr
+#define fe_sub ntx_p384_fe_sub
 #include "../src/crypto/ntx_p384.c"
+#undef P
+#undef CURVE_B
+#undef GX
+#undef GY
+#undef N
+#undef ONE
+#undef fe_add
+#undef fe_inv
+#undef fe_mul
+#undef fe_sqr
+#undef fe_sub
 #define K sha512_K
 #include "../src/crypto/ntx_sha512.c"
 #undef K
@@ -259,6 +281,11 @@ int main(void) {
                         SEED8[S_NONCE_I]);
     ntx_nsec_test_seeds(&res, NULL, SEED8[S_KEM_M_R], SEED64[S_EC_R], SEED8[S_SIG_R],
                         SEED8[S_NONCE_R]);
+    /* the scratch holding dk_i/dk_r/fk_i/fk_r is wiped + freed at ESTAB
+     * (memory ruling): capture the schedule at derive time instead */
+    uint8_t ini_keys[192], res_keys[192];
+    ntx_nsec_test_capture_keys(&ini, ini_keys);
+    ntx_nsec_test_capture_keys(&res, res_keys);
 
     CHECK(relay_run(&rl, &ini, &res) == 0, "handshake");
     CHECK(ntx_nsec_done(&ini) && ntx_nsec_done(&res), "both-estab");
@@ -321,13 +348,19 @@ int main(void) {
         CHECK(memcmp(ci, C + C_OFF_CONF, 32) == 0, "confirm-i-ref");
         CHECK(memcmp(cr, B + B_OFF_CONF, 32) == 0, "confirm-r-ref");
         uint8_t m_dk_i[48], m_dk_r[48], m_fk_i[48], m_fk_r[48];
-        ntx_nsec_test_keys(&ini, m_dk_i, m_dk_r, m_fk_i, m_fk_r);
+        memcpy(m_dk_i, ini_keys, 48);
+        memcpy(m_dk_r, ini_keys + 48, 48);
+        memcpy(m_fk_i, ini_keys + 96, 48);
+        memcpy(m_fk_r, ini_keys + 144, 48);
         CHECK(memcmp(m_dk_i, dk_i, 48) == 0, "dk-i-module");
         CHECK(memcmp(m_dk_r, dk_r, 48) == 0, "dk-r-module");
         CHECK(memcmp(m_fk_i, fk_i, 48) == 0, "fk-i-module");
         CHECK(memcmp(m_fk_r, fk_r, 48) == 0, "fk-r-module");
         uint8_t r_dk_i[48], r_dk_r[48], r_fk_i[48], r_fk_r[48];
-        ntx_nsec_test_keys(&res, r_dk_i, r_dk_r, r_fk_i, r_fk_r);
+        memcpy(r_dk_i, res_keys, 48);
+        memcpy(r_dk_r, res_keys + 48, 48);
+        memcpy(r_fk_i, res_keys + 96, 48);
+        memcpy(r_fk_r, res_keys + 144, 48);
         CHECK(memcmp(r_dk_i, m_dk_i, 48) == 0 && memcmp(r_dk_r, m_dk_r, 48) == 0 &&
                   memcmp(r_fk_i, m_fk_i, 48) == 0 && memcmp(r_fk_r, m_fk_r, 48) == 0,
               "both-roles-same-keys");
@@ -382,6 +415,8 @@ int main(void) {
         CHECK(pl == 13 && memcmp(pt, piece, 13) == 0, "roundtrip-r2i");
     }
 
+    ntx_nsec_free(&ini);
+    ntx_nsec_free(&res);
     relay_close(&rl);
     printf("t_nsec_kat: PASS\n");
     return 0;

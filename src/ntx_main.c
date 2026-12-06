@@ -269,7 +269,7 @@ static void print_usage(FILE *fp, const char *argv0) {
             "usage: %s [opts] <magnet|link.txt|.torrent>\n"
             "  --store-dir=DIR  --port-lo=N  --port-hi=N  --max-peers=N\n"
             "  --proxy=socks5:HOST:PORT  --tunnel=HOST:PORT\n"
-            "  --dht  --compat-peers  --allow-local-peers  --utp  --smooth  --down-limit=B/s  --up-limit=B/s\n"
+            "  --dht  --allow-local-peers  --utp  --smooth  --down-limit=B/s  --up-limit=B/s\n"
             "  --no-https-tofu  --https-pin-file=PATH\n"
             "  --stats-json  --verbose  --log=FILE\n",
             argv0);
@@ -340,7 +340,10 @@ static int parse_args(int argc, char **argv, ntx_config *cfg, char *proxy_buf, c
         else if (strncmp(a, "--https-pin-file=", 17) == 0) cfg->https_pin_file = a + 17;
         else if (strncmp(a, "--log=", 6) == 0) *log_out = a + 6;
         else if (strcmp(a, "--dht") == 0) cfg->dht = 1;
-        else if (strcmp(a, "--compat-peers") == 0) cfg->compat_peers = 1;
+        else if (strcmp(a, "--compat-peers") == 0) {
+            fprintf(stderr, "ntx: --compat-peers is gone — peers now always speak NSEC (PQC); no plaintext fallback exists\n");
+            return -1;
+        }
         else if (strcmp(a, "--allow-local-peers") == 0) cfg->allow_local_peers = 1;
         else if (strcmp(a, "--utp") == 0) cfg->utp = 1;
         else if (strcmp(a, "--smooth") == 0) cfg->smooth = 1;
@@ -438,7 +441,6 @@ int main(int argc, char **argv) {
     char proxy_buf[256], tunnel_buf[256];
     const char *magnet = 0, *torrent = 0, *log_path = 0;
     cfg.store_dir = "downloads";
-    cfg.compat_peers = 1;
     cfg.port_lo = 6881;
     cfg.port_hi = 6891;
     cfg.max_peers = 128;

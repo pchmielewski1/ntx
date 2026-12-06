@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <arpa/inet.h>
 
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 #include "../src/core/ntx_session.c"
 #include "../src/core/ntx_torrent_meta.c"
 #include "../src/core/ntx_torrent_v2.c"
@@ -42,10 +43,58 @@
 #include "../src/crypto/ntx_sha256.c"
 #include "../src/proto/ntx_bencode.c"
 #include "../src/crypto/ntx_sha1.c"
-#include "../src/crypto/ntx_rc4.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_dh.c"
-#include "../src/proto/ntx_pe.c"
+#include "../src/proto/ntx_nsec.c"
+#include "../src/crypto/ntx_sha3.c"
+#include "../src/crypto/ntx_mlkem.c"
+#undef Q
+#undef K
+#undef MU1
+#undef INV128_MONT
+#define ZT ntx_mldsa_ZT
+#include "../src/crypto/ntx_mldsa.c"
+#undef ZT
+#undef Q
+#undef N
+#undef NK
+#undef NL
+#undef ETA
+#undef TAU
+#undef BETA
+#undef GAMMA1
+#undef GAMMA2
+#undef TWOG2
+#undef OMEGA
+#undef D13
+#undef CL
+#undef INV256
+#undef ZETA
+#define P ntx_p384_P
+#define CURVE_B ntx_p384_CURVE_B
+#define GX ntx_p384_GX
+#define GY ntx_p384_GY
+#define N ntx_p384_N
+#define ONE ntx_p384_ONE
+#define fe_add ntx_p384_fe_add
+#define fe_inv ntx_p384_fe_inv
+#define fe_mul ntx_p384_fe_mul
+#define fe_sqr ntx_p384_fe_sqr
+#define fe_sub ntx_p384_fe_sub
+#include "../src/crypto/ntx_p384.c"
+#undef P
+#undef CURVE_B
+#undef GX
+#undef GY
+#undef N
+#undef ONE
+#undef fe_add
+#undef fe_inv
+#undef fe_mul
+#undef fe_sqr
+#undef fe_sub
+#define K sha512_K
+#include "../src/crypto/ntx_sha512.c"
+#undef K
 #include "../src/proto/ntx_ext.c"
 #include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
@@ -82,7 +131,6 @@
 #include "../src/core/ntx_session_bt_hs.c"
 #include "../src/proto/ntx_btmsg.c"
 #include "../src/proto/ntx_utmeta.c"
-#include "../src/proto/ntx_pe_vc.c"
 
 #include "../src/core/ntx_share.c"
 #include "../src/core/ntx_share_meta.c"
@@ -175,8 +223,8 @@ static int add_peer_captured(ntx_session *s, int ti, const ntx_addr *a, uint16_t
     if (fcntl(fds[0], F_SETFL, O_NONBLOCK) < 0) fail("nonblock");
     int pi = ntx_session_peer_alloc(s, fds[0], a, port, ti);
     if (pi < 0) fail("peer_alloc");
-    s->peer_phase[pi] = PH_OK;
-    s->peer_plain[pi] = 1;
+    s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(s, pi);
+    sp_nsec_test_establish(s, pi);
     s->peer_hello_sent[pi] = 1;
     *cap_fd = fds[1];
     return pi;
@@ -184,7 +232,38 @@ static int add_peer_captured(ntx_session *s, int ti, const ntx_addr *a, uint16_t
 
 /* One 4-byte-length-prefixed wire message from the capture socket. A short poll
  * timeout keeps "nothing was sent" an assertion instead of a blocked read. */
-static int read_wire(int fd, uint8_t *wire, size_t cap, size_t *outn) {
+static int bytes_pending(int fd) {
+    struct pollfd pfd = {.fd = fd, .events = POLLIN};
+    return poll(&pfd, 1, 200) > 0;
+}
+
+static int read_wire(ntx_session *s, int pi, int fd, uint8_t *wire, size_t cap, size_t *outn) {
+    uint8_t raw[NTX_NSEC_MAX_RECORD];
+    size_t got = 0;
+    while (got < 2) {
+        struct pollfd pfd = {.fd = fd, .events = POLLIN};
+        if (poll(&pfd, 1, 200) <= 0) return -1;
+        ssize_t r = read(fd, raw + got, 2 - got);
+        if (r <= 0) return -1;
+        got += (size_t)r;
+    }
+    size_t len = ((size_t)raw[0] << 8) | raw[1];
+    if (len < 1 || len > NTX_NSEC_MAX_PLAIN) return -1;
+    size_t full = 2 + len + 16;
+    while (got < full) {
+        struct pollfd pfd = {.fd = fd, .events = POLLIN};
+        if (poll(&pfd, 1, 200) <= 0) return -1;
+        ssize_t r = read(fd, raw + got, full - got);
+        if (r <= 0) return -1;
+        got += (size_t)r;
+    }
+    ssize_t o = sp_nsec_test_unseal(&s->nsec[pi], raw, got, wire, cap);
+    if (o < 0) return -1;
+    *outn = (size_t)o;
+    return 0;
+}
+
+__attribute__((unused)) static int read_wire_raw(int fd, uint8_t *wire, size_t cap, size_t *outn) {
     size_t got = 0;
     while (got < 4) {
         struct pollfd pfd = {.fd = fd, .events = POLLIN};
@@ -233,7 +312,7 @@ static void ext_hs_advertises(int priv) {
 
     uint8_t wire[1024];
     size_t wn = 0;
-    if (read_wire(cap_fd, wire, sizeof wire, &wn) != 0) fail("ext_hs_no_wire");
+    if (read_wire(s, pi, cap_fd, wire, sizeof wire, &wn) != 0) fail("ext_hs_no_wire");
     if (wn < 6 || wire[4] != MSG_EXT || wire[5] != 0) fail("ext_hs_framing");
 
     uint8_t ids[8];
@@ -327,7 +406,7 @@ static void test_pex_tx(void) {
 
     uint8_t wire[2048];
     size_t wn = 0;
-    if (read_wire(cap_fd, wire, sizeof wire, &wn) == 0) fail("pex_tx_private_wire");
+    if (bytes_pending(cap_fd)) fail("pex_tx_private_wire");
     close(cap_fd);
     drop(s, n);
 
@@ -341,7 +420,7 @@ static void test_pex_tx(void) {
     p->peer_pex_last_ms[pj] = 0;
     p->tick_n = 600;
     ntx_session_data_pex_tick(p);
-    if (read_wire(cap2, wire, sizeof wire, &wn) != 0) fail("pex_tx_public_no_wire");
+    if (read_wire(p, pj, cap2, wire, sizeof wire, &wn) != 0) fail("pex_tx_public_no_wire");
     if (wn < 6 || wire[5] != NTX_EXT_LOCAL_PEX) fail("pex_tx_public_ext_id");
     close(cap2);
     drop(p, m);

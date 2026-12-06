@@ -41,40 +41,6 @@ int sp_match_tts(struct ntx_session *s, const uint8_t hash[20]) {
     return -1;
 }
 
-int sp_promote_peer_ok(struct ntx_session *s, int pi, const uint8_t hs[68]) {
-    if (hs[0] != 19 || memcmp(hs + 1, "BitTorrent protocol", 19) != 0) return 0;
-    int ti = sp_match_tts(s, hs + 28);
-    if (ti < 0) return 0;
-    s->peer_tts[pi] = ti;
-    ntx_pe_set_infohash(&s->pe[pi], s->tts[ti].info_hash);
-    sp_note_peer_fast(s, pi, hs);
-    sp_setup_phave(s, pi, ti);
-    size_t n = ntx_pe_drain_to_peer(&s->pe[pi], s->peer_buf[pi], NTX_PEER_BUF);
-    if (n >= 68 && s->peer_buf[pi][0] == 19 &&
-        memcmp(s->peer_buf[pi] + 1, "BitTorrent protocol", 19) == 0) {
-        n -= 68;
-        if (n) memmove(s->peer_buf[pi], s->peer_buf[pi] + 68, n);
-    }
-    s->peer_buflen[pi] = n;
-    s->peer_phase[pi] = PH_OK;
-    if (s->peers[pi].fd <= -NTX_UTP_VIRT_BASE) s->utp_ok_n++;
-    if (!s->peer_outbound[pi]) s->tts_in_ok[ti]++; /* §7: inbound reachability of the share */
-    memcpy(s->peers[pi].id, hs + 48, 20); /* BEP55 race tie-break key */
-    s->peers[pi].id_set = 1;
-    if (ti >= 0 && ti < s->n_tts)
-        ntx_pex_tx_on_connected(&s->pex_tx[ti], &s->peers[pi].addr, s->peers[pi].port);
-    s->peers[pi].st = NTX_PEER_ST_OK;
-    s->peers[pi].hs_t0 = ntx_mono_ms(); /* ok_t0: age_h / life_ms while PH_OK */
-    {
-        char x[48];
-        snprintf(x, sizeof x, "via=pe_promote ti=%d", ti);
-        sp_vlog_peer(s, pi, "peer_ok", x);
-        sp_vlog_dl(s, pi, "ok_state", "evt=promote");
-    }
-    ntx_session_holepunch_resolve_race(s, pi); /* BEP55: collapse a dual-dial to one conn */
-    return 1;
-}
-
 void sp_bths_resync(uint8_t *buf, size_t *bl) {
     while (*bl >= 68) {
         if (buf[0] == 19 && memcmp(buf + 1, "BitTorrent protocol", 19) == 0) return;
@@ -136,22 +102,6 @@ void sp_build_bt_handshake(struct ntx_session *s, int pi, uint8_t m[68]) {
     sp_fill_bt_handshake(s, ti, m);
 }
 
-/* §7 (R1): the MSE responder's own handshake, asked by ntx_pe in PE_ST_RECV_HS — after
- * pe_verify_skey proved one of our hashes, so pe->infohash IS the matched slot. Answering
- * with that slot and only that slot is what stops a holder of one share's info hash from
- * reading a second share's hash out of our reply. The initiator's handshake must name the
- * same slot; a mismatch is refused with no byte sent (ntx_pe drops before any pe_send_out). */
-int sp_pe_reply_hs(void *ctx, const ntx_pe *pe, uint8_t out[NTX_PE_HANDSHAKE_LEN],
-                   const uint8_t got[NTX_PE_HANDSHAKE_LEN]) {
-    struct ntx_session *s = ctx;
-    int ti = sp_match_tts(s, pe->infohash);
-    if (ti < 0) return 0;
-    if (got[0] != 19 || memcmp(got + 1, "BitTorrent protocol", 19) != 0) return 0;
-    if (sp_match_tts(s, got + 28) != ti) return 0; /* §7: must name the SKEY slot */
-    sp_fill_bt_handshake(s, ti, out);
-    return 1;
-}
-
 void sp_peer_ok_hello(struct ntx_session *s, int pi) {
     if (s->peer_hello_sent[pi] || s->peer_phase[pi] != PH_OK) return;
     s->peer_hello_sent[pi] = 1;
@@ -191,18 +141,10 @@ void sp_peer_ok_poll(struct ntx_session *s, int pi) {
     ntx_session_peer_out_flush(s, pi);
     sp_process_msgs(s, pi);
     if (s->peers[pi].fd != fd) return;
-    uint8_t *buf = s->peer_buf[pi];
-    size_t *bl = &s->peer_buflen[pi];
-    if (*bl >= (size_t)NTX_PEER_BUF) return;
-    ssize_t r = ntx_netx_read(s->netx, fd, buf + *bl, (size_t)NTX_PEER_BUF - *bl);
-    if (r > 0) {
-        s->peers[pi].rx_t0 = ntx_mono_ms(); /* idle detection: this path reads too */
-        if (!s->peer_plain[pi]) ntx_pe_decrypt(&s->pe[pi], buf + *bl, (size_t)r);
-        *bl += (size_t)r;
-        sp_process_msgs(s, pi);
-    } else if (r == 0) {
-        sp_drop(s, pi, "eof");
-    }
+    if (s->peer_buflen[pi] >= (size_t)NTX_PEER_BUF) return;
+    if (sp_nsec_pump(s, pi)) return;
+    if (s->peers[pi].fd != fd) return;
+    sp_process_msgs(s, pi);
 }
 
 int sp_bths_try(struct ntx_session *s, int pi) {
@@ -227,22 +169,21 @@ int sp_bths_try(struct ntx_session *s, int pi) {
         return 1;
     }
     s->peer_tts[pi] = ti;
-    /* §7/§7.1: the first byte we send on an inbound plaintext connection is this
-     * reply, so it happens only now — after the hash is known and matched. */
-    if (s->peer_plain[pi] && !s->peer_outbound[pi]) {
-        if (s->tts_enc_strict[ti]) {
-            sp_drop(s, pi, "plaintext_strict_share");
-            return 1;
-        }
-        ntx_session_peer_send_handshake(s, pi);
-    }
+    /* §7/§7.1: the first byte we send on an inbound NSEC connection is this
+     * reply, so it happens only now — after the hash is known and matched.
+     * (The NSEC module already refused a hash that matched none of our
+     * candidates, before any confirm went out.) */
+    if (!s->peer_outbound[pi]) ntx_session_peer_send_handshake(s, pi);
     sp_note_peer_fast(s, pi, buf);
     sp_setup_phave(s, pi, ti);
+    memcpy(s->peers[pi].id, buf + 48, 20); /* BEP55 race tie-break key (peer id) */
+    s->peers[pi].id_set = 1;
     memmove(buf, buf + 68, *bl - 68);
     *bl -= 68;
     s->peer_phase[pi] = PH_OK;
     if (s->peers[pi].fd <= -NTX_UTP_VIRT_BASE) s->utp_ok_n++;
     if (!s->peer_outbound[pi]) s->tts_in_ok[ti]++; /* §7: inbound reachability of the share */
+    ntx_pex_tx_on_connected(&s->pex_tx[ti], &s->peers[pi].addr, s->peers[pi].port);
     s->peers[pi].st = NTX_PEER_ST_OK;
     s->peers[pi].hs_t0 = ntx_mono_ms(); /* ok_t0 */
     {
@@ -252,5 +193,6 @@ int sp_bths_try(struct ntx_session *s, int pi) {
         sp_vlog_dl(s, pi, "ok_state", "evt=promote");
     }
     sp_peer_arm_io(s, pi);
+    ntx_session_holepunch_resolve_race(s, pi); /* BEP55: collapse a dual-dial to one conn */
     return 1;
 }

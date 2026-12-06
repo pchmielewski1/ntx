@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 make -s ntx
 LOG=".live.log"
-./ntx --compat-peers --dht --verbose "$MAG" >"$LOG" 2>&1 &
+./ntx --dht --verbose "$MAG" >"$LOG" 2>&1 &
 PID=$!
 trap 'kill "$PID" 2>/dev/null || true' EXIT INT TERM
 sleep "$DUR"

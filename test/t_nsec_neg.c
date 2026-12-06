@@ -48,7 +48,29 @@
 #undef INV256
 #undef ZETA
 #include "../src/crypto/ntx_bignum.c"
+#define P ntx_p384_P
+#define CURVE_B ntx_p384_CURVE_B
+#define GX ntx_p384_GX
+#define GY ntx_p384_GY
+#define N ntx_p384_N
+#define ONE ntx_p384_ONE
+#define fe_add ntx_p384_fe_add
+#define fe_inv ntx_p384_fe_inv
+#define fe_mul ntx_p384_fe_mul
+#define fe_sqr ntx_p384_fe_sqr
+#define fe_sub ntx_p384_fe_sub
 #include "../src/crypto/ntx_p384.c"
+#undef P
+#undef CURVE_B
+#undef GX
+#undef GY
+#undef N
+#undef ONE
+#undef fe_add
+#undef fe_inv
+#undef fe_mul
+#undef fe_sqr
+#undef fe_sub
 #define K sha512_K
 #include "../src/crypto/ntx_sha512.c"
 #undef K
@@ -148,22 +170,25 @@ static int pair_estab(pair_ctx *p) {
 }
 
 static void pair_close(pair_ctx *p) {
+    ntx_nsec_free(&p->ini);
+    ntx_nsec_free(&p->res);
     close(p->a[0]);
     close(p->a[1]);
 }
 
-/* Feed crafted bytes to a fresh responder; return its terminal step result. */
-static int responder_feed(uint8_t *buf, size_t n, int close_write, ntx_nsec *res_out) {
+/* Feed crafted bytes to a fresh responder (initialised into *res — the struct
+ * holds a heap scratch pointer, so it is never copied); return the terminal
+ * step result. Caller frees with ntx_nsec_free(). */
+static int responder_feed(uint8_t *buf, size_t n, int close_write, ntx_nsec *res) {
     int fd[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) != 0) return -99;
     set_nb(fd[0]);
-    ntx_nsec res;
-    if (ntx_nsec_init(&res, NTX_NSEC_RESPONDER, fd[0]) != 0) {
+    if (ntx_nsec_init(res, NTX_NSEC_RESPONDER, fd[0]) != 0) {
         close(fd[0]);
         close(fd[1]);
         return -99;
     }
-    ntx_nsec_set_infohash(&res, IH);
+    ntx_nsec_set_infohash(res, IH);
     size_t off = 0;
     while (off < n) {
         ssize_t w = send(fd[1], buf + off, n - off, 0);
@@ -173,11 +198,9 @@ static int responder_feed(uint8_t *buf, size_t n, int close_write, ntx_nsec *res
     if (close_write) close(fd[1]);
     int r = NTX_NSEC_OK;
     for (int iter = 0; iter < 1000; iter++) {
-        r = ntx_nsec_step(&res);
+        r = ntx_nsec_step(res);
         if (r != NTX_NSEC_OK) break;
     }
-    if (res_out) *res_out = res;
-    else ntx_wipe(&res, sizeof res);
     close(fd[0]);
     if (!close_write) close(fd[1]);
     return r;
@@ -205,6 +228,7 @@ static int capture_a(uint8_t A[NTX_NSEC_A_LEN]) {
     }
     close(fd[0]);
     close(fd[1]);
+    ntx_nsec_free(&ini);
     return got == NTX_NSEC_A_LEN ? 0 : -1;
 }
 
@@ -245,25 +269,29 @@ static int capture_b(const uint8_t A[NTX_NSEC_A_LEN], uint8_t B[NTX_NSEC_B_LEN],
     }
     close(fd[0]);
     close(fd[1]);
+    ntx_nsec_free(&res);
     return got == NTX_NSEC_B_LEN ? 0 : -1;
 }
 
-/* Feed crafted B to a fresh initiator (fixed identity) that already emitted A.
- * Optionally capture the emitted C (valid only when the handshake completes). */
-static int initiator_feed_ex(const uint8_t B[NTX_NSEC_B_LEN], ntx_nsec *ini_out,
+/* Feed crafted B to a fresh initiator (fixed identity) that already emitted A,
+ * initialising it into *ini (never copied — heap scratch pointer). Optionally
+ * capture the emitted C (valid only when the handshake completes). Caller
+ * frees with ntx_nsec_free() when it keeps the struct. */
+static int initiator_feed_ex(const uint8_t B[NTX_NSEC_B_LEN], ntx_nsec *ini_keep,
                              uint8_t *C_out) {
     int fd[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) != 0) return -99;
     set_nb(fd[0]);
-    ntx_nsec ini;
-    if (ntx_nsec_init(&ini, NTX_NSEC_INITIATOR, fd[0]) != 0) {
+    ntx_nsec local;
+    ntx_nsec *ini = ini_keep ? ini_keep : &local;
+    if (ntx_nsec_init(ini, NTX_NSEC_INITIATOR, fd[0]) != 0) {
         close(fd[0]);
         close(fd[1]);
         return -99;
     }
-    ntx_nsec_set_infohash(&ini, IH);
-    seed_ini(&ini);
-    (void)ntx_nsec_step(&ini); /* build + emit A */
+    ntx_nsec_set_infohash(ini, IH);
+    seed_ini(ini);
+    (void)ntx_nsec_step(ini); /* build + emit A */
     size_t off = 0;
     while (off < NTX_NSEC_B_LEN) {
         ssize_t w = send(fd[1], B + off, NTX_NSEC_B_LEN - off, MSG_NOSIGNAL);
@@ -272,7 +300,7 @@ static int initiator_feed_ex(const uint8_t B[NTX_NSEC_B_LEN], ntx_nsec *ini_out,
     }
     int r = NTX_NSEC_OK;
     for (int iter = 0; iter < 1000; iter++) {
-        r = ntx_nsec_step(&ini);
+        r = ntx_nsec_step(ini);
         if (r != NTX_NSEC_OK) break;
     }
     if (C_out) {
@@ -288,8 +316,7 @@ static int initiator_feed_ex(const uint8_t B[NTX_NSEC_B_LEN], ntx_nsec *ini_out,
             r = -98;
     }
     close(fd[0]);
-    if (ini_out) *ini_out = ini;
-    else ntx_wipe(&ini, sizeof ini);
+    if (!ini_keep) ntx_nsec_free(ini);
     close(fd[1]);
     return r;
 }
@@ -303,20 +330,20 @@ static const char *reason_or(const ntx_nsec *n, const char *dflt) {
     return r && r[0] ? r : dflt;
 }
 
-/* Drive a fresh responder: feed A, drain its B, feed (possibly mutated) C. */
+/* Drive a fresh responder (initialised into *res): feed A, drain its B, feed
+ * (possibly mutated) C. Caller frees with ntx_nsec_free(). */
 static int feed_ac_ih(const uint8_t A[NTX_NSEC_A_LEN], const uint8_t C[NTX_NSEC_C_LEN],
-                      ntx_nsec *res_out, int wrong_ih) {
+                      ntx_nsec *res, int wrong_ih) {
     int fd[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) != 0) return -99;
     set_nb(fd[0]);
-    ntx_nsec res;
-    if (ntx_nsec_init(&res, NTX_NSEC_RESPONDER, fd[0]) != 0) {
+    if (ntx_nsec_init(res, NTX_NSEC_RESPONDER, fd[0]) != 0) {
         close(fd[0]);
         close(fd[1]);
         return -99;
     }
-    ntx_nsec_set_infohash(&res, wrong_ih ? IH2 : IH);
-    seed_res(&res);
+    ntx_nsec_set_infohash(res, wrong_ih ? IH2 : IH);
+    seed_res(res);
     const uint8_t *msgs[2] = {A, C};
     const size_t lens[2] = {NTX_NSEC_A_LEN, NTX_NSEC_C_LEN};
     int mi = 0;
@@ -328,7 +355,7 @@ static int feed_ac_ih(const uint8_t A[NTX_NSEC_A_LEN], const uint8_t C[NTX_NSEC_
             if (w <= 0) break;
             off += (size_t)w;
         }
-        r = ntx_nsec_step(&res);
+        r = ntx_nsec_step(res);
         if (r != NTX_NSEC_OK) break;
         uint8_t sink[NTX_NSEC_B_LEN];
         size_t got = 0;
@@ -343,8 +370,6 @@ static int feed_ac_ih(const uint8_t A[NTX_NSEC_A_LEN], const uint8_t C[NTX_NSEC_
     }
     close(fd[0]);
     close(fd[1]);
-    if (res_out) *res_out = res;
-    else ntx_wipe(&res, sizeof res);
     return r;
 }
 
@@ -376,6 +401,7 @@ int main(void) {
         int r = ntx_nsec_step(&res);
         r = ntx_nsec_step(&res);
         CHECK(r == NTX_NSEC_OK, "honest-A-progress");
+        ntx_nsec_free(&res);
         close(fd[0]);
         close(fd[1]);
     }
@@ -411,7 +437,7 @@ int main(void) {
         reasons[nreasons] = negs[i].want;
         names[nreasons] = negs[i].name;
         nreasons++;
-        ntx_wipe(&res, sizeof res);
+        ntx_nsec_free(&res);
     }
 
     /* ---- ek / pub_i negatives ---- */
@@ -425,14 +451,14 @@ int main(void) {
          * changes ss -> the handshake dies later; require the immediate close */
         CHECK(r == NTX_NSEC_FAIL, "ek-reject");
         CHECK(strcmp(reason_or(&res, "?"), "ek") == 0, "ek-reason");
-        ntx_wipe(&res, sizeof res);
+        ntx_nsec_free(&res);
 
         memcpy(buf, A, sizeof buf);
         buf[A_OFF_PUB] = 0x05; /* bad uncompressed tag */
         r = responder_feed(buf, NTX_NSEC_A_LEN, 0, &res);
         CHECK(r == NTX_NSEC_FAIL, "pub-reject");
         CHECK(strcmp(reason_or(&res, "?"), "pub_i") == 0, "pub-reason");
-        ntx_wipe(&res, sizeof res);
+        ntx_nsec_free(&res);
     }
 
     /* ---- initiator-input negatives (bad B) ---- */
@@ -443,14 +469,14 @@ int main(void) {
         ntx_nsec ini;
         int r = initiator_feed(buf, &ini);
         CHECK(r == NTX_NSEC_FAIL, "sig-r-reject");
-        ntx_wipe(&ini, sizeof ini);
+        ntx_nsec_free(&ini);
 
         memcpy(buf, B, sizeof buf);
         buf[B_OFF_CONF] ^= 0x01;
         r = initiator_feed(buf, &ini);
         CHECK(r == NTX_NSEC_FAIL, "confirm-r-reject");
         CHECK(strcmp(reason_or(&ini, "?"), "confirm_r") == 0, "confirm-r-reason");
-        ntx_wipe(&ini, sizeof ini);
+        ntx_nsec_free(&ini);
 
         memcpy(buf, B, sizeof buf);
         buf[7] ^= 0x80; /* ct bitflip -> implicit rejection -> wrong keys */
@@ -479,15 +505,15 @@ int main(void) {
         CHECK(strcmp(reason_or(&ini_ct, "?"), reason_or(&ini_wk, "?")) == 0,
               "ct-bitflip-same-as-wrong-key");
         CHECK(strcmp(reason_or(&ini_ct, "?"), "confirm_r") == 0, "ct-bitflip-reason");
-        ntx_wipe(&ini_ct, sizeof ini_ct);
-        ntx_wipe(&ini_wk, sizeof ini_wk);
+        ntx_nsec_free(&ini_ct);
+        ntx_nsec_free(&ini_wk);
 
         memcpy(buf, B, sizeof buf);
         buf[B_OFF_PUB] = 0x03; /* bad responder pub tag */
         r = initiator_feed(buf, &ini);
         CHECK(r == NTX_NSEC_FAIL, "pub-r-reject");
         CHECK(strcmp(reason_or(&ini, "?"), "pub_r") == 0, "pub-r-reason");
-        ntx_wipe(&ini, sizeof ini);
+        ntx_nsec_free(&ini);
 
         reasons[nreasons] = "sig_r";
         names[nreasons] = "sig";
@@ -513,21 +539,21 @@ int main(void) {
         int r = feed_ac(A, buf, &res2);
         CHECK(r == NTX_NSEC_FAIL, "sig-i-reject");
         CHECK(strcmp(reason_or(&res2, "?"), "sig_i") == 0, "sig-i-reason");
-        ntx_wipe(&res2, sizeof res2);
+        ntx_nsec_free(&res2);
 
         memcpy(buf, Cbuf, sizeof buf);
         buf[C_OFF_CONF] ^= 0x01;
         r = feed_ac(A, buf, &res2);
         CHECK(r == NTX_NSEC_FAIL, "confirm-i-reject");
         CHECK(strcmp(reason_or(&res2, "?"), "confirm_i") == 0, "confirm-i-reason");
-        ntx_wipe(&res2, sizeof res2);
+        ntx_nsec_free(&res2);
 
         /* infohash mismatch: valid handshake, responder with a different hash
          * closes AFTER the confirms (Review Focus: no oracle before completion) */
         r = feed_ac_ih(A, Cbuf, &res2, 1);
         CHECK(r == NTX_NSEC_FAIL, "infohash-reject");
         CHECK(strcmp(reason_or(&res2, "?"), "infohash") == 0, "infohash-reason");
-        ntx_wipe(&res2, sizeof res2);
+        ntx_nsec_free(&res2);
 
         reasons[nreasons] = "sig_i";
         names[nreasons] = "sig_i";

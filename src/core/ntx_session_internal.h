@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include "ntx_session.h"
 #include "../net/ntx_addr.h"
-#include "../proto/ntx_pe.h"
+#include "../proto/ntx_nsec.h"
 #include "../proto/ntx_ext.h"
 #include "ntx_pex_tx.h"
 #include "ntx_dial_bo.h"
@@ -13,7 +13,7 @@
 #include "ntx_share.h"
 #include "ntx_session_portmap.h"
 
-enum { PH_PE = 0, PH_BTHS = 1, PH_OK = 2 };
+enum { PH_NSEC = 0, PH_BTHS = 1, PH_OK = 2 };
 
 /* Opaque per-slot share state (ntx_share.c) and the port-mapping driver
  * (ntx_session_portmap.c); both own their definitions. */
@@ -82,7 +82,7 @@ struct ntx_session {
     int trk_n[NTX_SESSION_MAX_TTS];
 
     ntx_peer peers[NTX_SESSION_MAX_PEERS];
-    ntx_pe pe[NTX_SESSION_MAX_PEERS];
+    ntx_nsec nsec[NTX_SESSION_MAX_PEERS];
     int peer_phase[NTX_SESSION_MAX_PEERS];
     int peer_tts[NTX_SESSION_MAX_PEERS];
     uint8_t peer_outbound[NTX_SESSION_MAX_PEERS];
@@ -91,6 +91,9 @@ struct ntx_session {
     uint8_t peer_tcp_fb[NTX_SESSION_MAX_PEERS]; /* outbound dial that already is the TCP retry of a uTP miss */
     uint8_t *peer_buf[NTX_SESSION_MAX_PEERS];
     size_t peer_buflen[NTX_SESSION_MAX_PEERS];
+    /* NSEC record staging: one raw len|ct|tag frame before ntx_nsec_open */
+    uint8_t *peer_rec[NTX_SESSION_MAX_PEERS];
+    size_t peer_rec_n[NTX_SESSION_MAX_PEERS];
     uint8_t *peer_out[NTX_SESSION_MAX_PEERS];
     size_t peer_out_len[NTX_SESSION_MAX_PEERS];
     size_t peer_out_off[NTX_SESSION_MAX_PEERS];
@@ -104,7 +107,6 @@ struct ntx_session {
     size_t peer_bf_pending_n[NTX_SESSION_MAX_PEERS];
     uint8_t peer_have_all_pending[NTX_SESSION_MAX_PEERS];
     uint8_t peer_have_none_pending[NTX_SESSION_MAX_PEERS];
-    uint8_t peer_plain[NTX_SESSION_MAX_PEERS];
     uint8_t peer_hello_sent[NTX_SESSION_MAX_PEERS];
     uint8_t peer_bf_got[NTX_SESSION_MAX_PEERS];
     uint8_t peer_fast[NTX_SESSION_MAX_PEERS];
@@ -151,7 +153,7 @@ struct ntx_session {
     int trk_http_event[NTX_SESSION_MAX_TTS];
     /* Consecutive fail budget: DNS miss / UDP timeout / HTTP error. At max → skip forever. */
     uint8_t trk_fail[NTX_SESSION_MAX_TTS][NTX_SESSION_MAX_TRK];
-    uint32_t pe_out_ok, pe_out_fail;
+    uint32_t nsec_out_ok, nsec_out_fail;
 
     /* BEP52 outbound hash exchange: outstanding 21 requests per torrent,
      * the per-torrent scratch buffer accumulating the verified piece-layer
@@ -326,31 +328,35 @@ int ext_is_pex(struct ntx_session *s, int pi, int ext_id);
 /* helper staying in ntx_session_data.c, called from ntx_session_meta.c */
 /* vlog (bodies in ntx_session_vlog.c) */
 int sp_verbose(const struct ntx_session *s);
-const char *sp_pe_st_name(int st);
+const char *sp_nsec_st_name(int st);
 void sp_addr_str(const ntx_addr *a, char *out, size_t cap);
 const char *sp_phase_name(int ph);
 void sp_vlog_dl(const struct ntx_session *s, int pi, const char *evt, const char *extra);
 void sp_vlog_peer(const struct ntx_session *s, int pi, const char *evt, const char *extra);
-/* pe glue (bodies in ntx_session_pe.c) */
-void sp_pe_drive(struct ntx_session *s, int pi);
-void sp_plaintext_fallback(struct ntx_session *s, int pi);
-void sp_pe_finish(struct ntx_session *s, int pi);
-void sp_pe_set_infohash(struct ntx_session *s, int pi);
+/* nsec glue (bodies in ntx_session_pe.c) */
+void sp_nsec_drive(struct ntx_session *s, int pi);
+void sp_nsec_finish(struct ntx_session *s, int pi);
+void sp_nsec_set_infohash(struct ntx_session *s, int pi);
+/* Read + decrypt whole NSEC records into peer_buf. 1 = peer dropped. */
+int sp_nsec_pump(struct ntx_session *s, int pi);
+/* Tests: jump straight to an established channel with fixed keys. */
+void sp_nsec_test_establish(struct ntx_session *s, int pi);
+ssize_t sp_nsec_test_unseal(const ntx_nsec *srv, const uint8_t *raw, size_t rawn,
+                            uint8_t *pt, size_t cap);
+ssize_t sp_nsec_test_seal(const ntx_nsec *srv, const uint8_t *pt, size_t n,
+                          uint8_t *out, size_t cap);
 void sp_note_peer_fast(struct ntx_session *s, int pi, const uint8_t hs[68]);
 int sp_setup_phave(struct ntx_session *s, int pi, int ti);
 /* bt_hs (bodies in ntx_session_bt_hs.c) */
-/* R6: 1 when slot i may answer a handshake or an MSE SKEY — not DEAD, no all-zero
+/* R6: 1 when slot i may answer a handshake — not DEAD, no all-zero
  * info_hash, and (share slots only) ntx_session_share_serving. */
 int sp_slot_matchable(const struct ntx_session *s, int i);
 int sp_match_tts(struct ntx_session *s, const uint8_t hash[20]);
-int sp_promote_peer_ok(struct ntx_session *s, int pi, const uint8_t hs[68]);
 void sp_bths_resync(uint8_t *buf, size_t *bl);
 void sp_build_bt_handshake(struct ntx_session *s, int pi, uint8_t m[68]);
-int sp_pe_reply_hs(void *ctx, const ntx_pe *pe, uint8_t out[NTX_PE_HANDSHAKE_LEN],
-                   const uint8_t got[NTX_PE_HANDSHAKE_LEN]);
 void sp_peer_ok_hello(struct ntx_session *s, int pi);
 void sp_peer_ok_poll(struct ntx_session *s, int pi);
-/* EPOLLOUT only while outbound bytes pending or during PE/BTHS (avoids idle spin). */
+/* EPOLLOUT only while outbound bytes pending or during NSEC/BTHS (avoids idle spin). */
 void sp_peer_arm_io(struct ntx_session *s, int pi);
 int sp_bths_try(struct ntx_session *s, int pi);
 /* helpers staying in ntx_session_peer.c, called from the files above */

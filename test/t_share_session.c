@@ -5,6 +5,7 @@
  * the built-in list and pins.py (C4), not by this module, so the test trackers
  * are plain http:// on loopback. */
 #define _GNU_SOURCE
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 #include "../src/core/ntx_session.c"
 #include "../src/core/ntx_session_trk.c"
 #include "../src/core/ntx_session_peer.c"
@@ -28,10 +29,58 @@
 #include "../src/crypto/ntx_sha256.c"
 #include "../src/proto/ntx_bencode.c"
 #include "../src/crypto/ntx_sha1.c"
-#include "../src/crypto/ntx_rc4.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_dh.c"
-#include "../src/proto/ntx_pe.c"
+#include "../src/proto/ntx_nsec.c"
+#include "../src/crypto/ntx_sha3.c"
+#include "../src/crypto/ntx_mlkem.c"
+#undef Q
+#undef K
+#undef MU1
+#undef INV128_MONT
+#define ZT ntx_mldsa_ZT
+#include "../src/crypto/ntx_mldsa.c"
+#undef ZT
+#undef Q
+#undef N
+#undef NK
+#undef NL
+#undef ETA
+#undef TAU
+#undef BETA
+#undef GAMMA1
+#undef GAMMA2
+#undef TWOG2
+#undef OMEGA
+#undef D13
+#undef CL
+#undef INV256
+#undef ZETA
+#define P ntx_p384_P
+#define CURVE_B ntx_p384_CURVE_B
+#define GX ntx_p384_GX
+#define GY ntx_p384_GY
+#define N ntx_p384_N
+#define ONE ntx_p384_ONE
+#define fe_add ntx_p384_fe_add
+#define fe_inv ntx_p384_fe_inv
+#define fe_mul ntx_p384_fe_mul
+#define fe_sqr ntx_p384_fe_sqr
+#define fe_sub ntx_p384_fe_sub
+#include "../src/crypto/ntx_p384.c"
+#undef P
+#undef CURVE_B
+#undef GX
+#undef GY
+#undef N
+#undef ONE
+#undef fe_add
+#undef fe_inv
+#undef fe_mul
+#undef fe_sqr
+#undef fe_sub
+#define K sha512_K
+#include "../src/crypto/ntx_sha512.c"
+#undef K
 #include "../src/proto/ntx_ext.c"
 #include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
@@ -67,7 +116,6 @@
 #include "../src/core/ntx_session_bt_hs.c"
 #include "../src/proto/ntx_btmsg.c"
 #include "../src/proto/ntx_utmeta.c"
-#include "../src/proto/ntx_pe_vc.c"
 
 /* R27: the .torrent destination is named after a 16-byte salt that lives INSIDE
  * `info`, so the info hash — and with it the file name — is unpredictable, and a
@@ -1165,8 +1213,8 @@ static int r5_attach_peer(sess *x, int ti, int *cli) {
     ntx_addr_set_v4(&pa, htonl(0x7f000001));
     int pi = ntx_session_peer_alloc(x->s, sv[0], &pa, 6881, ti);
     if (pi < 0) fail("r5_peer_alloc");
-    x->s->peer_phase[pi] = PH_OK;
-    x->s->peer_plain[pi] = 1;
+    x->s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(x->s, pi);
+    sp_nsec_test_establish(x->s, pi);
     x->s->peer_hello_sent[pi] = 1;
     x->s->peer_fast[pi] = 1;
     ntx_peer_set_we_choke(&x->s->peers[pi], 0);
@@ -1202,7 +1250,7 @@ static int r5_send_all(int fd, const uint8_t *buf, size_t n) {
 }
 
 /* The peer end of an inbound probe: alloc + the production on_accept, so the
- * responder path (sp_pe_set_infohash, sp_pe_step, sp_bths_try) is what answers. */
+ * responder path (sp_nsec_set_infohash, ntx_nsec_step, sp_bths_try) is what answers. */
 static int r5_accept_probe(sess *x, int *cli) {
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) fail("r5_hs_socketpair");
@@ -1228,10 +1276,11 @@ static void r5_mk_hs(uint8_t m[68], const uint8_t ih[20]) {
 }
 
 /* R5, last half of the halt: a new inbound connection that names the share with
- * its REAL hash must be refused. Both wire forms are asked: plaintext (the
- * reply would be the first byte we send, so nothing may go at all) and MSE (the
- * responder has to send its DH key before the decision, so what must not happen
- * is a reply handshake naming the dead slot). sp_slot_matchable is the gate. */
+ * its REAL hash must be refused. Both wire forms are asked: the BT handshake
+ * (the reply would be the first byte we send, so nothing may go at all) and NSEC
+ * (the responder has to send Msg B before the decision, so what must not happen
+ * is a confirm that lets the peer reach ESTAB and a reply handshake naming the
+ * dead slot). sp_slot_matchable is the gate. */
 static void assert_new_handshake_refused(sess *x, int ti) {
     int cli = -1;
     int pi = r5_accept_probe(x, &cli);
@@ -1253,31 +1302,29 @@ static void assert_new_handshake_refused(sess *x, int ti) {
 
     cli = -1;
     pi = r5_accept_probe(x, &cli);
-    ntx_pe cand;
-    if (pi >= 0 && x->s->peer_phase[pi] == PH_PE) cand = x->s->pe[pi];
-    else memset(&cand, 0, sizeof cand);
-    ntx_pe cli_pe;
-    ntx_pe_init(&cli_pe, NTX_PE_INITIATOR, cli);
-    ntx_pe_set_infohash(&cli_pe, x->s->tts[ti].info_hash);
-    r5_mk_hs(hs, x->s->tts[ti].info_hash);
-    ntx_pe_set_bt_handshake(&cli_pe, hs);
+    const ntx_nsec_hs *cand = (pi >= 0 && x->s->nsec[pi].started) ? x->s->nsec[pi].hs : NULL;
+    ntx_nsec cli_n;
+    if (ntx_nsec_init(&cli_n, NTX_NSEC_INITIATOR, cli) != 0) fail("r5_nsec_init");
+    ntx_nsec_set_infohash(&cli_n, x->s->tts[ti].info_hash);
     int idle = 0;
-    for (int k = 0; k < 20000 && !cli_pe.done && !cli_pe.failed; k++) {
-        int r = ntx_pe_step(&cli_pe);
+    for (int k = 0; k < 20000 && !ntx_nsec_done(&cli_n) && !ntx_nsec_failed(&cli_n); k++) {
+        int r = ntx_nsec_step(&cli_n);
         if (r < 0) break;
         ntx_session_peer_hs_tick(x->s);
         if (r == 0) {
             if (++idle > 2000) break;
         } else idle = 0;
     }
-    if (cli_pe.bt_hs_got) fail("r5_mse_handshake_answered");
+    ntx_session_peer_hs_tick(x->s);
+    if (!ntx_nsec_failed(&cli_n)) fail("r5_mse_handshake_answered");
     if (x->s->peers[pi].fd != -1) fail("r5_mse_handshake_kept");
-    if (x->s->pe[pi].bt_hs_sent) fail("r5_mse_reply_hs_sent");
     if (x->s->peer_phase[pi] == PH_OK) fail("r5_mse_handshake_promoted");
-    /* the dead slot must not even be offered as an SKEY candidate */
-    for (int k = 0; k < cand.infohash_cand_n; k++)
-        if (memcmp(cand.infohash_cand[k], x->s->tts[ti].info_hash, 20) == 0)
-            fail("r5_dead_slot_is_skey_candidate");
+    /* the dead slot must not even be offered as an infohash candidate */
+    if (cand)
+        for (int k = 0; k < cand->infohash_cand_n; k++)
+            if (memcmp(cand->infohash_cand[k], x->s->tts[ti].info_hash, 20) == 0)
+                fail("r5_dead_slot_is_skey_candidate");
+    ntx_nsec_free(&cli_n);
     close(cli);
 }
 
@@ -2622,8 +2669,7 @@ static void test_from_truncated(void) {
     ntx_addr_set_v4(&pa, htonl(0x7f000001));
     int pi = ntx_session_peer_alloc(y.s, sv[0], &pa, 6881, si);
     if (pi < 0) fail("fromserve_peer_alloc");
-    y.s->peer_phase[pi] = PH_OK;
-    y.s->peer_plain[pi] = 1;
+    y.s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(y.s, pi);
     y.s->peer_hello_sent[pi] = 1;
     y.s->peer_fast[pi] = 1;
     ntx_peer_set_we_choke(&y.s->peers[pi], 0);
@@ -2728,8 +2774,7 @@ static void test_from_serve_io(void) {
     ntx_addr_set_v4(&pa, htonl(0x7f000001));
     int pi = ntx_session_peer_alloc(z.s, sv[0], &pa, 6881, si);
     if (pi < 0) fail("frompread_peer_alloc");
-    z.s->peer_phase[pi] = PH_OK;
-    z.s->peer_plain[pi] = 1;
+    z.s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(z.s, pi);
     z.s->peer_hello_sent[pi] = 1;
     z.s->peer_fast[pi] = 1;
     ntx_peer_set_we_choke(&z.s->peers[pi], 0);
@@ -3222,8 +3267,7 @@ static void test_error_after_ready(void) {
     ntx_addr_set_v4(&pa, htonl(0x7f000001));
     int pi = ntx_session_peer_alloc(x.s, sv[0], &pa, 6881, tj);
     if (pi < 0) fail("r4evt_peer_alloc");
-    x.s->peer_phase[pi] = PH_OK;
-    x.s->peer_plain[pi] = 1;
+    x.s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(x.s, pi);
     x.s->peer_hello_sent[pi] = 1;
     x.s->peer_fast[pi] = 1;
     ntx_peer_set_we_choke(&x.s->peers[pi], 0);

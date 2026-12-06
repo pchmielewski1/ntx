@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 #include "../src/core/ntx_session.c"
 #include "../src/core/ntx_torrent_meta.c"
 #include "../src/core/ntx_torrent_v2.c"
@@ -32,10 +33,58 @@
 #include "../src/crypto/ntx_sha256.c"
 #include "../src/proto/ntx_bencode.c"
 #include "../src/crypto/ntx_sha1.c"
-#include "../src/crypto/ntx_rc4.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_dh.c"
-#include "../src/proto/ntx_pe.c"
+#include "../src/proto/ntx_nsec.c"
+#include "../src/crypto/ntx_sha3.c"
+#include "../src/crypto/ntx_mlkem.c"
+#undef Q
+#undef K
+#undef MU1
+#undef INV128_MONT
+#define ZT ntx_mldsa_ZT
+#include "../src/crypto/ntx_mldsa.c"
+#undef ZT
+#undef Q
+#undef N
+#undef NK
+#undef NL
+#undef ETA
+#undef TAU
+#undef BETA
+#undef GAMMA1
+#undef GAMMA2
+#undef TWOG2
+#undef OMEGA
+#undef D13
+#undef CL
+#undef INV256
+#undef ZETA
+#define P ntx_p384_P
+#define CURVE_B ntx_p384_CURVE_B
+#define GX ntx_p384_GX
+#define GY ntx_p384_GY
+#define N ntx_p384_N
+#define ONE ntx_p384_ONE
+#define fe_add ntx_p384_fe_add
+#define fe_inv ntx_p384_fe_inv
+#define fe_mul ntx_p384_fe_mul
+#define fe_sqr ntx_p384_fe_sqr
+#define fe_sub ntx_p384_fe_sub
+#include "../src/crypto/ntx_p384.c"
+#undef P
+#undef CURVE_B
+#undef GX
+#undef GY
+#undef N
+#undef ONE
+#undef fe_add
+#undef fe_inv
+#undef fe_mul
+#undef fe_sqr
+#undef fe_sub
+#define K sha512_K
+#include "../src/crypto/ntx_sha512.c"
+#undef K
 #include "../src/proto/ntx_ext.c"
 #include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
@@ -73,7 +122,6 @@
 #include "../src/core/ntx_session_bt_hs.c"
 #include "../src/proto/ntx_btmsg.c"
 #include "../src/proto/ntx_utmeta.c"
-#include "../src/proto/ntx_pe_vc.c"
 
 #include "../src/core/ntx_share.c"
 #include "../src/core/ntx_share_meta.c"
@@ -280,14 +328,18 @@ static void trk_pump(int fd, int *cid, int *ann, uint64_t *started_left, uint64_
 
 static ssize_t drain_peer_tx(ntx_session *s, int pi, int sv, uint8_t *buf, size_t cap) {
     ntx_session_peer_out_flush(s, pi);
+    ntx_session_peer_out_flush(s, pi);
+    static uint8_t raw[131072];
     ssize_t total = 0;
     for (;;) {
-        ssize_t r = recv(sv, buf + total, cap - (size_t)total, MSG_DONTWAIT);
+        ssize_t r = recv(sv, raw + total, sizeof raw - (size_t)total, MSG_DONTWAIT);
         if (r <= 0) break;
         total += r;
-        if ((size_t)total >= cap) break;
+        if ((size_t)total >= sizeof raw) break;
     }
-    return total;
+    if (total <= 0) return 0;
+    ssize_t o = sp_nsec_test_unseal(&s->nsec[pi], raw, (size_t)total, buf, cap);
+    return o < 0 ? -1 : o;
 }
 
 static int peer_send_have_all(ntx_session *s, int pi) {
@@ -448,8 +500,8 @@ static void t3b(void) {
         fail("t3b_alloc");
         return;
     }
-    s->peer_phase[pi] = PH_OK;
-    s->peer_plain[pi] = 1;
+    s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(s, pi);
+    sp_nsec_test_establish(s, pi);
     ntx_peer_set_choke_us(&s->peers[pi], 0);
     ntx_peer_set_int_us(&s->peers[pi], 1);
     ntx_session_peer_on_rw(s, sv[0], (void *)(intptr_t)(pi + 1));
@@ -592,8 +644,8 @@ static void t3c(void) {
         fail("t3c_alloc");
         return;
     }
-    s->peer_phase[pi] = PH_OK;
-    s->peer_plain[pi] = 1;
+    s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(s, pi);
+    sp_nsec_test_establish(s, pi);
     ntx_peer_set_choke_us(&s->peers[pi], 0);
     ntx_peer_set_int_us(&s->peers[pi], 1);
     ntx_session_peer_on_rw(s, sv[0], (void *)(intptr_t)(pi + 1));
@@ -723,8 +775,8 @@ static void t3d(void) {
         fail("t3d_alloc");
         return;
     }
-    s->peer_phase[pi] = PH_OK;
-    s->peer_plain[pi] = 1;
+    s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(s, pi);
+    sp_nsec_test_establish(s, pi);
     ntx_peer_set_choke_us(&s->peers[pi], 0);
     ntx_peer_set_int_us(&s->peers[pi], 1);
     ntx_session_peer_on_rw(s, sv[0], (void *)(intptr_t)(pi + 1));
@@ -927,8 +979,8 @@ static void t3f(void) {
         fail("t3f_alloc");
         return;
     }
-    s->peer_phase[pi] = PH_OK;
-    s->peer_plain[pi] = 1;
+    s->peer_phase[pi] = PH_OK; sp_nsec_test_establish(s, pi);
+    sp_nsec_test_establish(s, pi);
     s->peer_hello_sent[pi] = 1;
     s->peer_meta_id[pi] = 1;
     s->peer_meta_size[pi] = (uint32_t)strlen(tor);

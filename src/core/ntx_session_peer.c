@@ -40,7 +40,7 @@ void sp_peer_ok_poll(struct ntx_session *s, int pi);
 void sp_peer_arm_io(struct ntx_session *s, int pi) {
     int fd = s->peers[pi].fd;
     if (fd < 0 || !s->netx) return;
-    /* EPOLLOUT only when a write is pending. Keeping it for whole PE/BTHS
+    /* EPOLLOUT only when a write is pending. Keeping it for whole NSEC/BTHS
      * phases busy-spins epoll (writable sockets fire forever). */
     uint32_t ev = EPOLLIN;
     int need_out = 0;
@@ -48,7 +48,7 @@ void sp_peer_arm_io(struct ntx_session *s, int pi) {
         need_out = 1;
     else if (s->peers[pi].conn_t0) /* TCP connect not finished yet */
         need_out = 1;
-    else if (s->peer_phase[pi] == PH_PE && s->pe[pi].outn > s->pe[pi].sent)
+    else if (s->peer_phase[pi] == PH_NSEC && ntx_nsec_out_pending(&s->nsec[pi]))
         need_out = 1;
     if (need_out) ev |= EPOLLOUT;
     ntx_netx_mod(s->netx, fd, ev);
@@ -64,9 +64,9 @@ uint32_t sp_phave_count(const ntx_peer *p) {
 
 static void sp_hs_dump_stuck(struct ntx_session *s) {
     if (!sp_verbose(s)) return;
-    int n_pe = 0, n_bths = 0, n_ok = 0, n_conn = 0;
-    int pe_hist[20];
-    memset(pe_hist, 0, sizeof pe_hist);
+    int n_nsec = 0, n_bths = 0, n_ok = 0, n_conn = 0;
+    int nsec_hist[8];
+    memset(nsec_hist, 0, sizeof nsec_hist);
     for (int pi = 0; pi < NTX_SESSION_MAX_PEERS; pi++) {
         if (s->peers[pi].fd == -1) continue;
         if (s->peer_phase[pi] == PH_OK) {
@@ -74,17 +74,17 @@ static void sp_hs_dump_stuck(struct ntx_session *s) {
             continue;
         }
         if (s->peers[pi].conn_t0) n_conn++;
-        if (s->peer_phase[pi] == PH_PE) {
-            n_pe++;
-            int st = s->pe[pi].state;
-            if (st >= 0 && st < (int)(sizeof pe_hist / sizeof pe_hist[0])) pe_hist[st]++;
+        if (s->peer_phase[pi] == PH_NSEC) {
+            n_nsec++;
+            int st = s->nsec[pi].state;
+            if (st >= 0 && st < (int)(sizeof nsec_hist / sizeof nsec_hist[0])) nsec_hist[st]++;
         } else if (s->peer_phase[pi] == PH_BTHS)
             n_bths++;
     }
-    ntx_diag( "ntx: hs dump stuck pe=%d bths=%d ok=%d still_conn=%d pe_states:", n_pe, n_bths, n_ok,
+    ntx_diag( "ntx: hs dump stuck nsec=%d bths=%d ok=%d still_conn=%d nsec_states:", n_nsec, n_bths, n_ok,
             n_conn);
-    for (int st = 0; st < 17; st++)
-        if (pe_hist[st]) ntx_diag( " %s=%d", sp_pe_st_name(st), pe_hist[st]);
+    for (int st = 0; st < 7; st++)
+        if (nsec_hist[st]) ntx_diag( " %s=%d", sp_nsec_st_name(st), nsec_hist[st]);
     ntx_diag("\n");
     int shown = 0;
     for (int pi = 0; pi < NTX_SESSION_MAX_PEERS && shown < 12; pi++) {
@@ -171,7 +171,7 @@ void ntx_session_peer_on_connect(struct ntx_session *s, int fd, void *ctx) {
     int pi = (int)(intptr_t)ctx - 1;
     if (pi < 0 || pi >= NTX_SESSION_MAX_PEERS) return;
     if (s->peers[pi].fd != fd) return;
-    if (s->peer_phase[pi] != PH_PE) {
+    if (s->peer_phase[pi] != PH_NSEC) {
         ntx_session_peer_out_flush(s, pi);
         return;
     }
@@ -183,24 +183,22 @@ void ntx_session_peer_on_connect(struct ntx_session *s, int fd, void *ctx) {
     } else if (!ntx_netx_peer_connected(s->netx, fd)) {
         return;
     }
-    if (s->peers[pi].st == NTX_PEER_ST_HS && s->pe[pi].state == 0) {
+    if (s->peers[pi].st == NTX_PEER_ST_HS && !s->nsec[pi].started) {
         s->peers[pi].conn_t0 = 0;
         s->peers[pi].hs_t0 = ntx_mono_ms();
-        ntx_pe_init(&s->pe[pi], NTX_PE_INITIATOR, fd);
-        ntx_pe_set_netx(&s->pe[pi], s->netx);
-        sp_pe_set_infohash(s, pi);
-        {
-            uint8_t hs[68];
-            sp_build_bt_handshake(s, pi, hs);
-            ntx_pe_set_bt_handshake(&s->pe[pi], hs);
+        if (ntx_nsec_init(&s->nsec[pi], NTX_NSEC_INITIATOR, fd) != 0) {
+            sp_drop(s, pi, "nomem");
+            return;
         }
+        ntx_nsec_set_netx(&s->nsec[pi], s->netx);
+        sp_nsec_set_infohash(s, pi);
         sp_peer_arm_io(s, pi);
-        sp_vlog_peer(s, pi, "tcp_ok", "pe initiator start");
+        sp_vlog_peer(s, pi, "tcp_ok", "nsec initiator start");
     }
-    sp_pe_drive(s, pi);
-    sp_pe_finish(s, pi);
+    sp_nsec_drive(s, pi);
+    sp_nsec_finish(s, pi);
     sp_peer_arm_io(s, pi);
-    if (s->peer_phase[pi] != PH_PE)
+    if (s->peer_phase[pi] != PH_NSEC)
         ntx_session_peer_on_rw(s, fd, ctx);
 }
 
@@ -220,19 +218,22 @@ void ntx_session_peer_on_accept(struct ntx_session *s, ntx_netx *n, int peer_fd,
     s->peer_src[pi] = NTX_PSRC_INBOUND;
     s->peers[pi].conn_t0 = 0;
     s->peers[pi].hs_t0 = ntx_mono_ms();
-    ntx_pe_init(&s->pe[pi], NTX_PE_RESPONDER, peer_fd);
-    ntx_pe_set_netx(&s->pe[pi], s->netx);
-    sp_pe_set_infohash(s, pi);
-    /* §7 (R1): our MSE reply is built in PE_ST_RECV_HS, only after SKEY picked the
-     * slot, so no byte of another share's info hash can ever go out under these keys. */
-    ntx_pe_set_reply_hs(&s->pe[pi], sp_pe_reply_hs, s);
+    if (ntx_nsec_init(&s->nsec[pi], NTX_NSEC_RESPONDER, peer_fd) != 0) {
+        sp_drop(s, pi, "nomem");
+        return;
+    }
+    ntx_nsec_set_netx(&s->nsec[pi], s->netx);
+    sp_nsec_set_infohash(s, pi);
+    /* §7: the module matches the announced infohash against our candidates
+     * and closes after the confirms if none matched — no byte of another
+     * share's info hash can ever go out under these keys. */
     ntx_cbs cbs = {sp_rw_cb, sp_rw_cb, peer_cl_cb};
     ntx_netx_add(n, peer_fd, EPOLLIN | EPOLLOUT, (void *)(intptr_t)(pi + 1), &cbs);
-    sp_vlog_peer(s, pi, "accept", "pe responder start");
-    sp_pe_drive(s, pi);
-    sp_pe_finish(s, pi);
+    sp_vlog_peer(s, pi, "accept", "nsec responder start");
+    sp_nsec_drive(s, pi);
+    sp_nsec_finish(s, pi);
     sp_peer_arm_io(s, pi);
-    if (s->peer_phase[pi] != PH_PE)
+    if (s->peer_phase[pi] != PH_NSEC)
         ntx_session_peer_on_rw(s, peer_fd, (void *)(intptr_t)(pi + 1));
 }
 
@@ -240,12 +241,13 @@ void ntx_session_peer_hs_tick(struct ntx_session *s) {
     static int ok_poll_rr;
     for (int pi = 0; pi < NTX_SESSION_MAX_PEERS; pi++) {
         if (s->peers[pi].fd == -1) continue;
-        if (s->peer_phase[pi] == PH_PE && s->peers[pi].st == NTX_PEER_ST_HS) {
+        if (s->peer_phase[pi] == PH_NSEC && s->peers[pi].st == NTX_PEER_ST_HS) {
             int fd = s->peers[pi].fd;
-            if (NTX_NETX_IS_LIVE_FD(fd) && ntx_netx_peer_connected(s->netx, fd) && s->pe[pi].state == 0)
+            if (NTX_NETX_IS_LIVE_FD(fd) && ntx_netx_peer_connected(s->netx, fd) &&
+                !s->nsec[pi].started)
                 ntx_session_peer_on_connect(s, fd, (void *)(intptr_t)(pi + 1));
         }
-        if (s->peer_phase[pi] == PH_PE || s->peer_phase[pi] == PH_BTHS)
+        if (s->peer_phase[pi] == PH_NSEC || s->peer_phase[pi] == PH_BTHS)
             ntx_session_peer_on_rw(s, s->peers[pi].fd, (void *)(intptr_t)(pi + 1));
     }
     /* OK peers: round-robin read (INTERESTED/REQUEST) — polling all 80+ every tick
@@ -1127,7 +1129,7 @@ void ntx_session_peer_on_rw(struct ntx_session *s, int fd, void *ctx) {
     int pi = (int)(intptr_t)ctx - 1;
     if (pi < 0 || pi >= NTX_SESSION_MAX_PEERS) return;
     if (s->peers[pi].fd != fd) return;
-    if (s->peer_phase[pi] == PH_PE && s->peers[pi].st == NTX_PEER_ST_HS) {
+    if (s->peer_phase[pi] == PH_NSEC && s->peers[pi].st == NTX_PEER_ST_HS) {
         if (!ntx_netx_peer_connected(s->netx, fd)) {
             /* Failed non-blocking connect: fd stays level-triggered readable/writable
              * forever. Must drop or epoll busy-spins at 100% CPU. */
@@ -1152,11 +1154,11 @@ void ntx_session_peer_on_rw(struct ntx_session *s, int fd, void *ctx) {
         if (s->peers[pi].fd != fd) return;
     }
     ntx_session_peer_out_flush(s, pi);
-    if (s->peer_phase[pi] == PH_PE) {
-        sp_pe_drive(s, pi);
+    if (s->peer_phase[pi] == PH_NSEC) {
+        sp_nsec_drive(s, pi);
         if (s->peers[pi].fd != fd) return;
-        sp_pe_finish(s, pi);
-        if (s->peer_phase[pi] == PH_PE) {
+        sp_nsec_finish(s, pi);
+        if (s->peer_phase[pi] == PH_NSEC) {
             sp_peer_arm_io(s, pi);
             return;
         }
@@ -1168,7 +1170,6 @@ void ntx_session_peer_on_rw(struct ntx_session *s, int fd, void *ctx) {
     if (s->peers[pi].fd != fd) return;
     sp_process_msgs(s, pi);
     if (s->peers[pi].fd != fd) return;
-    uint8_t *buf = s->peer_buf[pi];
     size_t *bl = &s->peer_buflen[pi];
     if (*bl >= (size_t)NTX_PEER_BUF) {
         size_t prev = *bl;
@@ -1190,24 +1191,7 @@ void ntx_session_peer_on_rw(struct ntx_session *s, int fd, void *ctx) {
         }
     }
     {
-        ssize_t r = ntx_netx_read(s->netx, fd, buf + *bl, (size_t)NTX_PEER_BUF - *bl);
-        if (r > 0) {
-            s->peers[pi].rx_t0 = ntx_mono_ms();
-            if (!s->peer_plain[pi]) ntx_pe_decrypt(&s->pe[pi], buf + *bl, (size_t)r);
-            *bl += (size_t)r;
-        } else if (r == 0) {
-            sp_drop(s, pi, "eof");
-            return;
-        } else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-                sp_peer_arm_io(s, pi);
-                return;
-            }
-            if (s->cfg && s->cfg->verbose)
-                ntx_diag( "ntx: peer read_err pi=%d errno=%d bl=%zu\n", pi, errno, *bl);
-            sp_drop(s, pi, "read_err");
-            return;
-        }
+        if (sp_nsec_pump(s, pi)) return;
     }
     if (sp_bths_try(s, pi)) {
         if (s->peers[pi].fd != fd) return;
@@ -1235,28 +1219,20 @@ void ntx_session_peer_on_close(struct ntx_session *s, void *ctx) {
 }
 
 void ntx_session_peer_step(struct ntx_session *s, int pi) {
-    int r = ntx_pe_step(&s->pe[pi]);
-    if (r == NTX_PE_PLAIN) {
-        if (s->cfg && s->cfg->compat_peers)
-            sp_plaintext_fallback(s, pi);
-        else
-            sp_drop(s, pi, "plaintext_strict");
-    } else if (r < 0) {
-        ntx_pe *pe = &s->pe[pi];
-        if (pe->inn >= 20 && pe->in[0] == 19 && memcmp(pe->in + 1, "BitTorrent protocol", 19) == 0) {
-            if (s->cfg && s->cfg->compat_peers) {
-                sp_plaintext_fallback(s, pi);
-                return;
-            }
-        }
-        {
+    int r = ntx_nsec_step(&s->nsec[pi]);
+    if (r < 0) {
+        const char *why = ntx_nsec_reject_reason(&s->nsec[pi]);
+        if (sp_verbose(s)) {
+            char ip[48];
+            sp_addr_str(&s->peers[pi].addr, ip, sizeof ip);
+            ntx_diag( "ntx: nsec reject %s from %s\n", why ? why : "?", ip);
             char x[80];
-            snprintf(x, sizeof x, "st=%s role=%d inn=%zu", sp_pe_st_name(s->pe[pi].state),
-                     s->pe[pi].role, (size_t)s->pe[pi].inn);
-            sp_vlog_peer(s, pi, "pe_fail", x);
+            snprintf(x, sizeof x, "st=%s role=%d", sp_nsec_st_name(s->nsec[pi].state),
+                     s->nsec[pi].role);
+            sp_vlog_peer(s, pi, "nsec_fail", x);
         }
-        if (s->pe[pi].role == NTX_PE_INITIATOR) s->pe_out_fail++;
-        sp_drop(s, pi, "pe_fail");
+        if (s->nsec[pi].role == NTX_NSEC_INITIATOR) s->nsec_out_fail++;
+        sp_drop(s, pi, why && why[0] ? why : "nsec_fail");
     }
 }
 
@@ -1291,35 +1267,43 @@ int ntx_session_peer_send_raw(struct ntx_session *s, int pi, const uint8_t *buf,
     if (pi < 0 || pi >= NTX_SESSION_MAX_PEERS || n == 0) return -1;
     int fd = s->peers[pi].fd;
     if (fd == -1) return -1;
+    /* Every peer byte goes out as one or more NSEC records (len|ct|tag); the
+     * BT stream is reassembled from the concatenated plaintexts, so arbitrary
+     * <=16384-byte chunking is legal. No plaintext path exists. */
+    size_t cap = n + 18 * (n / NTX_NSEC_MAX_PLAIN + 1);
     uint8_t stack[512];
     uint8_t *tmp = NULL;
-    const uint8_t *out = buf;
-    if (!s->peer_plain[pi] && s->peer_phase[pi] != PH_PE) {
-        if (n <= sizeof stack) {
-            memcpy(stack, buf, n);
-            ntx_pe_encrypt(&s->pe[pi], stack, n);
-            out = stack;
-        } else {
-            tmp = malloc(n);
-            if (!tmp) return -1;
-            memcpy(tmp, buf, n);
-            ntx_pe_encrypt(&s->pe[pi], tmp, n);
-            out = tmp;
+    uint8_t *out = stack;
+    if (cap > sizeof stack) {
+        tmp = malloc(cap);
+        if (!tmp) return -1;
+        out = tmp;
+    }
+    size_t total = 0;
+    size_t off = 0;
+    while (off < n) {
+        size_t chunk = n - off > NTX_NSEC_MAX_PLAIN ? NTX_NSEC_MAX_PLAIN : n - off;
+        int r = ntx_nsec_seal(&s->nsec[pi], buf + off, chunk, out + total, cap - total);
+        if (r <= 0) {
+            free(tmp);
+            return -1; /* not established (or RNG fault): never send unsealed */
         }
+        total += (size_t)r;
+        off += chunk;
     }
     if (ntx_session_peer_out_flush(s, pi) != 0) {
         free(tmp);
         return -1;
     }
-    ssize_t w = ntx_netx_write(s->netx, fd, out, n);
-    if (w == (ssize_t)n) {
+    ssize_t w = ntx_netx_write(s->netx, fd, out, total);
+    if (w == (ssize_t)total) {
         free(tmp);
         sp_peer_arm_io(s, pi); /* no backlog → drop EPOLLOUT */
         return 0;
     }
     if (w > 0) {
         out += (size_t)w;
-        n -= (size_t)w;
+        total -= (size_t)w;
     } else if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
         free(tmp);
         return -1;
@@ -1329,12 +1313,12 @@ int ntx_session_peer_send_raw(struct ntx_session *s, int pi, const uint8_t *buf,
         return -1;
     }
     size_t room = NTX_PEER_OUTBUF - s->peer_out_len[pi];
-    if (n > room) {
+    if (total > room) {
         free(tmp);
         return -1;
     }
-    memcpy(s->peer_out[pi] + s->peer_out_len[pi], out, n);
-    s->peer_out_len[pi] += n;
+    memcpy(s->peer_out[pi] + s->peer_out_len[pi], out, total);
+    s->peer_out_len[pi] += total;
     free(tmp);
     sp_peer_arm_io(s, pi); /* buffered → need EPOLLOUT */
     return 0;

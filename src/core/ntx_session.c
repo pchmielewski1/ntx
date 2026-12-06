@@ -349,8 +349,8 @@ void ntx_session_remove(ntx_session *s, int i) {
     s->piece_blk_n[i] = NULL;
     /* Single teardown path: ntx_session_peer_free also releases the peer struct's
      * five heap arrays (ntx_peer_free) and clears the per-peer scratch the old
-     * duplicated body left behind (peer_bf_pending, pe[], peer_plain,
-     * peer_hello_sent, peer_outbound, peer_tcp_fb, meta/bf/upq counters). Its
+     * duplicated body left behind (peer_bf_pending, nsec[], peer_hello_sent,
+     * peer_outbound, peer_tcp_fb, meta/bf/upq counters). Its
      * own fd == -1 guard matches the loop condition below, and every field it
      * additionally zeroes is per-peer state of a peer that is going away. */
     for (int pi = 0; pi < NTX_SESSION_MAX_PEERS; pi++) {
@@ -431,9 +431,9 @@ void ntx_session_tick(struct ntx_session *s) {
         ntx_diag( "ntx: status peers all=%d hs=%d ok=%d unchoked=%d\n", all, hs, ok, un);
         if (ok < NTX_MIN_OK_PEERS && s->n_tts > 0)
             ntx_session_trk_boost_peers(s);
-        if (s->pe_out_ok + s->pe_out_fail > 0)
-            ntx_diag( "ntx: pe_out ok=%u fail=%u (%.1f%% fail)\n", s->pe_out_ok, s->pe_out_fail,
-                    100.0 * (double)s->pe_out_fail / (double)(s->pe_out_ok + s->pe_out_fail));
+        if (s->nsec_out_ok + s->nsec_out_fail > 0)
+            ntx_diag( "ntx: nsec_out ok=%u fail=%u (%.1f%% fail)\n", s->nsec_out_ok, s->nsec_out_fail,
+                    100.0 * (double)s->nsec_out_fail / (double)(s->nsec_out_ok + s->nsec_out_fail));
     }
     if (s->cfg && s->cfg->dht && (s->tick_n % 100) == 0)
         ntx_dht_tick();
@@ -453,7 +453,7 @@ int ntx_session_peer_alloc(struct ntx_session *s, int fd, const ntx_addr *addr, 
     s->peers[pi].conn_t0 = ntx_mono_ms();
     s->peers[pi].hs_t0 = 0;
     s->peer_tts[pi] = tts_idx;
-    s->peer_phase[pi] = PH_PE;
+    s->peer_phase[pi] = PH_NSEC;
     s->peer_outbound[pi] = 0;
     s->peer_tcp_fb[pi] = 0;
     s->peer_src[pi] = NTX_PSRC_NONE;
@@ -467,18 +467,29 @@ int ntx_session_peer_alloc(struct ntx_session *s, int fd, const ntx_addr *addr, 
     s->peer_bf_pending_n[pi] = 0;
     s->peer_have_all_pending[pi] = 0;
     s->peer_have_none_pending[pi] = 0;
-    s->peer_plain[pi] = 0;
     s->peer_hello_sent[pi] = 0;
     s->peer_bf_got[pi] = 0;
     s->peer_fast[pi] = 0;
     s->upq_n[pi] = 0;
     s->peer_noreq_until[pi] = 0;
-    memset(&s->pe[pi], 0, sizeof s->pe[pi]);
+    memset(&s->nsec[pi], 0, sizeof s->nsec[pi]);
     s->peer_buf[pi] = malloc(NTX_PEER_BUF);
     s->peer_buflen[pi] = 0;
     s->peer_out[pi] = malloc(NTX_PEER_OUTBUF);
     s->peer_out_len[pi] = 0;
     s->peer_out_off[pi] = 0;
+    s->peer_rec[pi] = malloc(NTX_NSEC_MAX_RECORD);
+    s->peer_rec_n[pi] = 0;
+    if (!s->peer_buf[pi] || !s->peer_out[pi] || !s->peer_rec[pi]) {
+        free(s->peer_buf[pi]);
+        s->peer_buf[pi] = 0;
+        free(s->peer_out[pi]);
+        s->peer_out[pi] = 0;
+        free(s->peer_rec[pi]);
+        s->peer_rec[pi] = 0;
+        s->peers[pi].fd = -1;
+        return -1;
+    }
     return pi;
 }
 
@@ -507,9 +518,12 @@ void ntx_session_peer_free(struct ntx_session *s, int pi) {
     s->peer_out[pi] = 0;
     s->peer_out_len[pi] = 0;
     s->peer_out_off[pi] = 0;
-    s->peer_plain[pi] = 0;
+    free(s->peer_rec[pi]);
+    s->peer_rec[pi] = 0;
+    s->peer_rec_n[pi] = 0;
     s->peer_hello_sent[pi] = 0;
-    memset(&s->pe[pi], 0, sizeof s->pe[pi]);
+    ntx_nsec_free(&s->nsec[pi]);
+    memset(&s->nsec[pi], 0, sizeof s->nsec[pi]);
     /* Releases the peer struct's five heap arrays (phave/req_*). Must stay before
      * the fd reset below: ntx_peer_free memsets the struct, which would leave a
      * stale slot looking live with fd 0 if the reset ran first. */
@@ -548,7 +562,7 @@ static int dial_impl(struct ntx_session *s, int tts_idx, const ntx_addr *addr, u
     for (int pi = 0; pi < NTX_SESSION_MAX_PEERS; pi++) {
         if (s->peers[pi].fd != -1) {
             n++;
-            if (s->peer_outbound[pi] && (s->peer_phase[pi] == PH_PE || s->peer_phase[pi] == PH_BTHS)) hs++;
+            if (s->peer_outbound[pi] && (s->peer_phase[pi] == PH_NSEC || s->peer_phase[pi] == PH_BTHS)) hs++;
             if (ntx_addr_eq(&s->peers[pi].addr, addr) && s->peers[pi].port == port) return 0;
         }
         if (s->peer_tts[pi] != tts_idx || s->peers[pi].fd == -1) continue;
