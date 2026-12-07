@@ -78,6 +78,7 @@ recorded as RESIDUAL with a mitigation, per advisory action 6.
 | Whole suite green after upgrade (test-before-production analog) | `make test`, `make test-net`, `make test-cli`, `make size` (< 1 MiB gate) recorded at Task 13 | PENDING (Task 13) |
 | Legacy crypto removed from every path, including the opt-in `--tunnel` NTX1 tunnel (controller ruling, Task 7 review): AES-128-CTR/HMAC-SHA1/SHA-1-KDF deleted, stack hardened to ML-KEM-1024 ephemeral FS + HKDF-SHA384 + AES-256-GCM | Task 11b tunnel rewrite + its tests | PENDING (Task 11b) |
 | Products that cannot be upgraded recorded + escalated | no ntx-side product remains after Task 11b; third-party provider cert side (DoH pool, trackers) recorded RESIDUAL under Actions 3/6 | inventory §3/§5 | DONE (Task 7) |
+| Share-tracker HTTPS e2e (`make test-share`) cannot pass a CNSA-only client: `test/interop/share/tracker_https.py` serves an EC-P-256 cert via python ssl, which the ML-DSA-87-only client (suite 0x1302) can never accept — the target fails by design, not a regression | Expected-FAIL marker in `test/interop/share/share_e2e.sh` + Makefile `test-share` comment (Task 11 fix round 1); path forward: C-based CNSA share tracker (the `test/support/pqc_http_trk.h` pattern as a standalone helper — test-only, never under `src/`) | PENDING (follow-up) |
 
 ## Action 6 — Triage non-upgradable systems and add live detection for residual weak crypto
 

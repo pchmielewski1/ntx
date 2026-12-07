@@ -32,6 +32,16 @@
 # Evidence lives under test/.scratch/share-e2e/ (git-ignored). It is deleted on
 # success; a FAIL keeps it and names the assertion that broke. KEEP_EVIDENCE=1
 # keeps it on success too.
+#
+# EXPECTED FAIL (Task 11): the tracker_https.py cell below serves an EC-P-256
+# certificate via python ssl. The CNSA-only client accepts ML-DSA-87 (0x0906)
+# over suite 0x1302 only, so it can never accept that certificate and the seed
+# never gets its magnet past the pinned HTTPS announce. This script fails BY
+# DESIGN until a C-based CNSA share tracker (the test/support/pqc_http_trk.h
+# pattern, built as a standalone helper — test-only, never under src/)
+# replaces tracker_https.py. Recorded in
+# docs/pqc-audit-nsa-pp-26-4956.md (Action 5/6). Not a regression — do not
+# chase it. Same marker style as test/interop/interop.sh.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
@@ -52,6 +62,8 @@ PIDS=""
 
 # --------------------------------------------------------------- plumbing ---
 say() { printf 'share_e2e: %s\n' "$*"; }
+
+say "EXPECTED FAIL (until C-based CNSA share tracker; see docs/pqc-audit-nsa-pp-26-4956.md): tracker_https.py serves an EC-P-256 cert the CNSA-only client cannot accept"
 
 # fail <assertion-name> [evidence-file...] — names the assertion, tails the evidence.
 fail() {
@@ -140,7 +152,10 @@ mkdir -p "$SRC" "$B" "$CERTS" || fail "cannot create $WORK"
 # Build flags mirror the ntx-sharetest recipe, so the only difference from
 # `make ntx-sharetest` is the rendered tracker table and the output name.
 CC_BIN=${CC:-cc}
-CFLAGS=${CFLAGS:--O2 -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -ffunction-sections}
+# -DNTX_WITH_SHA384 matches the Makefile's PQC_CFLAGS: the CNSA TLS 1.3 I/O
+# (ntx_tls_read/write/init/close) is gated behind it in ntx_tls13.c, and
+# without it this link fails on undefined ntx_tls_* before the tracker cell.
+CFLAGS=${CFLAGS:--O2 -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -DNTX_WITH_SHA384 -ffunction-sections}
 HARDEN_CFLAGS=${HARDEN_CFLAGS:--fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -fPIE}
 LDFLAGS=${LDFLAGS:--Wl,--gc-sections}
 HARDEN_LDFLAGS=${HARDEN_LDFLAGS:--pie -Wl,-z,relro,-z,now,-z,noexecstack}
