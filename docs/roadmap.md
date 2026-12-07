@@ -125,7 +125,7 @@ has to stay under the 1 MiB gate of `make size`.
 
 ### Proxy and anonymity
 - **Today:** `--proxy=socks5:…` carries peer TCP, HTTP(S) trackers and (via UDP ASSOCIATE) uTP.
-  `--tunnel` speaks a custom framing protocol (NTX1) to a server you run yourself. `--dht` and
+  `--tunnel` speaks a custom framing protocol (NTX2 — ML-KEM-1024 + AES-256-GCM; NTX1 refused) to a server you run yourself. `--dht` and
   UDP trackers are skipped in those modes, and `--dht` together with them is refused, because
   that traffic would bypass the proxy. A live Tor or VPN setup has not been tested.
 - **Needed (SOCKS):** DNS through the proxy instead of DoH, and a way to carry DHT.

@@ -230,7 +230,7 @@ All files are in `test/`.
 | `t_sock_bind.c` | Port-range and specific bind (IPv4/IPv6), `connect_addr`, name resolution of literals |
 | `t_proxy.c` | SOCKS5 client state machine and UDP encapsulation against a loopback proxy stub |
 | `t_socks_udp.c` | SOCKS5 UDP ASSOCIATE framing against `test/vectors/socks/` and a loopback relay stub |
-| `t_tunnel.c` | NTX1 tunnel OPEN request encoding for IPv4 and IPv6 |
+| `t_tunnel.c` | NTX2 tunnel: pinned HKDF-SHA384 key schedule + sealed frame vectors, OPEN request encoding (IPv4/IPv6), full roundtrip, NTX1 fail-closed, tag bitflip / replay / seq-jump closes, coalesced-handshake guard |
 | `t_netx_route.c` | Connect routing matrix: tunnel, then uTP/proxy, then raw TCP; tunnel configured but not ready falls through; proxy keeps TCP peers and HTTP(S); uTP over SOCKS5 UDP ASSOCIATE |
 | `t_netx_shared.c` | Shared per-family UDP socket: when the listen port cannot be bound, DHT keeps working on its own socket and uTP is disabled |
 | `t_utp_hdr.c` | uTP header, SACK and extension encode/parse against `test/vectors/utp/header/` |

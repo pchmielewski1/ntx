@@ -625,5 +625,5 @@ Tests: `t_hash_msg.c`, `t_hash_exchange.c`, `t_merkle.c`, `t_bep52_meta.c`, `t_b
 
 ## Transport, TLS, tunnel
 
-HTTPS pinning and TLS, the NTX1 tunnel, SOCKS5 and uTP are described in
+HTTPS pinning and TLS, the NTX2 tunnel, SOCKS5 and uTP are described in
 [`network.md`](network.md).

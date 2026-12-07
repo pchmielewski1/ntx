@@ -15,8 +15,15 @@
 #include "../src/net/ntx_proxy.c"
 #include "../src/net/ntx_tunnel.c"
 #include "../src/crypto/ntx_aes.c"
+#define NTX_WITH_SHA384 1 /* NTX2 tunnel KDF needs the gated SHA-384 sections (Task 8 macro contract) */
 #include "../src/crypto/ntx_hmac.c"
 #include "../src/crypto/ntx_sha256.c"
+#define K sha512_K
+#include "../src/crypto/ntx_sha512.c"
+#undef K
+#include "../src/crypto/ntx_hkdf.c"
+#include "../src/crypto/ntx_sha3.c"
+#include "../src/crypto/ntx_mlkem.c"
 #include "../src/proto/ntx_dht_rt.c"
 #include "../src/proto/ntx_dht_lookup.c"
 #include "../src/proto/ntx_dht_tid.c"

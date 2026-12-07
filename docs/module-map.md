@@ -55,7 +55,7 @@ The build compiles every `src/**/*.c` into one binary (`make ntx`). Most unit te
 | `ntx_addr.h`, `ntx_addr.c` | `ntx_addr` (IPv4/IPv6), comparison, formatting, and the "special address" predicate used to refuse loopback/link-local/multicast peers |
 | `ntx_sock.h`, `ntx_sock.c` | Socket helpers: create/bind/listen/connect for TCP and UDP (v4/v6), port-range bind, host resolution through DoH (no system resolver) |
 | `ntx_proxy.h`, `ntx_proxy.c` | SOCKS5 client state machine (CONNECT and UDP ASSOCIATE) and `--proxy=` parsing |
-| `ntx_tunnel.h`, `ntx_tunnel.c` | Client for the NTX1 tunnel: an authenticated, encrypted multiplexed connection that carries peer TCP connections as virtual fds |
+| `ntx_tunnel.h`, `ntx_tunnel.c` | Client for the NTX2 tunnel: an encrypted (ML-KEM-1024 ephemeral FS + HKDF-SHA384 + AES-256-GCM), multiplexed connection that carries peer TCP connections as virtual fds; unauthenticated as peer identity, NTX1 refused fail-closed |
 | `ntx_tls.h`, `ntx_tls.c` | TLS client handshake driver (TLS 1.3 first, fresh-connection fallback to TLS 1.2), SPKI pin / TOFU check, application data I/O |
 | `ntx_tls13.h`, `ntx_tls13.c` | Pure TLS 1.3 building blocks (RFC 8446): key schedule, record protection, handshake message builders and parsers |
 | `ntx_tls_rec.c` | TLS 1.2 record layer and PRF |

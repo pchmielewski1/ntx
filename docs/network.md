@@ -1,7 +1,7 @@
 # Network layer
 
 This document describes how `ntx` moves bytes: the event loop and connection routing, SOCKS5
-and the NTX1 tunnel, name resolution over DNS-over-HTTPS, the in-tree TLS client and its
+and the NTX2 tunnel, name resolution over DNS-over-HTTPS, the in-tree TLS client and its
 trust model, the shared UDP socket, uTP (BEP 29) and BEP 55 holepunching. The BitTorrent
 messages themselves are in [`protocol.md`](protocol.md); options are in [`cli.md`](cli.md).
 
@@ -23,7 +23,7 @@ The code is the source of truth. The modules are in `src/net/` (`ntx_netx.c`, `n
 
 `route_connect` tries these branches in order and uses the first that yields a connection:
 
-1. **NTX1 tunnel**, if `--tunnel` is set and `ntx_tunnel_ready()` is true: the connection
+1. **NTX2 tunnel**, if `--tunnel` is set and `ntx_tunnel_ready()` is true: the connection
    becomes a virtual fd inside the tunnel.
 2. **uTP**, if `--utp` is on and the address family has a UDP socket (IPv4 and IPv6). With
    `--proxy` the datagrams go through SOCKS5 UDP ASSOCIATE (see below). Only a real uTP
@@ -77,25 +77,29 @@ connection.
   not use the proxy. UDP trackers and the DHT would bypass it too, so UDP trackers are skipped
   and `--dht` is a fatal error together with `--proxy` or `--tunnel`.
 
-## NTX1 tunnel
+## NTX2 tunnel
 
 `--tunnel=HOST:PORT` forwards peer TCP connections to a tunnel server that speaks `ntx`'s own
-NTX1 framing (`ntx_tunnel.c`). It is not a standard protocol, and a compatible server is not
-part of this repository.
+NTX2 framing (`ntx_tunnel.c`). It is not a standard protocol, and a compatible server is not
+part of this repository. The NTX1 stack (AES-128-CTR + HMAC-SHA1 + SHA-1 KDF) was deleted in
+Task 11b — an NTX1 server is refused fail-closed; there is no backward compatibility.
 
-- **Handshake:** each side sends 32 bytes: the ASCII tag `NTX1` followed by 28 random bytes.
-  Both directions' AES-128-CTR keys, counters and the HMAC-SHA1 key are derived from these two
-  hello messages.
-- **Frames:** `[len (2 B)][payload][HMAC-SHA1 (20 B)]`. The payload is a 2-byte stream id plus
-  data, encrypted with AES-128-CTR; the MAC covers the length and the ciphertext. A frame
-  carries at most 16384 bytes, and at most 64 streams are open at a time.
+- **Handshake:** client sends `NTX2` (4 B) + ML-KEM-1024 encapsulation key (1568 B) + 32-byte
+  nonce; server answers with the ML-KEM ciphertext (1568 B) + 32-byte nonce. The shared secret
+  feeds HKDF-SHA384 (salt = the two nonces, info = `ntx tunnel v2`) to derive the two
+  AES-256-GCM key/IV pairs. The ML-KEM keypair is ephemeral per connection, giving forward
+  secrecy.
+- **Frames:** `[len (2 B)][ciphertext][GCM tag (16 B)]`. The plaintext is a 2-byte stream id
+  plus data; the nonce is the direction IV XOR the big-endian sequence number and the AAD is
+  `len || seq` — a tampered tag, a replayed frame or a sequence jump closes the connection.
+  A frame carries at most 16384 bytes, and at most 64 streams are open at a time.
 - **Opening a stream:** `cmd = 1` (IPv4: 4 bytes plus port), `cmd = 3` `OPEN_V6` (16 bytes plus
   port, big endian), answered by `cmd = 2`.
 - Streams appear to the rest of the program as virtual fds `-1 ... -64`.
-- **Security note:** because the keys are derived only from values sent in the clear, an
-  observer who sees the handshake can derive them. The tunnel hides nothing from an on-path
-  attacker and does not authenticate the server. It is a routing mechanism, not a privacy
-  guarantee; see [`../SECURITY.md`](../SECURITY.md).
+- **Security note:** the tunnel does not authenticate the server — it is unauthenticated as
+  peer identity (the same trust the old NTX1 gave) — but it now provides forward secrecy via
+  the ephemeral ML-KEM-1024 exchange and per-frame AEAD integrity. It is a routing mechanism,
+  not a privacy guarantee; see [`../SECURITY.md`](../SECURITY.md).
 - Only peer TCP uses the tunnel. HTTP(S) requests and DoH lookups do not.
 
 ## Name resolution: DoH only

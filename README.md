@@ -139,7 +139,7 @@ usage: ntx [opts] <magnet|link.txt|.torrent>
   --port-hi=N          listen port range end   (default: 6891)
   --max-peers=N        max concurrent peers            (default: 128)
   --proxy=socks5:HOST:PORT   SOCKS5 for peer TCP + HTTP (trackers/webseed)
-  --tunnel=HOST:PORT   route peer TCP through an NTX1 tunnel (wins over proxy)
+  --tunnel=HOST:PORT   route peer TCP through an NTX2 tunnel (wins over proxy)
   --down-limit=B/s     download rate limit (0 = unlimited)
   --up-limit=B/s       upload rate limit   (0 = unlimited)
   --dht                enable DHT (default: off)
@@ -303,7 +303,7 @@ Some of these are deliberate non-goals; the rest are gaps listed in
   for DoH and HTTPS trackers / web seeds.
 - The DHT is an iterative Mainline dual-stack subset (BEP 5 / BEP 32): enough for `--dht` peer
   discovery, not a full DHT router.
-- `--tunnel` is a custom NTX1 framing protocol, not Tor, WireGuard or a generic VPN.
+- `--tunnel` is a custom NTX2 framing protocol (ML-KEM-1024 + AES-256-GCM), not Tor, WireGuard or a generic VPN.
 - HTTP(S) tracker requests and DoH lookups block the event loop while they run.
 
 ## Architecture

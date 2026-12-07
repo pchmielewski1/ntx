@@ -72,16 +72,24 @@ RESIDUAL (cannot be remediated now; mitigation stated).
 
 ## 8. Tunnel proxy (`--tunnel`) — `src/net/ntx_tunnel.c`
 
-Controller ruling (Task 7 review): the NTX1 tunnel is **hardened, not deleted** — new lane-B
-**Task 11b** replaces its entire crypto stack; the file stays (opt-in feature,
-`cfg->tunnel_host`, `ntx_netx.c:415`).
+Controller ruling (Task 7 review): the tunnel is **hardened, not deleted** — **Task 11b**
+replaced its entire crypto stack (NTX1 → NTX2); the file stays (opt-in feature,
+`cfg->tunnel_host`, `ntx_netx.c:415`). Wire: `NTX2|ek|nonce_c` → `ct|nonce_s`;
+`prk = HKDF-Extract-SHA384(nonce_c‖nonce_s, ss)`; `okm = HKDF-Expand-SHA384(prk,
+"ntx tunnel v2", 88)`; frames `len|ct|tag[16]` AES-256-GCM, per-direction seq,
+nonce = iv XOR seq_be64, AAD = len‖seq_be64. **NTX1 and every SHA-1 / AES-128-CTR
+path are refused fail-closed — zero backward compatibility.** The tunnel remains
+**unauthenticated as peer identity** (server not identified — same trust as NTX1) but
+has forward secrecy from the ephemeral per-connection ML-KEM-1024 keypair.
+Tests: `test/t_tunnel.c` (pinned key-schedule/frame vectors, NTX1 fail-closed,
+tag bitflip, replay, seq jump, coalesced-handshake guard).
 
 | Algorithm | Role | Where | Verdict | Action |
 |---|---|---|---|---|
-| AES-128-CTR | confidentiality (unauthenticated) | `ntx_tunnel.c:70,159,202–203` | ❌ (AES-128, CTR without AEAD) | REPLACED (pending **Task 11b**): AES-256-GCM AEAD record layer (Task 6 `ntx_aes256_gcm_*`) |
-| HMAC-SHA1 frame MAC | integrity | `ntx_tunnel.c:49–75,154` | ❌ | DELETED (pending **Task 11b**) — subsumed by AES-256-GCM tag |
-| SHA-1 over exchanged 16-byte nonces | KDF, unauthenticated "NTX1" handshake | `ntx_tunnel.c:187–196` | ❌ (no key exchange / no authentication) | DELETED (pending **Task 11b**): KDF → HKDF-SHA384; handshake gains ML-KEM-1024 ephemeral forward secrecy |
-| ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM (new) | KE / KDF / AEAD | `ntx_tunnel.c` rewrite | ✅ | REPLACED target state — **Task 11b** |
+| AES-128-CTR | confidentiality (unauthenticated) | was `ntx_tunnel.c` NTX1 stack | ❌ (AES-128, CTR without AEAD) | DELETED (usage) — Task 11b; replaced by AES-256-GCM AEAD record layer (Task 6 `ntx_aes256_gcm_*`) |
+| HMAC-SHA1 frame MAC | integrity | was `ntx_tunnel.c` NTX1 stack | ❌ | DELETED (usage) — Task 11b; subsumed by AES-256-GCM tag |
+| SHA-1 over exchanged 16-byte nonces | KDF, unauthenticated "NTX1" handshake | was `ntx_tunnel.c` NTX1 stack | ❌ (no key exchange / no authentication) | DELETED (usage) — Task 11b; KDF → HKDF-SHA384, handshake gained ML-KEM-1024 ephemeral forward secrecy |
+| ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM | KE / KDF / AEAD | `ntx_tunnel.c` (NTX2) | ✅ | LANDED — Task 11b |
 
 ## 9. DHT (BEP 5) — `src/proto/ntx_dht*.c`
 
@@ -142,7 +150,7 @@ other SHA-1 hit (including a lingering `ntx_tunnel.c` SHA-1) is a gate failure.
 | `src/crypto/ntx_p256.c/.h` | P-256 ECDSA verify | DELETED — Task 11 |
 | `src/crypto/ntx_x25519.c`, `ntx_x25519_fe.c` + headers | X25519 | DELETED — Task 11 (after grep proves zero non-TLS consumers) |
 | `src/net/ntx_utp*.c` | uTP transport | DELETED — Task 11 |
-| `src/net/ntx_tunnel.c` (crypto stack only; file kept) | HMAC-SHA1 MAC, SHA-1 KDF, AES-128-CTR | DELETED (usage) — Task 11b rewrite to ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM |
+| `src/net/ntx_tunnel.c` (crypto stack only; file kept) | HMAC-SHA1 MAC, SHA-1 KDF, AES-128-CTR | DELETED (usage) — Task 11b rewrite to ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM (NTX2) LANDED |
 
 ## New CNSA 2.0 primitives (Track A, Tasks 1–6)
 
