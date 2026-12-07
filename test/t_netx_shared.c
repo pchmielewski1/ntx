@@ -2,16 +2,19 @@
  *
  * When the netx-owned datagram socket cannot bind the listen
  * port (an external occupant holds it), the shared owner fails soft — udp4_fd
- * stays -1, DHT falls back to its OWN bound socket and keeps working, and uTP
- * is simply off; the TCP listener and the rest of netx are unaffected and
- * nothing crashes. This test reproduces the collision by holding the port with
- * an external (non-REUSEADDR) UDP socket, drives netx init, and asserts each
- * degraded-mode property; then releases the port and re-inits to assert the
- * shared owner recovers (binds again, uTP comes back on).
+ * stays -1, DHT falls back to its OWN bound socket and keeps working; the TCP
+ * listener and the rest of netx are unaffected and nothing crashes. This test
+ * reproduces the collision by holding the port with an external
+ * (non-REUSEADDR) UDP socket, drives netx init, and asserts each degraded-mode
+ * property; then releases the port and re-inits to assert the shared owner
+ * recovers (binds again).
+ *
+ * Task 11: the uTP legs (SYN classification, virt-fd dial gating) were deleted
+ * with the BEP9 transport; the demux now classifies DHT vs drop only.
  *
  * Self-contained TU (mirrors t_dht.c): every production .c it links is
- * #included so the DHT global singleton + the weak ntx_utp_* entry points the
- * netx demux loop calls are all present in one translation unit. */
+ * #included so the DHT global singleton + the weak DHT entry point the netx
+ * demux loop calls are all present in one translation unit. */
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -38,10 +41,6 @@
 #include "../src/proto/ntx_dht.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/ui/ntx_diag.c"
-#include "../src/net/ntx_utp.c"
-#include "../src/net/ntx_utp_sm.c"
-#include "../src/net/ntx_utp_hdr.c"
-#include "../src/net/ntx_utp_cc.c"
 
 static int fails;
 static void check(int cond, const char *name) {
@@ -183,22 +182,6 @@ static int send_v6(uint16_t port, const uint8_t *pkt, size_t n) {
     return (int)r;
 }
 
-/* 20-byte uTP ST_SYN header (type 4, ver 1 → first byte 0x41): the classifier
- * must call it uTP and hand it to the glue, which demuxes it by peer+conn_id. */
-static size_t build_syn(uint8_t *h, uint16_t conn_id) {
-    memset(h, 0, 20);
-    h[0] = (uint8_t)((NTX_UTP_ST_SYN << 4) | NTX_UTP_VER);
-    h[1] = 0; /* no extension chain */
-    h[2] = (uint8_t)(conn_id >> 8);
-    h[3] = (uint8_t)(conn_id & 0xFF);
-    h[4] = 0; h[5] = 0; h[6] = 0; h[7] = 1;         /* ts_us */
-    h[8] = 0; h[9] = 0; h[10] = 0; h[11] = 0;       /* ts_diff_us */
-    h[12] = 0; h[13] = 0; h[14] = 0x10; h[15] = 0;  /* wnd_size = 4096 */
-    h[16] = 0; h[17] = 1;                            /* seq_nr = 1 */
-    h[18] = 0; h[19] = 0;                            /* ack_nr = 0 */
-    return 20;
-}
-
 int main(void) {
     ntx_rng_init();
     ntx_dht_set_state_path("test/.scratch/14/dht_state_shared");
@@ -211,7 +194,6 @@ int main(void) {
     cfg.port_lo = PORT;
     cfg.port_hi = PORT; /* force the exact port so the collision is deterministic */
     cfg.max_peers = 50;
-    cfg.utp = 1;
     cfg.dht = 1;
 
     /* ---- Fail-soft: an external process already holds the listen port. ---- */
@@ -229,8 +211,7 @@ int main(void) {
     check(ntx_netx_udp4_fd(n) == -1, "shared-owner-bind-collided-failsoft");
     /* The v6 sibling is a separate family socket bound independently, so a v4
      * occupant does not dictate its fate; when it did bind it must still hold
-     * the advertised number (and uTP stays off because the v4 owner is missing
-     * — proved by the dial check below). */
+     * the advertised number. */
     if (v6_usable()) {
         int c6 = ntx_netx_udp6_fd(n);
         check(c6 == -1 || v6_bound_port(c6) == PORT,
@@ -247,21 +228,9 @@ int main(void) {
     check(delta > 0, "dht-standalone-functional-own-socket");
 
     /* Nothing traversed the shared demux (there is no shared socket). */
-    uint64_t dd = 0, du = 0, dr = 0;
-    ntx_netx_demux_stats(n, &dd, &du, &dr);
-    check(dd == 0 && du == 0, "demux-idle-no-shared-socket");
-
-    /* uTP is off: with no shared socket the listener never started, so a v4
-     * dial is not intercepted by uTP (returns a real fd / -1, never a virt fd).
-     * This is meaningful because the uTP entry points ARE linked — the gating
-     * is purely the missing shared socket. */
-    ntx_addr tgt;
-    ntx_addr_set_v4(&tgt, inet_addr("127.0.0.1"));
-    ntx_cbs cbs;
-    memset(&cbs, 0, sizeof cbs);
-    int fd = ntx_netx_route_connect(n, &tgt, 9, NULL, &cbs);
-    check(fd > -NTX_UTP_VIRT_BASE, "utp-off-dial-not-intercepted");
-    if (fd >= 0) close(fd);
+    uint64_t dd = 0, dr = 0;
+    ntx_netx_demux_stats(n, &dd, &dr);
+    check(dd == 0 && dr == 0, "demux-idle-no-shared-socket");
 
     ntx_dht_stop();
     ntx_netx_free(n);
@@ -276,20 +245,13 @@ int main(void) {
     /* DHT now rides the recovered shared socket (no own-socket fallback). */
     check(ntx_dht_start(n2) == 0, "recovery-dht-start-on-shared");
 
-    /* With the shared socket back, uTP comes online: a v4 dial now yields a
-     * virt fd (the listener is running on the shared socket). */
-    ntx_cbs cbs2;
-    memset(&cbs2, 0, sizeof cbs2);
-    int fd2 = ntx_netx_route_connect(n2, &tgt, 9, NULL, &cbs2);
-    check(fd2 <= -NTX_UTP_VIRT_BASE, "recovery-utp-on-virt-dial");
-
     /* And DHT rides the shared socket this time (no own-socket fallback): a
      * ping to the shared port is delivered through the demux loop. */
     uint16_t sport = ntx_netx_port(n2);
     int delta2 = dht_rx_delta_after_pings(n2, sport, 6);
     check(delta2 > 0, "recovery-dht-via-shared-demux");
-    uint64_t dd2 = 0, du2 = 0, dr2 = 0;
-    ntx_netx_demux_stats(n2, &dd2, &du2, &dr2);
+    uint64_t dd2 = 0, dr2 = 0;
+    ntx_netx_demux_stats(n2, &dd2, &dr2);
     check(dd2 >= 1, "recovery-demux-dht-counted");
 
     /* ---- IPv6 sibling of the recovered shared owner. ---- */
@@ -304,36 +266,25 @@ int main(void) {
         check(fd6 >= 0 && v6_bound_port(fd6) == sport,
               "recovery-v6-shares-the-advertised-port");
 
-        uint64_t b_d = 0, b_u = 0, b_r = 0;
-        ntx_netx_demux_stats(n2, &b_d, &b_u, &b_r);
+        uint64_t b_d = 0, b_r = 0;
+        ntx_netx_demux_stats(n2, &b_d, &b_r);
 
         uint8_t ping[128];
         size_t pn = build_ping(ping, 0x41, 0x9E);
         check(send_v6(sport, ping, pn) == (int)pn, "recovery-v6-ping-sent");
         for (int i = 0; i < 8; i++) ntx_netx_run_once(n2, 40);
-        uint64_t a_d = 0, a_u = 0, a_r = 0;
-        ntx_netx_demux_stats(n2, &a_d, &a_u, &a_r);
+        uint64_t a_d = 0, a_r = 0;
+        ntx_netx_demux_stats(n2, &a_d, &a_r);
         check(a_d > b_d, "recovery-v6-demux-routes-dht");
-
-        /* A uTP-shaped datagram on the v6 socket must be classified uTP and
-         * delivered to the glue (which is what lets a punched v6 SYN in from
-         * the outside reach the connection table). */
-        b_d = a_d; b_u = a_u; b_r = a_r;
-        uint8_t syn[20];
-        size_t sn = build_syn(syn, 0x1234);
-        check(send_v6(sport, syn, sn) == (int)sn, "recovery-v6-syn-sent");
-        for (int i = 0; i < 8; i++) ntx_netx_run_once(n2, 40);
-        ntx_netx_demux_stats(n2, &a_d, &a_u, &a_r);
-        check(a_u > b_u, "recovery-v6-demux-routes-utp");
 
         /* Garbage on either family lands in the drop bucket, never in a
          * consumer — the counters stay a partition of what was received. */
-        b_d = a_d; b_u = a_u; b_r = a_r;
+        b_d = a_d; b_r = a_r;
         uint8_t junk[8] = { 0xFF, 1, 2, 3, 4, 5, 6, 7 };
         check(send_v6(sport, junk, sizeof junk) == (int)sizeof junk,
               "recovery-v6-junk-sent");
         for (int i = 0; i < 8; i++) ntx_netx_run_once(n2, 40);
-        ntx_netx_demux_stats(n2, &a_d, &a_u, &a_r);
+        ntx_netx_demux_stats(n2, &a_d, &a_r);
         check(a_r > b_r, "recovery-v6-junk-counted-as-drop");
     }
 

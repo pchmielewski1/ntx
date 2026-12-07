@@ -1,20 +1,19 @@
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 #include "../src/crypto/ntx_sha1.c"
 #include "../src/crypto/ntx_sha256.c"
 #include "../src/crypto/ntx_hmac.c"
 #include "../src/crypto/ntx_aes.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/ui/ntx_diag.c"
 #include "../src/proto/ntx_h2.c"
 #include "../src/proto/ntx_doh.c"
 
 /* split-out module sources, included directly */
 #include "../src/net/ntx_tls_rec.c"
+#include "support/pqc_link.inc"
+#include "../src/crypto/ntx_hkdf.c"
+#include "../src/net/ntx_tls13.c"
 #include "util.h"
 
 #include <stdio.h>

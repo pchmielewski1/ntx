@@ -5,8 +5,15 @@
 # The host repo is baked into the image at /repo (COPY; the sshfs host mount can't
 # be bind-mounted by the docker daemon). We build a COPY in /work so the host ./ntx
 # (aarch64) is never touched. This exercises, against a real reference implementation
-# (transmission-daemon): wire handshake, PE/MSE (BEP3/15), request/response (piece
-# download) and tracker announce.
+# (transmission-daemon): wire handshake, request/response (piece download)
+# and tracker announce.
+#
+# NOTE (Task 11): ntx now speaks ONLY the NSEC PQC peer handshake (MSE/PE and
+# the plaintext compat path were deleted in Tasks 10/11; --compat-peers is a
+# hard error). transmission-daemon does not implement NSEC, so the peer
+# handshake is rejected and the download cannot complete — this docker-gated
+# cell is expected to FAIL until the reference seeder speaks NSEC. It is not
+# part of any make gate.
 set -euo pipefail
 
 WORK=/work

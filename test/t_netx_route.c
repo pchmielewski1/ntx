@@ -1,35 +1,33 @@
 /* Egress regression GUARD for the proxy/tunnel egress.
  *
- * Contract: route_connect order tunnel → uTP/proxy → raw MUST
- * not break; --proxy keeps TCP peers + HTTP(S); uTP rides SOCKS UDP ASSOCIATE
- * when --utp; --tunnel keeps priority. Tor is an external SOCKS5 proxy
- * (socks5:127.0.0.1:9050), not in-tree.
+ * Contract: route_connect order tunnel → proxy → raw MUST
+ * not break; --proxy keeps TCP peers + HTTP(S); --tunnel keeps priority.
+ * Tor is an external SOCKS5 proxy (socks5:127.0.0.1:9050), not in-tree.
+ *
+ * Task 11: the uTP transport (BEP9) was deleted — the old matrix rows that
+ * pinned the uTP / SOCKS-UDP-ASSOCIATE dial are gone with it. What remains is
+ * the tunnel/proxy/raw precedence every egress still depends on.
  *
  * No live Tor/VPN is started (unit/framing level is the requirement).
  * The decision matrix is driven at the ntx_netx_route_connect() branch level:
- * this TU #includes ntx_netx.c and supplies STRONG replacements for the weak
- * uTP entry points and the tunnel entry points, so every branch choice is
- * observable and deterministic (recorders + loopback listeners, poll-bounded
- * pumps — no sleeps-as-sync).
+ * this TU #includes ntx_netx.c and supplies STRONG replacements for the
+ * tunnel entry points, so every branch choice is observable and deterministic
+ * (recorders + loopback listeners, poll-bounded pumps — no sleeps-as-sync).
  *
  * Matrix (asserted below):
- *  A  tunnel ready + utp + proxy, v4  → tunnel path (precedence lock)
- *  B  tunnel NOT ready + utp + proxy  → falls to uTP/proxy-associate
- *  C  no tunnel + utp + proxy, v4     → uTP SOCKS UDP ASSOCIATE dial (cfg fwd)
- *  D  no tunnel + utp, no proxy       → raw uTP dial
- *  E  no tunnel, no utp + proxy, v4   → TCP peer through SOCKS5 (greeting)
- *  F  no tunnel, no utp, no proxy     → raw TCP
- *  G1 utp + no proxy, v6              → raw uTP dial (v4 gate removed)
- *  G1b no utp + no proxy, v6           → raw TCP (fallback kept)
- *  G2 utp + proxy, v6                 → uTP through SOCKS5 UDP ASSOCIATE
- *  G2b no utp + proxy, v6              → TCP peer through SOCKS5 ATYP=4
+ *  A  tunnel ready + proxy, v4        → tunnel path (precedence lock)
+ *  B  tunnel NOT ready + proxy        → falls to TCP peer through SOCKS5
+ *  E  proxy, v4                       → TCP peer through SOCKS5 (greeting)
+ *  F  nothing configured              → raw TCP
+ *  G1 no proxy, v6                    → raw TCP (v6 fallback kept)
+ *  G2 proxy, v6                       → TCP peer through SOCKS5 ATYP=4
  *  G3 tunnel ready, v6                → tunnel path (family-agnostic)
  *  H  NULL addr                       → -1, no branch entered
- *  I  utp cfg but shared-udp collide → uTP off, proxy still serves TCP peers
+ *  I  shared-udp bind collides        → udp owner off, proxy still serves TCP
+ *  J  SOCKS connect-ctx ownership     → single-owner release on every drop
  *
- * G1/G1b/G2/G2b depend on an IPv6 loopback stack; if the host lacks one they
- * print SKIP (honest absence, not a pass). The v6 uTP leg is asserted for
- * real whenever ::1 is bindable. */
+ * G1/G2 depend on an IPv6 loopback stack; if the host lacks one they
+ * print SKIP (honest absence, not a pass). */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
@@ -52,56 +50,6 @@ static void check(int cond, const char *name) {
 }
 
 /* ------------------------------------------------------------------ stubs */
-
-/* uTP glue (weak in ntx_netx.c; strong here records the branch taken). */
-static int utp_listen_calls;
-static int utp_free_calls;
-static int utp_dial_calls;      /* raw uTP dial */
-static int utp_proxy_dial_calls;/* SOCKS UDP ASSOCIATE dial */
-static ntx_addr utp_dial_addr, utp_proxy_dial_addr;
-static uint16_t utp_dial_port, utp_proxy_dial_port;
-static const ntx_config *utp_proxy_fwd_cfg; /* cfg forwarded to the associate dial */
-static char g_utp_store[64];
-
-ntx_utp *ntx_utp_listen(ntx_netx *netx, uint16_t port, ntx_cb_accept accept_cb,
-                        void *accept_ctx) {
-    (void)netx; (void)accept_cb; (void)accept_ctx;
-    utp_listen_calls++;
-    (void)port;
-    return (ntx_utp *)g_utp_store;
-}
-void ntx_utp_free(ntx_utp *u) { (void)u; utp_free_calls++; }
-int ntx_utp_route_connect(ntx_utp *u, const ntx_addr *addr, uint16_t port,
-                          void *ctx, const ntx_cbs *cbs) {
-    (void)u; (void)ctx; (void)cbs;
-    utp_dial_calls++; utp_dial_addr = *addr; utp_dial_port = port;
-    return -(NTX_UTP_VIRT_BASE + 1);
-}
-int ntx_utp_route_connect_proxy(ntx_utp *u, const ntx_addr *addr,
-                                uint16_t port, void *ctx, const ntx_cbs *cbs,
-                                const ntx_config *cfg) {
-    (void)u; (void)ctx; (void)cbs;
-    utp_proxy_dial_calls++;
-    utp_proxy_dial_addr = *addr; utp_proxy_dial_port = port;
-    utp_proxy_fwd_cfg = cfg;
-    return -(NTX_UTP_VIRT_BASE + 2);
-}
-ssize_t ntx_utp_virt_read(ntx_utp *u, int virt_fd, uint8_t *buf, size_t cap) {
-    (void)u; (void)virt_fd; (void)buf; (void)cap; return -1;
-}
-ssize_t ntx_utp_virt_write(ntx_utp *u, int virt_fd, const uint8_t *buf,
-                           size_t n) {
-    (void)u; (void)virt_fd; (void)buf; (void)n; return -1;
-}
-int ntx_utp_virt_connected(ntx_utp *u, int virt_fd) {
-    (void)u; (void)virt_fd; return 0;
-}
-int ntx_utp_bind_fd(ntx_utp *u, int virt_fd, void *ctx, const ntx_cbs *cbs) {
-    (void)u; (void)virt_fd; (void)ctx; (void)cbs; return 0;
-}
-void ntx_utp_virt_close(ntx_utp *u, int virt_fd) {
-    (void)u; (void)virt_fd;
-}
 
 /* NTX1 tunnel (strong in ntx_tunnel.c — NOT #included here; stubbed). */
 #define TNL_SENTINEL (-5000)
@@ -144,9 +92,6 @@ int ntx_tunnel_virt_connected(ntx_tunnel *t, int virt_fd) {
 }
 
 static void reset_recorders(void) {
-    utp_listen_calls = utp_free_calls = 0;
-    utp_dial_calls = utp_proxy_dial_calls = 0;
-    utp_proxy_fwd_cfg = NULL;
     tnl_connect_calls = tnl_route_calls = 0;
     tnl_host[0] = '\0'; tnl_port = 0;
     tnl_ready_flag = 1;
@@ -239,8 +184,8 @@ typedef struct { int lfd; uint16_t port; } fake_proxy;
 
 /* ------------------------------------------------------------------ cells */
 
-/* A — tunnel ready + --utp + --proxy all set: tunnel wins:
- * breaking the tunnel → uTP/proxy → raw order is a failure). */
+/* A — tunnel ready + --proxy both set: tunnel wins (breaking the
+ * tunnel → proxy → raw order is a failure). */
 static void cell_a_tunnel_precedence(void) {
     reset_recorders();
     fake_proxy fp = { -1, 0 };
@@ -248,7 +193,6 @@ static void cell_a_tunnel_precedence(void) {
     check(fp.lfd >= 0, "A:fake-proxy-listen");
 
     ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 1;
     cfg.proxy = 1; cfg.proxy_host = "127.0.0.1"; cfg.proxy_port = fp.port;
     cfg.tunnel = 1; cfg.tunnel_host = "127.0.0.1"; cfg.tunnel_port = 4444;
     ntx_netx *n = ntx_netx_init(&cfg);
@@ -258,8 +202,8 @@ static void cell_a_tunnel_precedence(void) {
     /* --tunnel=HOST:PORT wiring reaches the tunnel dialer verbatim. */
     check(tnl_connect_calls == 1 && strcmp(tnl_host, "127.0.0.1") == 0 &&
           tnl_port == 4444, "A:tunnel-cfg-forwarded");
-    /* uTP is genuinely up (shared socket bound) yet must not intercept. */
-    check(n->utp != NULL && n->udp4_fd >= 0, "A:utp-online");
+    /* The shared UDP owner is genuinely up (DHT) yet must not intercept. */
+    check(n->udp4_fd >= 0, "A:shared-udp-online");
 
     ntx_addr tgt; ntx_addr_set_v4(&tgt, inet_addr("127.0.0.1"));
     ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
@@ -267,8 +211,6 @@ static void cell_a_tunnel_precedence(void) {
     check(fd == TNL_SENTINEL, "A:tunnel-path-chosen");
     check(tnl_route_calls == 1 && tnl_route_port == 6881 &&
           ntx_addr_eq(&tnl_route_addr, &tgt), "A:tunnel-target-forwarded");
-    check(utp_dial_calls == 0 && utp_proxy_dial_calls == 0,
-          "A:utp-not-intercepted-despite-flags");
     check(poll_accept(fp.lfd, 60) < 0, "A:no-proxy-tcp-dial");
 
     ntx_netx_free(n);
@@ -276,85 +218,40 @@ static void cell_a_tunnel_precedence(void) {
 }
 
 /* B — tunnel configured but NOT ready: falls through to the next priority
- * (uTP/proxy). Pins the ready-gate + the rest of the order. */
+ * (proxy TCP). Pins the ready-gate + the rest of the order. */
 static void cell_b_tunnel_not_ready_falls_through(void) {
     reset_recorders();
     tnl_ready_flag = 0;
+    fake_proxy fp = { -1, 0 };
+    fp.lfd = listen_v4(&fp.port);
+    check(fp.lfd >= 0, "B:fake-proxy-listen");
+
     ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 1;
-    cfg.proxy = 1; cfg.proxy_host = "127.0.0.1"; cfg.proxy_port = 9050;
+    cfg.proxy = 1; cfg.proxy_host = "127.0.0.1"; cfg.proxy_port = fp.port;
     cfg.tunnel = 1; cfg.tunnel_host = "127.0.0.1"; cfg.tunnel_port = 4444;
     ntx_netx *n = ntx_netx_init(&cfg);
     check(n != NULL, "B:netx-init");
-    if (!n) return;
+    if (!n) { close(fp.lfd); return; }
     check(n->tunnel != NULL, "B:tunnel-attached");
 
     ntx_addr tgt; ntx_addr_set_v4(&tgt, inet_addr("127.0.0.1"));
     ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
     int fd = ntx_netx_route_connect(n, &tgt, 6881, NULL, &cbs);
     check(tnl_route_calls == 0, "B:not-ready-does-not-eat-dial");
-    check(fd == -(NTX_UTP_VIRT_BASE + 2) && utp_proxy_dial_calls == 1,
-          "B:falls-to-utp-proxy-associate");
+    check(fd >= 0, "B:falls-to-proxy-tcp");
+    int pfd = poll_accept(fp.lfd, 200);
+    uint8_t gw[3];
+    check(pfd >= 0 && recv_bounded(pfd, gw, 3, 20, n) == 3 &&
+          gw[0] == 0x05 && gw[1] == 0x01 && gw[2] == 0x00,
+          "B:socks-greeting-to-proxy");
 
+    if (pfd >= 0) close(pfd);
+    if (fd >= 0) close(fd);
     ntx_netx_free(n);
+    close(fp.lfd);
 }
 
-/* C — no tunnel, --utp + --proxy: the uTP dial must go through the SOCKS UDP
- * ASSOCIATE path (uTP over SOCKS UDP ASSOCIATE when --utp), and the
- * cfg (proxy host/port) must be forwarded so the associate dial can reach it. */
-static void cell_c_utp_rides_socks_associate(void) {
-    reset_recorders();
-    ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 1;
-    cfg.proxy = 1; cfg.proxy_host = "127.0.0.1"; cfg.proxy_port = 9051;
-    ntx_netx *n = ntx_netx_init(&cfg);
-    check(n != NULL, "C:netx-init");
-    if (!n) return;
-    check(n->utp != NULL, "C:utp-online");
-    check(tnl_connect_calls == 0, "C:no-tunnel-dial-without-flag");
-
-    ntx_addr tgt; ntx_addr_set_v4(&tgt, inet_addr("127.0.0.1"));
-    ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
-    int fd = ntx_netx_route_connect(n, &tgt, 6881, NULL, &cbs);
-    check(fd == -(NTX_UTP_VIRT_BASE + 2), "C:associate-dial-returned-virtfd");
-    check(utp_proxy_dial_calls == 1 && utp_dial_calls == 0,
-          "C:associate-not-silent-raw-utp");
-    check(ntx_addr_eq(&utp_proxy_dial_addr, &tgt) &&
-          utp_proxy_dial_port == 6881, "C:associate-target-forwarded");
-    /* The associate path dials the proxy itself: the cfg must arrive intact. */
-    check(utp_proxy_fwd_cfg != NULL && utp_proxy_fwd_cfg->proxy &&
-          utp_proxy_fwd_cfg->proxy_port == 9051 &&
-          utp_proxy_fwd_cfg->proxy_host &&
-          strcmp(utp_proxy_fwd_cfg->proxy_host, "127.0.0.1") == 0,
-          "C:associate-cfg-forwarded");
-
-    ntx_netx_free(n);
-}
-
-/* D — no tunnel, --utp without --proxy: raw uTP dial (the associate stub must
- * NOT be used; the raw path stays untouched per ntx_utp.h). */
-static void cell_d_utp_raw_when_no_proxy(void) {
-    reset_recorders();
-    ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 1;
-    ntx_netx *n = ntx_netx_init(&cfg);
-    check(n != NULL, "D:netx-init");
-    if (!n) return;
-    check(n->utp != NULL, "D:utp-online");
-
-    ntx_addr tgt; ntx_addr_set_v4(&tgt, inet_addr("127.0.0.1"));
-    ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
-    int fd = ntx_netx_route_connect(n, &tgt, 6881, NULL, &cbs);
-    check(fd == -(NTX_UTP_VIRT_BASE + 1), "D:raw-utp-dial");
-    check(utp_dial_calls == 1 && utp_proxy_dial_calls == 0,
-          "D:no-associate-without-proxy");
-    check(ntx_addr_eq(&utp_dial_addr, &tgt) && utp_dial_port == 6881,
-          "D:raw-utp-target-forwarded");
-
-    ntx_netx_free(n);
-}
-
-/* E — no tunnel, no --utp, --proxy: TCP peer connects still ride SOCKS5
+/* E — --proxy: TCP peer connects still ride SOCKS5
  * (TCP must not regress). The fake proxy must see the
  * SOCKS greeting; the real target must see nothing. */
 static void cell_e_tcp_peer_through_proxy(void) {
@@ -371,7 +268,6 @@ static void cell_e_tcp_peer_through_proxy(void) {
     ntx_netx *n = ntx_netx_init(&cfg);
     check(n != NULL, "E:netx-init");
     if (!n) { close(fp.lfd); close(tlfd); return; }
-    check(n->utp == NULL, "E:utp-off");
 
     ntx_addr tgt; ntx_addr_set_v4(&tgt, inet_addr("127.0.0.1"));
     ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
@@ -420,8 +316,7 @@ static void cell_f_raw_tcp_default(void) {
     check(pr == 0 || recv(cfd, b, sizeof b, MSG_PEEK) <= 0,
           "F:raw-sends-no-socks-framing");
     check(poll_accept(fp.lfd, 30) < 0, "F:proxy-untouched");
-    check(utp_dial_calls == 0 && utp_proxy_dial_calls == 0 &&
-          tnl_route_calls == 0, "F:no-other-branch");
+    check(tnl_route_calls == 0, "F:no-other-branch");
 
     if (cfd >= 0) close(cfd);
     if (fd >= 0) close(fd);
@@ -430,11 +325,9 @@ static void cell_f_raw_tcp_default(void) {
     close(tlfd);
 }
 
-/* G1 — --utp without --proxy, v6 target: the v4-only hard gate at
- * route_connect is gone, so a v6 peer is routed to the uTP dial (the AF_INET6
- * sibling of the shared owner) instead of falling through to raw TCP. The
- * raw branch must therefore NOT be taken any more — no TCP reaches the target. */
-static void cell_g1_v6_routes_to_utp(void) {
+/* G1 — no proxy, v6 target: a v6 peer reaches raw TCP. The v6 fallback that
+ * every v6-only swarm depends on must survive every routing change. */
+static void cell_g1_v6_raw_tcp(void) {
     if (!v6_available()) { printf("SKIP G1 (no ipv6 loopback)\n"); return; }
     reset_recorders();
     uint16_t tport = 0;
@@ -443,23 +336,17 @@ static void cell_g1_v6_routes_to_utp(void) {
     if (tlfd < 0) return;
 
     ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 1;
     ntx_netx *n = ntx_netx_init(&cfg);
     check(n != NULL, "G1:netx-init");
     if (!n) { close(tlfd); return; }
-    check(n->utp != NULL, "G1:utp-online");
 
     uint8_t v6[16] = { 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01 };
     ntx_addr tgt; ntx_addr_set_v6(&tgt, v6);
     ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
     int fd = ntx_netx_route_connect(n, &tgt, tport, NULL, &cbs);
-    check(utp_dial_calls == 1 && utp_proxy_dial_calls == 0,
-          "G1:v6-routes-to-utp-dial");
-    check(ntx_addr_eq(&utp_dial_addr, &tgt) && utp_dial_port == tport,
-          "G1:utp-dial-carries-v6-target");
-    check(fd <= -NTX_UTP_VIRT_BASE, "G1:v6-utp-virt-fd");
+    check(fd >= 0, "G1:v6-raw-dial");
     int cfd = poll_accept(tlfd, 200);
-    check(cfd < 0, "G1:v6-no-raw-tcp-fallback");
+    check(cfd >= 0, "G1:v6-target-accepted");
 
     if (cfd >= 0) close(cfd);
     if (fd >= 0) close(fd);
@@ -467,44 +354,8 @@ static void cell_g1_v6_routes_to_utp(void) {
     close(tlfd);
 }
 
-/* G1b — the other half of the v6 routing: with --utp OFF a v6 peer still
- * reaches raw TCP. Removing the gate must not have swallowed the fallback that every v6-only
- * swarm outside BEP29 depends on. */
-static void cell_g1b_v6_raw_when_utp_off(void) {
-    if (!v6_available()) { printf("SKIP G1b (no ipv6 loopback)\n"); return; }
-    reset_recorders();
-    uint16_t tport = 0;
-    int tlfd = listen_v6(&tport);
-    check(tlfd >= 0, "G1b:v6-target-listen");
-    if (tlfd < 0) return;
-
-    ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 0;
-    ntx_netx *n = ntx_netx_init(&cfg);
-    check(n != NULL, "G1b:netx-init");
-    if (!n) { close(tlfd); return; }
-
-    uint8_t v6[16] = { 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01 };
-    ntx_addr tgt; ntx_addr_set_v6(&tgt, v6);
-    ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
-    int fd = ntx_netx_route_connect(n, &tgt, tport, NULL, &cbs);
-    check(utp_dial_calls == 0 && utp_proxy_dial_calls == 0,
-          "G1b:v6-utp-branch-not-entered");
-    check(fd >= 0, "G1b:v6-raw-dial");
-    int cfd = poll_accept(tlfd, 200);
-    check(cfd >= 0, "G1b:v6-target-accepted");
-
-    if (cfd >= 0) close(cfd);
-    if (fd >= 0) close(fd);
-    ntx_netx_free(n);
-    close(tlfd);
-}
-
-/* G2 — --utp + --proxy, v6 target: the uTP/SOCKS5 UDP ASSOCIATE branch now
- * carries a v6 DST too (RFC1928 §7 ATYP=0x04, already spoken by
- * ntx_proxy_udp_encap), so that is the branch route_connect picks. G2b then
- * pins the *other* half of the same pair: with --utp off the very same v6
- * endpoint must still travel through the SOCKS5 TCP CONNECT as ATYP=4. */
+/* G2 — --proxy, v6 target: the TCP CONNECT path must deliver a
+ * v6 DST as ATYP=4 with the right bytes on the wire. */
 static void cell_g2_v6_tcp_through_proxy(void) {
     if (!v6_available()) { printf("SKIP G2 (no ipv6 loopback)\n"); return; }
     reset_recorders();
@@ -514,38 +365,18 @@ static void cell_g2_v6_tcp_through_proxy(void) {
     if (fp.lfd < 0) return;
 
     ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 1;
     cfg.proxy = 1; cfg.proxy_host = "127.0.0.1"; cfg.proxy_port = fp.port;
-    ntx_netx *n = ntx_netx_init(&cfg);
-    check(n != NULL, "G2:netx-init");
-    if (!n) { close(fp.lfd); return; }
-    check(n->utp != NULL, "G2:utp-online");
+    ntx_netx *np = ntx_netx_init(&cfg);
+    check(np != NULL, "G2:netx-init");
+    if (!np) { close(fp.lfd); return; }
 
     uint8_t v6[16] = { 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01 };
     ntx_addr tgt; ntx_addr_set_v6(&tgt, v6);
     app_w_fired = 0;
     ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
     cbs.w = mark_w;
-    int fd = ntx_netx_route_connect(n, &tgt, 6881, &app_w_fired, &cbs);
-    check(fd == -(NTX_UTP_VIRT_BASE + 2) && utp_proxy_dial_calls == 1 &&
-              utp_dial_calls == 0, "G2:v6-routes-to-utp-associate");
-    check(ntx_addr_eq(&utp_proxy_dial_addr, &tgt) && utp_proxy_dial_port == 6881 &&
-              utp_proxy_fwd_cfg == &cfg, "G2:associate-carries-v6-dst-and-cfg");
-    if (fd >= 0) close(fd);
-    ntx_netx_free(n);
-
-    /* G2b — same target, --utp off: the TCP CONNECT path must still deliver a
-     * v6 DST as ATYP=4 with the right bytes on the wire. */
-    reset_recorders();
-    cfg.utp = 0;
-    ntx_netx *np = ntx_netx_init(&cfg);
-    check(np != NULL, "G2b:netx-init");
-    if (!np) { close(fp.lfd); return; }
-    app_w_fired = 0;
-    fd = ntx_netx_route_connect(np, &tgt, 6881, &app_w_fired, &cbs);
-    check(fd >= 0, "G2b:proxy-dial-real-fd");
-    check(utp_dial_calls == 0 && utp_proxy_dial_calls == 0,
-          "G2b:v6-not-swallowed-by-utp-when-off");
+    int fd = ntx_netx_route_connect(np, &tgt, 6881, &app_w_fired, &cbs);
+    check(fd >= 0, "G2:proxy-dial-real-fd");
 
     int pfd = poll_accept(fp.lfd, 200);
     check(pfd >= 0, "G2:proxy-accepted");
@@ -583,7 +414,6 @@ static void cell_g2_v6_tcp_through_proxy(void) {
 static void cell_g3_tunnel_serves_v6(void) {
     reset_recorders();
     ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 1;
     cfg.proxy = 1; cfg.proxy_host = "127.0.0.1"; cfg.proxy_port = 9052;
     cfg.tunnel = 1; cfg.tunnel_host = "127.0.0.1"; cfg.tunnel_port = 4444;
     ntx_netx *n = ntx_netx_init(&cfg);
@@ -597,8 +427,6 @@ static void cell_g3_tunnel_serves_v6(void) {
     int fd = ntx_netx_route_connect(n, &tgt, 6881, NULL, &cbs);
     check(fd == TNL_SENTINEL && tnl_route_calls == 1, "G3:tunnel-wins-for-v6");
     check(ntx_addr_eq(&tnl_route_addr, &tgt), "G3:tunnel-v6-target");
-    check(utp_dial_calls == 0 && utp_proxy_dial_calls == 0,
-          "G3:v6-not-via-utp-or-proxy");
 
     ntx_netx_free(n);
 }
@@ -607,7 +435,6 @@ static void cell_g3_tunnel_serves_v6(void) {
 static void cell_h_null_addr(void) {
     reset_recorders();
     ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 1;
     cfg.proxy = 1; cfg.proxy_host = "127.0.0.1"; cfg.proxy_port = 9053;
     cfg.tunnel = 1; cfg.tunnel_host = "127.0.0.1"; cfg.tunnel_port = 4444;
     ntx_netx *n = ntx_netx_init(&cfg);
@@ -615,15 +442,15 @@ static void cell_h_null_addr(void) {
     if (!n) return;
     ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
     check(ntx_netx_route_connect(n, NULL, 1, NULL, &cbs) == -1, "H:null-rejected");
-    check(tnl_route_calls == 0 && utp_dial_calls == 0 &&
-          utp_proxy_dial_calls == 0, "H:no-branch-on-null");
+    check(tnl_route_calls == 0, "H:no-branch-on-null");
     ntx_netx_free(n);
 }
 
-/* I — --utp + --proxy but the shared UDP owner could not bind (external
- * occupant): uTP is off fail-soft and the TCP-peer proxy path MUST still be
- * wired (the "--utp interaction must not silently drop proxy egress" guard). */
-static void cell_i_utp_off_proxy_still_serves(void) {
+/* I — --proxy but the shared UDP owner could not bind (external
+ * occupant): the UDP owner is off fail-soft and the TCP-peer proxy path MUST
+ * still be wired (the "shared-udp failure must not silently drop proxy egress"
+ * guard). */
+static void cell_i_udp_off_proxy_still_serves(void) {
     reset_recorders();
     /* Hold the UDP side of the listen port so netx's shared owner collides. */
     int hold = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -642,24 +469,21 @@ static void cell_i_utp_off_proxy_still_serves(void) {
     check(fp.lfd >= 0, "I:fake-proxy-listen");
 
     ntx_config cfg; fill_cfg(&cfg, "test/.scratch/19/store");
-    cfg.utp = 1;
     cfg.proxy = 1; cfg.proxy_host = "127.0.0.1"; cfg.proxy_port = fp.port;
     ntx_netx *n = ntx_netx_init(&cfg);
     check(n != NULL, "I:netx-init");
     if (!n) { close(hold); close(fp.lfd); return; }
-    check(n->utp == NULL && n->udp4_fd == -1, "I:utp-off-failsoft");
+    check(n->udp4_fd == -1, "I:udp-off-failsoft");
 
     ntx_addr tgt; ntx_addr_set_v4(&tgt, inet_addr("127.0.0.1"));
     ntx_cbs cbs; memset(&cbs, 0, sizeof cbs);
     int fd = ntx_netx_route_connect(n, &tgt, 6881, NULL, &cbs);
-    check(utp_dial_calls == 0 && utp_proxy_dial_calls == 0,
-          "I:no-utp-intercept-when-off");
     check(fd >= 0, "I:proxy-dial-real-fd");
     int pfd = poll_accept(fp.lfd, 200);
     uint8_t gw[3];
     check(pfd >= 0 && recv_bounded(pfd, gw, 3, 20, n) == 3 &&
           gw[0] == 0x05 && gw[1] == 0x01 && gw[2] == 0x00,
-          "I:socks-greeting-despite-utp-off");
+          "I:socks-greeting-despite-udp-off");
 
     if (pfd >= 0) close(pfd);
     if (fd >= 0) close(fd);
@@ -783,16 +607,13 @@ int main(void) {
     g_port = 6980;
     cell_a_tunnel_precedence();
     cell_b_tunnel_not_ready_falls_through();
-    cell_c_utp_rides_socks_associate();
-    cell_d_utp_raw_when_no_proxy();
     cell_e_tcp_peer_through_proxy();
     cell_f_raw_tcp_default();
-    cell_g1_v6_routes_to_utp();
-    cell_g1b_v6_raw_when_utp_off();
+    cell_g1_v6_raw_tcp();
     cell_g2_v6_tcp_through_proxy();
     cell_g3_tunnel_serves_v6();
     cell_h_null_addr();
-    cell_i_utp_off_proxy_still_serves();
+    cell_i_udp_off_proxy_still_serves();
     cell_j_proxy_connect_ctx_ownership();
     if (!fails) printf("PASS egress-route-matrix\n");
     else printf("FAIL egress-route-matrix\n");

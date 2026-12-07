@@ -44,12 +44,9 @@ typedef struct {
     uint16_t doh_ok, doh_fail, doh_mitm;
     /* BEP52 session hash-exchange counters (ntx_session_peer.c) */
     uint32_t hash_req_tx, hash_req_rx_ok, hash_rej;
-    /* BEP29/BEP55 uTP + shared-sock demux + holepunch */
-    uint8_t utp;        /* cfg: uTP transport enabled (0/1) */
-    uint8_t utp_v6;     /* 1 = v6 listen bound or a v6 uTP conn exists */
-    uint16_t utp_conns; /* active uTP connections */
-    uint64_t demux_dht, demux_utp, demux_drop; /* shared-sock classifier (ntx_netx) */
-    uint32_t punch_ok, punch_fail;             /* BEP55 dial initiated / dial refused */
+    /* shared-sock demux (ntx_netx). The BEP29/BEP55 legacy-UDP-transport +
+     * holepunch counters were removed in Task 11 with the transports. */
+    uint64_t demux_dht, demux_drop;
     /* Port mapping for shares (design §8, §11): ntx_pm_state and the mapped TCP port.
      * S17d: `port_map` is the AGGREGATE of the two families (ACTIVE when either one is
      * active, see stats_pm_merge in ntx_session_stats.c), `ext_port` is the v4 grant and

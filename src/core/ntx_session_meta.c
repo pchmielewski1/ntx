@@ -75,8 +75,9 @@ static int meta_hash_gate(const ntx_torrent *t, const uint8_t *buf, size_t n) {
  * slots go — inbound accepts stay (BEP 27 restricts initiation only), and so do
  * tracker slots, which are the one source §4.4 allows.
  *
- * Deliberately not sp_drop: that path records a dial back-off and re-dials a uTP
- * miss over TCP, which would put a DHT/PEX address straight back on the wire. */
+ * Deliberately not sp_drop: that path records a dial back-off and re-dials a
+ * transport miss over TCP, which would put a DHT/PEX address straight back on
+ * the wire. */
 static void meta_drop_non_tracker_peers(struct ntx_session *s, int i) {
     if (!s->tts[i].priv) return;
     for (int pi = 0; pi < NTX_SESSION_MAX_PEERS; pi++) {

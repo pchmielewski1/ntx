@@ -2,7 +2,7 @@
 #define NTX_HTTPS_H
 
 #include <stdint.h>
-#include "../net/ntx_tls.h"
+#include "../net/ntx_tls13.h"
 
 /* resolve → tcp connect → pin lookup (early fail: TOFU off + 0 pins)
    → ntx_tls_handshake_ex(alpn={"http/1.1"}) + TOFU note (first contact with a host).

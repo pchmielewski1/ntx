@@ -204,55 +204,13 @@ static int proxy_test_v6(void) {
     return 0;
 }
 
-static int proxy_test_udp_framing(void) {
-    ntx_addr dst;
-    uint8_t data[4] = {0x21, 0x00, 0xBE, 0xEF};
-    uint8_t out[64];
-    ntx_addr_set_v4(&dst, htonl(0x0A000001));
-
-    int n = ntx_proxy_udp_encap(&dst, 6881, data, sizeof data, out, sizeof out);
-    assert(n == 14);
-    assert(out[0] == 0x00 && out[1] == 0x00 && out[2] == 0x00 && out[3] == 0x01);
-    assert(memcmp(out + 4, &dst.u.v4, 4) == 0);
-    assert(out[8] == (uint8_t)(6881 >> 8) && out[9] == (uint8_t)(6881 & 0xFF));
-    assert(memcmp(out + 10, data, sizeof data) == 0);
-
-    ntx_addr got;
-    uint16_t port = 0;
-    const uint8_t *got_data = NULL;
-    size_t got_len = 0;
-    assert(ntx_proxy_udp_decap(out, (size_t)n, &got, &port, &got_data, &got_len) == 0);
-    assert(ntx_addr_is_v4(&got));
-    assert(got.u.v4 == dst.u.v4);
-    assert(port == 6881);
-    assert(got_len == sizeof data);
-    assert(memcmp(got_data, data, got_len) == 0);
-
-    out[2] = 0x01; /* FRAG != 0 => drop */
-    assert(ntx_proxy_udp_decap(out, (size_t)n, &got, &port, &got_data, &got_len) < 0);
-    assert(out[2] != 0 && out[3] == 0x01);
-    out[2] = 0x00;
-
-    out[0] = 0x01; /* RSV != 0 => reject */
-    assert(ntx_proxy_udp_decap(out, (size_t)n, &got, &port, &got_data, &got_len) < 0);
-    assert((out[0] != 0 || out[1] != 0) && out[2] == 0);
-    out[0] = 0x00;
-
-    out[3] = 0x03; /* domain ATYP avoided for peer IPs => reject */
-    assert(ntx_proxy_udp_decap(out, (size_t)n, &got, &port, &got_data, &got_len) < 0);
-    assert(out[2] == 0 && out[3] == 0x03);
-    out[3] = 0x09; /* unknown ATYP => reject, distinct from the FRAG drop */
-    assert(ntx_proxy_udp_decap(out, (size_t)n, &got, &port, &got_data, &got_len) < 0);
-    assert(out[2] == 0 && out[3] == 0x09);
-
-    return 0;
-}
+/* Task 11: the SOCKS5 UDP ASSOCIATE framing test went with the deleted
+ * legacy UDP transport (BEP9) — ntx_proxy_udp_encap/decap no longer exist. */
 
 int main(void) {
     proxy_test_loopback();
     proxy_test_fail();
     proxy_test_v6();
-    proxy_test_udp_framing();
     printf("PASS\n");
     return 0;
 }

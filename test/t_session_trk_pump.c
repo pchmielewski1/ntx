@@ -82,21 +82,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -169,7 +163,7 @@ int main(void) {
     if (s->trk_fd < 0 || t0 < 0 || t1 < 0) return fail("sockets");
     snprintf(s->trk_urls[0][0], sizeof s->trk_urls[0][0], "udp://127.0.0.1:%u", (unsigned)p0);
     snprintf(s->trk_urls[0][1], sizeof s->trk_urls[0][1], "udp://127.0.0.1:%u", (unsigned)p1);
-    snprintf(s->trk_urls[0][2], sizeof s->trk_urls[0][2], "http://127.0.0.1:1/announce");
+    snprintf(s->trk_urls[0][2], sizeof s->trk_urls[0][2], "https://127.0.0.1:1/announce");
     s->trk_n[0] = 3;
 
     uint8_t buf[128];
@@ -191,7 +185,7 @@ int main(void) {
 
     /* without UDP trackers the HTTP ones are not held back */
     s->trk_n[0] = 1;
-    snprintf(s->trk_urls[0][0], sizeof s->trk_urls[0][0], "http://127.0.0.1:1/announce");
+    snprintf(s->trk_urls[0][0], sizeof s->trk_urls[0][0], "https://127.0.0.1:1/announce");
     s->trk_http_due[0][0] = 0;
     t_ann = ntx_mono_ms();
     ntx_session_trk_announce(s, 0, NTX_TRACKER_EVENT_NONE);

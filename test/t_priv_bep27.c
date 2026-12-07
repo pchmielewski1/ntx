@@ -96,21 +96,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -158,14 +152,13 @@ static int fail(const char *name) {
     exit(1);
 }
 
-static void cfg_base(ntx_config *cfg, int dht, int utp) {
+static void cfg_base(ntx_config *cfg, int dht) {
     memset(cfg, 0, sizeof *cfg);
     cfg->store_dir = SCRATCH;
     cfg->port_lo = 6881;
     cfg->port_hi = 6891;
     cfg->max_peers = 50;
     cfg->dht = dht;
-    cfg->utp = utp;
     cfg->allow_local_peers = 1; /* the public-control dials target loopback */
 }
 
@@ -298,7 +291,7 @@ static int name_seen(const char **names, int n, const char *want) {
  * info dict); the public control keeps offering all three. */
 static void ext_hs_advertises(int priv) {
     ntx_config cfg;
-    cfg_base(&cfg, 0, 1);
+    cfg_base(&cfg, 0);
     ntx_netx *n;
     ntx_session *s = mk(&cfg, &n);
     s->tts[0].priv = (uint8_t)priv;
@@ -325,11 +318,9 @@ static void ext_hs_advertises(int priv) {
     if (msize != 4096) fail("ext_hs_metadata_size");
     if (priv) {
         if (name_seen(names, n_ext, NTX_EXT_NAME_UT_PEX)) fail("ext_hs_pex_offered");
-        if (name_seen(names, n_ext, NTX_EXT_NAME_UT_HOLEPUNCH)) fail("ext_hs_holepunch_offered");
         if (n_ext != 1) fail("ext_hs_count");
     } else {
         if (!name_seen(names, n_ext, NTX_EXT_NAME_UT_PEX)) fail("ext_hs_public_pex");
-        if (!name_seen(names, n_ext, NTX_EXT_NAME_UT_HOLEPUNCH)) fail("ext_hs_public_hp");
     }
     for (int i = 0; i < n_ext; i++) free((void *)names[i]);
     close(cap_fd);
@@ -347,7 +338,7 @@ static void test_ext_handshake(void) {
  * still dial it. */
 static void test_pex_rx(void) {
     ntx_config cfg;
-    cfg_base(&cfg, 0, 0);
+    cfg_base(&cfg, 0);
     ntx_addr peer_a = lo4(1);
     ntx_addr pex_private = v4(10, 9, 9, 9);
     ntx_addr pex_public = lo4(9);
@@ -389,7 +380,7 @@ static void test_pex_rx(void) {
  * when that peer negotiated ut_pex before the magnet turned private. */
 static void test_pex_tx(void) {
     ntx_config cfg;
-    cfg_base(&cfg, 0, 0);
+    cfg_base(&cfg, 0);
     ntx_netx *n;
     ntx_session *s = mk(&cfg, &n);
     s->tts[0].priv = 1;
@@ -427,59 +418,22 @@ static void test_pex_tx(void) {
     printf("PASS priv_pex_tx\n");
 }
 
-/* §4.3: a BEP55 connect on a private slot is ignored — hp_rx_connect stays 0
- * and no dial is launched. The public control counts it and dials. */
-static void test_holepunch_rx(void) {
-    ntx_config cfg;
-    cfg_base(&cfg, 0, 1);
-    ntx_addr peer_a = lo4(1);
-    ntx_holepunch_msg m;
-    memset(&m, 0, sizeof m);
-    m.msg_type = NTX_HP_MSG_CONNECT;
-    m.addr_type = NTX_HP_AF_V4;
-    m.port = 7777;
-
-    for (int priv = 1; priv >= 0; priv--) {
-        m.addr = priv ? v4(10, 9, 9, 9) : lo4(9);
-        uint8_t pay[NTX_HP_WIRE_MAX];
-        size_t pn = ntx_holepunch_build(pay, sizeof pay, &m);
-        if (pn != NTX_HP_WIRE_V4) fail("hp_build");
-
-        ntx_netx *n;
-        ntx_session *s = mk(&cfg, &n);
-        s->tts[0].priv = (uint8_t)priv;
-        int cap_fd = -1;
-        int pi = add_peer_captured(s, 0, &peer_a, 6881, &cap_fd);
-        s->peer_holepunch_id[pi] = NTX_EXT_LOCAL_HOLEPUNCH;
-        ntx_session_data_on_ext(s, pi, (int)NTX_EXT_LOCAL_HOLEPUNCH, pay, pn);
-        if (priv) {
-            if (s->hp_rx_connect != 0 || s->hp_dial_ok != 0 || s->hp_dial_fail != 0)
-                fail("hp_rx_private_counted");
-            if (live_peers(s) != 1) fail("hp_rx_private_dial");
-        } else {
-            if (s->hp_rx_connect != 1) fail("hp_rx_public_not_counted");
-            if (live_peers(s) != 2) fail("hp_rx_public_not_dialled");
-        }
-        close(cap_fd);
-        drop(s, n);
-    }
-    printf("PASS priv_holepunch_rx\n");
-}
+/* Task 11: the §4.3 BEP55 holepunch-receive test went with the holepunch
+ * transport. */
 
 /* §4.4: only tracker-sourced addresses may be dialled on a private slot, and
  * the origin is recorded on the slot in every case. */
 static void test_dial_src(void) {
     ntx_config cfg;
-    cfg_base(&cfg, 0, 0);
+    cfg_base(&cfg, 0);
 
     for (int priv = 1; priv >= 0; priv--) {
-        ntx_addr trk_a = lo4(1), dht_a = lo4(2), pex_a = lo4(3), hp_a = lo4(4);
+        ntx_addr trk_a = lo4(1), dht_a = lo4(2), pex_a = lo4(3);
         if (priv) {
             /* Refused sources use non-loopback addresses: the point is that the
              * policy stops the dial before the socket layer is ever reached. */
             dht_a = v4(10, 2, 2, 2);
             pex_a = v4(10, 3, 3, 3);
-            hp_a = v4(10, 4, 4, 4);
         }
         ntx_netx *n;
         ntx_session *s = mk(&cfg, &n);
@@ -491,18 +445,15 @@ static void test_dial_src(void) {
 
         int r_dht = ntx_session_add_peer_src(s, 0, &dht_a, DIAL_PORT, NTX_PSRC_DHT);
         int r_pex = ntx_session_add_peer_src(s, 0, &pex_a, DIAL_PORT + 1, NTX_PSRC_PEX);
-        int r_hp = ntx_session_add_peer_src(s, 0, &hp_a, DIAL_PORT + 2, NTX_PSRC_HOLEPUNCH);
         if (priv) {
-            if (r_dht || r_pex || r_hp) fail("dial_src_private_allowed");
+            if (r_dht || r_pex) fail("dial_src_private_allowed");
             if (live_peers(s) != 1) fail("dial_src_private_slot_leak");
         } else {
-            if (!r_dht || !r_pex || !r_hp) fail("dial_src_public_refused");
-            if (live_peers(s) != 4) fail("dial_src_public_count");
-            int d = pi_of(s, &dht_a, DIAL_PORT), p = pi_of(s, &pex_a, DIAL_PORT + 1),
-               h = pi_of(s, &hp_a, DIAL_PORT + 2);
+            if (!r_dht || !r_pex) fail("dial_src_public_refused");
+            if (live_peers(s) != 3) fail("dial_src_public_count");
+            int d = pi_of(s, &dht_a, DIAL_PORT), p = pi_of(s, &pex_a, DIAL_PORT + 1);
             if (d < 0 || s->peer_src[d] != NTX_PSRC_DHT) fail("src_dht");
             if (p < 0 || s->peer_src[p] != NTX_PSRC_PEX) fail("src_pex");
-            if (h < 0 || s->peer_src[h] != NTX_PSRC_HOLEPUNCH) fail("src_hp");
         }
         drop(s, n);
     }
@@ -513,19 +464,17 @@ static void test_dial_src(void) {
  * stays allowed on a private slot. */
 static void test_dht_gate(void) {
     ntx_config cfg;
-    cfg_base(&cfg, 1, 0);
+    cfg_base(&cfg, 1);
     ntx_netx *n;
     ntx_session *s = mk(&cfg, &n);
     if (sp_dht_allowed(s, 0) != 1) fail("dht_public");
     s->tts[0].priv = 1;
     if (sp_dht_allowed(s, 0) != 0) fail("dht_private");
     if (sp_ext_allowed(s, 0, NTX_EXT_LOCAL_PEX) != 0) fail("ext_pex_private");
-    if (sp_ext_allowed(s, 0, NTX_EXT_LOCAL_HOLEPUNCH) != 0) fail("ext_hp_private");
     if (sp_ext_allowed(s, 0, NTX_EXT_LOCAL_METADATA) != 1) fail("ext_meta_private");
     if (sp_dial_allowed(s, 0, NTX_PSRC_TRACKER) != 1) fail("dial_trk_private");
     if (sp_dial_allowed(s, 0, NTX_PSRC_DHT) != 0) fail("dial_dht_private");
     if (sp_dial_allowed(s, 0, NTX_PSRC_PEX) != 0) fail("dial_pex_private");
-    if (sp_dial_allowed(s, 0, NTX_PSRC_HOLEPUNCH) != 0) fail("dial_hp_private");
     if (sp_dial_allowed(s, 0, NTX_PSRC_INBOUND) != 0) fail("dial_in_private");
     if (sp_dial_allowed(s, 0, NTX_PSRC_NONE) != 0) fail("dial_none_private");
     drop(s, n);
@@ -562,7 +511,7 @@ static void test_magnet_to_private(void) {
     snprintf(url, sizeof url, "magnet:?xt=urn:btih:%s&dn=b27&tr=udp://tr.example.com:6969", hex);
 
     ntx_config cfg;
-    cfg_base(&cfg, 1, 0);
+    cfg_base(&cfg, 1);
     ntx_netx *n = ntx_netx_init(&cfg);
     if (!n) fail("netx_init");
     ntx_session *s = ntx_session_init(n, &cfg);
@@ -621,7 +570,7 @@ static void test_magnet_to_private(void) {
     if (sp_ext_allowed(s, 0, NTX_EXT_LOCAL_PEX) != 0) fail("post_transition_pex");
 
     /* A late DHT answer for the now-private slot is dropped outright: no new
-     * slot, and the closed one is not revived by the uTP TCP fallback. */
+     * slot, and the closed one is not revived by any transport fallback. */
     ntx_dht_peer dp[1];
     dp[0].addr = dht_a;
     dp[0].port = DIAL_PORT;
@@ -642,7 +591,6 @@ int main(void) {
     test_ext_handshake();
     test_pex_rx();
     test_pex_tx();
-    test_holepunch_rx();
     test_dial_src();
     test_dht_gate();
     test_magnet_to_private();

@@ -137,7 +137,7 @@ void sp_peer_ok_hello(struct ntx_session *s, int pi) {
 void sp_peer_ok_poll(struct ntx_session *s, int pi) {
     if (s->peer_phase[pi] != PH_OK) return;
     int fd = s->peers[pi].fd;
-    if (fd == -1) return; /* no peer; a live uTP virt fd is negative by design */
+    if (fd == -1) return; /* no peer; a live tunnel virt fd is negative by design */
     ntx_session_peer_out_flush(s, pi);
     sp_process_msgs(s, pi);
     if (s->peers[pi].fd != fd) return;
@@ -181,7 +181,6 @@ int sp_bths_try(struct ntx_session *s, int pi) {
     memmove(buf, buf + 68, *bl - 68);
     *bl -= 68;
     s->peer_phase[pi] = PH_OK;
-    if (s->peers[pi].fd <= -NTX_UTP_VIRT_BASE) s->utp_ok_n++;
     if (!s->peer_outbound[pi]) s->tts_in_ok[ti]++; /* §7: inbound reachability of the share */
     ntx_pex_tx_on_connected(&s->pex_tx[ti], &s->peers[pi].addr, s->peers[pi].port);
     s->peers[pi].st = NTX_PEER_ST_OK;
@@ -193,6 +192,5 @@ int sp_bths_try(struct ntx_session *s, int pi) {
         sp_vlog_dl(s, pi, "ok_state", "evt=promote");
     }
     sp_peer_arm_io(s, pi);
-    ntx_session_holepunch_resolve_race(s, pi); /* BEP55: collapse a dual-dial to one conn */
     return 1;
 }

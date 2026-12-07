@@ -47,7 +47,7 @@ static int ordered(const char *line, const char *const *tags, int n) {
 
 /* Which legacy tags ride along in front of the §10 tail, i.e. how far the line
  * overshoots the 176-char budget. Measured would-be lengths are in the table below. */
-typedef struct { int dns, utp, punch, dead, lpend, v6; } maxload;
+typedef struct { int dns, dead, lpend, v6; } maxload;
 
 /* R17: the tty path of ntx_cli_status_update() is cli_status_tty() — budget cap
  * plus the cut to the terminal width. The width itself comes from
@@ -73,7 +73,7 @@ static int tag_whole(const char *line, const char *tag) {
  * stopped inside a tag. */
 static const char *const r17_tags[] = {"prv", "shr", "shr!", "enc!", "pin!", "map:", "map!",
                                        "map-", "map6:", "in", "trk", "pe", "m", "dns", "dns..",
-                                       "utp", "punch", "Lpend", "v2", "hl"};
+                                       "Lpend", "v2", "hl"};
 #define R17_NTAGS ((int)(sizeof r17_tags / sizeof r17_tags[0]))
 
 /* The last token of a trimmed line must not be a PROPER prefix of one of the
@@ -105,10 +105,6 @@ static void maxseed(ntx_stats *st, int tags, const maxload *l) {
     memset(st, 0, sizeof *st);
     st->uptime_s = 11;
     st->n = 1;
-    st->utp = l->utp;
-    st->utp_conns = 999;
-    st->punch_ok = l->punch ? 999 : 0;
-    st->punch_fail = l->punch ? 999 : 0;
     if (l->dns) snprintf(st->doh, sizeof st->doh, "!UC");
     ntx_tts_stat *t = &st->t[0];
     memset(t->name, 'x', 47);
@@ -158,7 +154,7 @@ static void seed(ntx_stats *st, const char *name) {
 }
 
 /* A seeding share with the alarm tags on — R17's case. 20-char name, every
- * informational tag active (trk/pe/dns/utp/punch), safety block in its alarm
+ * informational tag active (trk/pe/dns), safety block in its alarm
  * form. Measured full length 164 columns, so 80/100/120 all have to cut.
  * cgnat = 1 swaps map:<port> for map!cg. v6 = 1 adds the IPv6 mapping, which rides
  * its own map6:<port> tag (S17d) right behind the aggregate one. */
@@ -180,10 +176,6 @@ static void seedshare(ntx_stats *st, int cgnat, int v6) {
     t->trk_pend = 1;
     t->trk_dead = 2;
     t->peers_all = t->peers_hs = t->peers_ok = t->peers_unchoked = t->peers_interested = 4;
-    st->utp = 1;
-    st->utp_conns = 7;
-    st->punch_ok = 3;
-    st->punch_fail = 1;
     snprintf(st->doh, sizeof st->doh, "!UC");
     st->port_map = cgnat ? NTX_PM_CGNAT : NTX_PM_ACTIVE;
     st->ext_port = cgnat ? 0 : 40123;
@@ -386,7 +378,7 @@ int main(void) {
     /* ── (a) worst case that still FITS: all six §10 tags at their caps ──
      * Widest load that keeps them all — measured 176 chars, the budget exactly. */
     {
-        const maxload fits = {1, 0, 0, 1, 0, 0};
+        const maxload fits = {1, 1, 0, 0};
         maxseed(&st, 1, &fits);
     }
     ntx_cli_status_format(&st, line, sizeof line);
@@ -417,20 +409,23 @@ int main(void) {
         static const char *const keep[] = {"", " prv", " prv shr", " prv shr enc!",
                                            " prv shr enc! pin!99",
                                            " prv shr enc! pin!99 map:65535",
-                                           " prv shr enc! pin!99 map:65535 in99"};
-        /* The loads below would be 177, 178, 179, 183 and 199 chars long without
-         * the cap (measured): the 177 one overshoots by a single char, so even a
-         * cap that is one byte too generous is caught. */
-        static const maxload load[] = {{0, 0, 1, 0, 0, 0}, {0, 1, 0, 0, 1, 0},
-                                       {1, 0, 0, 0, 1, 0}, {0, 0, 1, 0, 1, 0},
-                                       {1, 1, 1, 1, 1, 0}};
+                                           " prv shr enc! pin!99 map:65535 map6:65535",
+                                           " prv shr enc! pin!99 map:65535 map6:65535 in99"};
+        /* Task 11: the uTP/holepunch tags that used to push these loads over
+         * the budget are gone with the transports; the v6 mapping tag (v6=1)
+         * now carries the overshoot. The first load overshoots the 176-char
+         * budget by a handful of chars, so even a cap that is a few bytes too
+         * generous is caught. */
+        static const maxload load[] = {{1, 1, 0, 1}, {0, 1, 1, 1},
+                                       {1, 0, 1, 1}, {1, 1, 1, 1},
+                                       {0, 1, 0, 1}};
         for (unsigned c = 0; c < sizeof load / sizeof load[0]; c++) {
             maxseed(&st, 0, &load[c]);
             ntx_cli_status_format(&st, base, sizeof base);
             maxseed(&st, 1, &load[c]);
             ntx_cli_status_format(&st, cut, sizeof cut);
-            printf("  cut dns%d utp%d punch%d dead%d lp%d: %zu chars (budget %d) suffix [%s]\n",
-                   load[c].dns, load[c].utp, load[c].punch, load[c].dead, load[c].lpend,
+            printf("  cut dns%d dead%d lp%d v6%d: %zu chars (budget %d) suffix [%s]\n",
+                   load[c].dns, load[c].dead, load[c].lpend, load[c].v6,
                    strlen(cut), CLI_MAX_LINE, cut + strlen(base));
             if (strlen(cut) > (size_t)CLI_MAX_LINE) return fail("worst_case_truncation_len");
             /* truncation must actually have happened on every load */
@@ -447,8 +442,9 @@ int main(void) {
                 return fail("worst_case_truncation_half_tag");
             }
             /* only the END of the list is gone: kept tags are the first ones */
-            static const char *const tail[] = {"prv", "shr", "enc!", "pin!99", "map:65535", "in99"};
-            for (int i = 0; i < 6; i++) {
+            static const char *const tail[] = {"prv", "shr", "enc!", "pin!99", "map:65535",
+                                               "map6:65535", "in99"};
+            for (int i = 0; i < 7; i++) {
                 int has = strstr(cut, tail[i]) != NULL;
                 if (has != (i < legal - 1)) {
                     fprintf(stderr, "cut: %s\n", cut);
@@ -601,7 +597,7 @@ int main(void) {
         static const char *const caps6[] = {"prv", "shr!", "enc!", "pin!99", "map:65535",
                                             "map6:65535", "in99"};
         for (int v6 = 0; v6 < 2; v6++) {
-            const maxload wide = {1, 1, 1, 1, 1, v6};
+            const maxload wide = {1, 1, 1, v6};
             maxseed(&st, 1, &wide);
             st.t[0].share = 2; /* the alarm form: shr! */
             size_t n = render_at(&st, line, sizeof line, 80);

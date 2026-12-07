@@ -102,7 +102,7 @@ void ntx_session_free(ntx_session *s) {
         int fd = s->peers[pi].fd;
         if (fd != -1) {
             /* Symmetric with session_remove/peer_free: release the netx slot for
-             * every live peer. For a uTP virt fd this tears the glue slot down
+             * every live peer. For a tunnel virt fd this tears the slot down
              * (FIN best-effort + disarm cbs/ctx) so a demux tick that runs after
              * the session is freed can never call back into freed memory. */
             ntx_netx_del(s->netx, fd);
@@ -166,6 +166,16 @@ int ntx_session_free_slot(const ntx_session *s) {
 int ntx_session_add_magnet(ntx_session *s, const char *url) {
     ntx_magnet m;
     if (ntx_magnet_parse(url, &m) != 0) return -1;
+    /* Task 11 (https-only): a magnet whose trackers are ALL plaintext http://
+     * is refused — the caller gets an error, not a slot with no usable
+     * announce. A tracker-less magnet stays valid (DHT is the discovery path). */
+    int usable = 0;
+    for (int j = 0; j < m.n_trackers; j++)
+        if (ntx_tracker_url_allowed(m.trackers[j])) usable++;
+    if (m.n_trackers > 0 && usable == 0) {
+        ntx_diag("ntx: magnet has no usable trackers (https-only): %s\n", url);
+        return -1;
+    }
     int i = ntx_session_free_slot(s);
     if (i < 0) return -1;
     ntx_torrent *t = &s->tts[i];
@@ -176,19 +186,23 @@ int ntx_session_add_magnet(ntx_session *s, const char *url) {
         t->meta_version = 2;
     }
     if (m.has_name) snprintf(t->name, sizeof t->name, "%s", m.name);
-    /* BEP12: ws= webseed; as= acceptable source (HTTP) — same use as webseed when ws absent */
-    if (m.has_webseed) {
+    /* BEP12: ws= webseed; as= acceptable source (HTTP) — same use as webseed when ws absent.
+     * https-only: a plaintext ws=/as= URL is dropped (the fetch choke point in
+     * ntx_http_get_range would refuse it anyway; dropping keeps the slot honest). */
+    if (m.has_webseed && strncmp(m.webseed, "https://", 8) == 0) {
         snprintf(t->webseed, sizeof t->webseed, "%s", m.webseed);
         t->has_webseed = 1;
-    } else if (m.has_alt_source) {
+    } else if (!m.has_webseed && m.has_alt_source && strncmp(m.alt_source, "https://", 8) == 0) {
         snprintf(t->webseed, sizeof t->webseed, "%s", m.alt_source);
         t->has_webseed = 1;
     }
-    s->trk_n[i] = m.n_trackers;
+    s->trk_n[i] = 0;
     memset(s->trk_fail[i], 0, sizeof s->trk_fail[i]);
     memset(s->trk_conn_done[i], 0, sizeof s->trk_conn_done[i]);
-    for (int j = 0; j < m.n_trackers && j < NTX_SESSION_MAX_TRK; j++)
-        snprintf(s->trk_urls[i][j], 512, "%s", m.trackers[j]);
+    for (int j = 0; j < m.n_trackers && j < NTX_SESSION_MAX_TRK; j++) {
+        if (!ntx_tracker_url_allowed(m.trackers[j])) continue; /* drop http:// tr= entries */
+        snprintf(s->trk_urls[i][s->trk_n[i]++], 512, "%s", m.trackers[j]);
+    }
     for (int j = s->trk_n[i] - 1; j > 0; j--) {
         uint32_t r = ntx_rand_u32() % (uint32_t)(j + 1);
         if ((int)r == j) continue; /* self-copy via snprintf would violate restrict */
@@ -205,13 +219,14 @@ int ntx_session_add_magnet(ntx_session *s, const char *url) {
 }
 
 /* Append one tracker URL to slot i unless it is unsupported, too long, empty or already listed.
- * Only http(s):// and udp:// trackers exist; anything else in a .torrent is ignored. */
+ * Task 11 (https-only): only https:// and udp:// trackers are kept; a plaintext
+ * http:// announce — or anything else — in a .torrent is ignored. */
 static void session_add_tracker(ntx_session *s, int i, const ntx_be *v) {
     if (!v || v->t != NTX_BE_STR || v->sn == 0 || v->sn >= sizeof s->trk_urls[i][0]) return;
     char url[512];
     memcpy(url, v->sp, v->sn);
     url[v->sn] = 0;
-    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0 && strncmp(url, "udp://", 6) != 0) return;
+    if (!ntx_tracker_url_allowed(url)) return;
     if (strlen(url) != v->sn) return; /* embedded NUL */
     if (s->trk_n[i] >= NTX_SESSION_MAX_TRK) return;
     for (int j = 0; j < s->trk_n[i]; j++)
@@ -350,7 +365,7 @@ void ntx_session_remove(ntx_session *s, int i) {
     /* Single teardown path: ntx_session_peer_free also releases the peer struct's
      * five heap arrays (ntx_peer_free) and clears the per-peer scratch the old
      * duplicated body left behind (peer_bf_pending, nsec[], peer_hello_sent,
-     * peer_outbound, peer_tcp_fb, meta/bf/upq counters). Its
+     * peer_outbound, meta/bf/upq counters). Its
      * own fd == -1 guard matches the loop condition below, and every field it
      * additionally zeroes is per-peer state of a peer that is going away. */
     for (int pi = 0; pi < NTX_SESSION_MAX_PEERS; pi++) {
@@ -455,11 +470,9 @@ int ntx_session_peer_alloc(struct ntx_session *s, int fd, const ntx_addr *addr, 
     s->peer_tts[pi] = tts_idx;
     s->peer_phase[pi] = PH_NSEC;
     s->peer_outbound[pi] = 0;
-    s->peer_tcp_fb[pi] = 0;
     s->peer_src[pi] = NTX_PSRC_NONE;
     s->peer_meta_id[pi] = 0;
     s->peer_pex_id[pi] = 0;
-    s->peer_holepunch_id[pi] = 0;
     s->peer_meta_size[pi] = 0;
     s->peer_meta_req[pi] = 0;
     s->peer_meta_inflight[pi] = UINT32_MAX;
@@ -532,11 +545,9 @@ void ntx_session_peer_free(struct ntx_session *s, int pi) {
     s->peer_tts[pi] = -1;
     s->peer_phase[pi] = 0;
     s->peer_outbound[pi] = 0;
-    s->peer_tcp_fb[pi] = 0;
 }
 
-/* Dial-initiation core shared by the tracker path and the BEP55 holepunch
- * dial: 1 = a dial was launched (slot allocated, route_connect
+/* Dial-initiation core behind the tracker/PEX/DHT dial paths: 1 = a dial was launched (slot allocated, route_connect
  * returned a live fd), 0 = refused (dedup, caps, alloc, dead route). The
  * void public entry keeps its historical signature for the 12 tracker/PEX
  * callers that ignore the outcome. */
@@ -544,13 +555,13 @@ int ntx_session_add_peer_dial(struct ntx_session *s, int tts_idx, const ntx_addr
     return ntx_session_add_peer_dial_ex(s, tts_idx, addr, port, 0);
 }
 
-static int dial_impl(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port, int force, int tcp,
+static int dial_impl(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port, int force,
                      uint8_t src) {
     if (!addr || ntx_addr_is_zero(addr) || port == 0) return 0;
     /* BEP 27 §4.4: a private torrent is only ever dialled by tracker-sourced
      * addresses, so refuse before a slot or a socket is touched. */
     if (!sp_dial_allowed(s, tts_idx, src)) return 0;
-    /* Peer addresses come from trackers, PEX, DHT and holepunch messages: all steerable by third
+    /* Peer addresses come from trackers, PEX and DHT: all steerable by third
      * parties.  Never let them point us at this host or at link-local/metadata/multicast space. */
     if (ntx_addr_is_special(addr) && !(s->cfg && s->cfg->allow_local_peers)) return 0;
     if (tts_idx < 0 || tts_idx >= s->n_tts) return 0;
@@ -579,7 +590,6 @@ static int dial_impl(struct ntx_session *s, int tts_idx, const ntx_addr *addr, u
     if (pi < 0) return 0;
     s->peer_outbound[pi] = 1;
     s->peer_src[pi] = src;
-    s->peer_tcp_fb[pi] = (uint8_t)tcp;
     char ip[48];
     if (ntx_addr_ntop(addr, ip, sizeof ip) != 0) snprintf(ip, sizeof ip, "?");
     if (s->cfg && s->cfg->verbose)
@@ -590,10 +600,7 @@ static int dial_impl(struct ntx_session *s, int tts_idx, const ntx_addr *addr, u
     cbs.w = sess_peer_rw_cb;
     cbs.cl = peer_close_cb;
     void *dctx = (void *)(intptr_t)(pi + 1);
-    if (!tcp && s->utp_miss_n >= NTX_UTP_GIVEUP_MISSES && s->utp_ok_n == 0) tcp = 1; /* uTP is not getting through */
-    s->peer_tcp_fb[pi] = (uint8_t)tcp;
-    int fd = tcp ? ntx_netx_route_connect_tcp(s->netx, &s->peers[pi].addr, port, dctx, &cbs)
-                 : ntx_netx_route_connect(s->netx, &s->peers[pi].addr, port, dctx, &cbs);
+    int fd = ntx_netx_route_connect(s->netx, &s->peers[pi].addr, port, dctx, &cbs);
     if (!NTX_NETX_IS_LIVE_FD(fd)) {
         free(s->peer_buf[pi]);
         s->peer_buf[pi] = 0;
@@ -610,7 +617,6 @@ static int dial_impl(struct ntx_session *s, int tts_idx, const ntx_addr *addr, u
         s->peer_tts[pi] = -1;
         s->peer_phase[pi] = 0;
         s->peer_outbound[pi] = 0;
-        s->peer_tcp_fb[pi] = 0;
         return 0;
     }
     s->peers[pi].fd = fd;
@@ -620,34 +626,17 @@ static int dial_impl(struct ntx_session *s, int tts_idx, const ntx_addr *addr, u
 }
 
 int ntx_session_add_peer_dial_ex(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port, int force) {
-    return dial_impl(s, tts_idx, addr, port, force, 0, NTX_PSRC_TRACKER);
-}
-
-/* force+src dial variant (R37, the BEP55 holepunch dial): force skips the redial
- * back-off left by our own earlier failures, src records the real origin so the
- * BEP27 gate and the stats see a peer-supplied address. Nothing here clears the
- * endpoint's back-off — only a connection that reaches OK forgets it. */
-int ntx_session_add_peer_dial_ex_src(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port,
-                                     int force, uint8_t src) {
-    return dial_impl(s, tts_idx, addr, port, force, 0, src);
-}
-
-/* TCP retry of an address whose uTP dial got no answer (never held back by the redial back-off).
- * The retry keeps the origin of the slot it replaces — an address only earns a
- * retry because it was allowed to be dialled in the first place. */
-int ntx_session_add_peer_dial_tcp_src(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port,
-                                      uint8_t src) {
-    return dial_impl(s, tts_idx, addr, port, 1, 1, src);
+    return dial_impl(s, tts_idx, addr, port, force, NTX_PSRC_TRACKER);
 }
 
 int ntx_session_add_peer_dial_tcp(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port) {
-    return ntx_session_add_peer_dial_tcp_src(s, tts_idx, addr, port, NTX_PSRC_TRACKER);
+    return dial_impl(s, tts_idx, addr, port, 1, NTX_PSRC_TRACKER);
 }
 
 /* The single dial entry for every peer source. src is recorded on the slot for
  * BEP 27 (ntx_session_priv.c) and gates the dial itself. */
 int ntx_session_add_peer_src(struct ntx_session *s, int ti, const ntx_addr *a, uint16_t port, uint8_t src) {
-    return dial_impl(s, ti, a, port, 0, 0, src);
+    return dial_impl(s, ti, a, port, 0, src);
 }
 
 void ntx_session_add_peer_from_tracker(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port) {
@@ -760,8 +749,8 @@ void ntx_session_accept_cb(struct ntx_session *s, ntx_netx *n, int peer_fd, void
         if (s->peers[k].fd != -1 && ntx_addr_eq(&s->peers[k].addr, &a)) same++;
     int pi = same >= NTX_PEER_MAX_PER_ADDR ? -1 : ntx_session_peer_alloc(s, peer_fd, &a, port, -1);
     if (pi < 0) {
-        /* A virt (uTP) fd has no real socket to close; release its glue slot so
-         * the accepted connection is not leaked when the peer table is full. */
+        /* A virt (tunnel) fd has no real socket to close; release its glue slot
+         * so the accepted connection is not leaked when the peer table is full. */
         if (peer_fd < 0) ntx_netx_del(s->netx, peer_fd);
         else close(peer_fd);
         return;

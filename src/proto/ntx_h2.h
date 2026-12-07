@@ -1,7 +1,7 @@
 #ifndef NTX_H2_H
 #define NTX_H2_H
 
-#include "../net/ntx_tls.h"
+#include "../net/ntx_tls13.h"
 
 #include <stddef.h>
 #include <stdint.h>

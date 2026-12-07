@@ -21,7 +21,7 @@ typedef struct ntx_peer {
     uint16_t port;
     int st;
     /* BEP55: the remote's 20-byte BT peer_id captured at
-     * promote-time, used by the ut_holepunch race tie-break to pick the single
+     * promote-time, used to pick the single
      * surviving connection when both sides dial at once. id_set gates use. */
     uint8_t id[20];
     uint8_t id_set;

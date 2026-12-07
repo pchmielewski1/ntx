@@ -116,6 +116,13 @@ int ntx_tracker_peer_parse_compact6(const uint8_t *buf, size_t n, uint8_t ips[][
     return count;
 }
 
+int ntx_tracker_url_allowed(const char *url) {
+    if (!url) return 0;
+    if (strncmp(url, "https://", 8) == 0) return 1;
+    if (strncmp(url, "udp://", 6) == 0) return 1; /* BEP15: not HTTP, like DHT outside the rule */
+    return 0; /* http:// and every other scheme: refused (Task 11, https-only) */
+}
+
 size_t ntx_tracker_http_url_build(char *out, size_t cap, const char *base_url,
                                   const uint8_t info_hash[20], const uint8_t peer_id[20],
                                   uint16_t port, uint64_t uploaded, uint64_t downloaded,

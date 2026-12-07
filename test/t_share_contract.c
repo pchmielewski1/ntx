@@ -79,21 +79,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -172,7 +166,6 @@ int main(void) {
     if (sp_dht_allowed(s, 0) != (cfg.dht != 0)) fail("sp_dht_on");
     cfg.dht = 0;
     if (sp_ext_allowed(s, 0, NTX_EXT_LOCAL_PEX) != 1) fail("sp_ext_pex");
-    if (sp_ext_allowed(s, 0, NTX_EXT_LOCAL_HOLEPUNCH) != 1) fail("sp_ext_hp");
     if (sp_dial_allowed(s, 0, NTX_PSRC_PEX) != 1) fail("sp_dial_pex");
     if (sp_dial_allowed(s, 0, NTX_PSRC_INBOUND) != 1) fail("sp_dial_in");
     /* ti == -1 (peer_tts[pi] before the handshake match) must be *allowed*, never

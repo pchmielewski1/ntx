@@ -81,7 +81,6 @@ int main(void) {
     }
     if (cfg.https_tofu != 1) return fail("default_tofu_on");
     if (cfg.https_pin_file != 0) return fail("default_pin_null");
-    if (cfg.utp != 0) return fail("default_utp_off");
     if (ok("default")) return 1;
 
     /* --no-https-tofu */
@@ -102,24 +101,8 @@ int main(void) {
     if (cfg.https_pin_file == 0 || strcmp(cfg.https_pin_file, "x") != 0) return fail("pin_file");
     if (ok("pin_file")) return 1;
 
-    /* --utp */
-    memset(&cfg, 0, sizeof cfg);
-    {
-        char *argv[] = { "ntx", "--utp" };
-        run(2, argv, &cfg, &magnet, &torrent, &log_out);
-    }
-    if (cfg.utp != 1) return fail("utp_on");
-    if (ok("utp_on")) return 1;
-
-    /* --utp combined with --port-lo */
-    memset(&cfg, 0, sizeof cfg);
-    {
-        char *argv[] = { "ntx", "--utp", "--port-lo=6999" };
-        run(3, argv, &cfg, &magnet, &torrent, &log_out);
-    }
-    if (cfg.utp != 1) return fail("utp_combo_utp");
-    if (cfg.port_lo != 6999) return fail("utp_combo_port");
-    if (ok("utp_combo")) return 1;
+    /* Task 11: the --utp flag is gone (BEP9 deletion); its rejection with
+     * exit 2 is pinned end-to-end in test/cli_errors.sh (utp-flag-gone). */
 
     return 0;
 }

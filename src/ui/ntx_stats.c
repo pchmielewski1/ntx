@@ -68,9 +68,7 @@ int ntx_stats_to_json(const ntx_stats *st, char *out, size_t cap) {
                       "\"down_total\":%llu,\"up_total\":%llu,\"uptime_s\":%llu,\"port\":%u,"
                       "\"dht\":%d,\"enc\":%d,\"doh\":\"%s\",\"doh_busy\":%u,\"doh_ok\":%u,\"doh_fail\":%u,"
                       "\"doh_mitm\":%u,\"hash_req_tx\":%u,\"hash_req_rx_ok\":%u,\"hash_rej\":%u,"
-                      "\"utp\":%u,\"utp_conns\":%u,\"utp_v6\":%u,"
-                      "\"demux_dht\":%llu,\"demux_utp\":%llu,\"demux_drop\":%llu,"
-                      "\"punch_ok\":%u,\"punch_fail\":%u,"
+                      "\"demux_dht\":%llu,\"demux_drop\":%llu,"
                       "\"port_map\":%u,\"ext_port\":%u,\"port_map6\":%u,\"ext_port6\":%u,"
                       "\"n\":%d,\"torrents\":[",
                       st->down_Bps, st->up_Bps, st->total_peers, st->conn_peers,
@@ -79,10 +77,8 @@ int ntx_stats_to_json(const ntx_stats *st, char *out, size_t cap) {
                       esc_doh, (unsigned)st->doh_busy, (unsigned)st->doh_ok,
                       (unsigned)st->doh_fail, (unsigned)st->doh_mitm,
                       st->hash_req_tx, st->hash_req_rx_ok, st->hash_rej,
-                      (unsigned)st->utp, (unsigned)st->utp_conns, (unsigned)st->utp_v6,
-                      (unsigned long long)st->demux_dht, (unsigned long long)st->demux_utp,
+                      (unsigned long long)st->demux_dht,
                       (unsigned long long)st->demux_drop,
-                      st->punch_ok, st->punch_fail,
                       (unsigned)st->port_map, (unsigned)st->ext_port,
                       (unsigned)st->port_map6, (unsigned)st->ext_port6, emitted);
     const char *tail = truncated ? "],\"truncated\":1}" : "]}";

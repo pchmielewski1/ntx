@@ -119,57 +119,6 @@ static const uint8_t *http_memmem(const uint8_t *hay, size_t n, const void *need
     return NULL;
 }
 
-static long parse_content_length(const uint8_t *hdr, size_t n) {
-    const uint8_t *p = http_memmem(hdr, n, "Content-Length:", 15);
-    if (!p) return -1;
-    p += 15;
-    size_t rest = n - (size_t)(p - hdr);
-    while (rest > 0 && *p == ' ') {
-        p++;
-        rest--;
-    }
-    long v = 0;
-    int any = 0;
-    while (rest > 0 && *p >= '0' && *p <= '9') {
-        if (v > (LONG_MAX - 9) / 10) return -1; /* absurd length from the server: treat as absent, no UB */
-        v = v * 10 + (long)(*p - '0');
-        p++;
-        rest--;
-        any = 1;
-    }
-    return any ? v : -1;
-}
-
-static int http_is_chunked(const uint8_t *hdr, size_t n) {
-    static const char key[] = "transfer-encoding:";
-    for (size_t i = 0; i + sizeof key - 1 <= n; i++) {
-        size_t j = 0;
-        while (j < sizeof key - 1 && (hdr[i + j] | 32) == (uint8_t)key[j]) j++;
-        if (j != sizeof key - 1) continue;
-        size_t k = i + j;
-        while (k < n && hdr[k] == ' ') k++;
-        static const char v[] = "chunked";
-        size_t m = 0;
-        while (m < sizeof v - 1 && k + m < n && (hdr[k + m] | 32) == (uint8_t)v[m]) m++;
-        return m == sizeof v - 1;
-    }
-    return 0;
-}
-
-static long parse_status_code(const uint8_t *hdr, size_t n) {
-    if (n < 12 || memcmp(hdr, "HTTP/", 5) != 0) return -1;
-    const uint8_t *p = memchr(hdr, ' ', n);
-    if (!p) return -1;
-    p++;
-    long code = 0;
-    while ((size_t)(p - hdr) < n && *p >= '0' && *p <= '9') {
-        if (code > 9999) return -1;
-        code = code * 10 + (*p - '0');
-        p++;
-    }
-    return code;
-}
-
 /* Shared GET builder (whole resource or Range: bytes=off..off+len-1).
    0=ok (req = full request + \r\n\r\n), -1=overflow/bad parameters. */
 static int http_build_get(const char *path, const char *host_hdr, uint64_t off,
@@ -258,91 +207,11 @@ int ntx_http_get_range(const char *url, uint64_t off, uint64_t len, uint8_t *out
     if (!url || !out || cap == 0) return -1;
     if (strncmp(url, "https://", 8) == 0)
         return http_get_range_tls(url, off, len, out, cap, out_n);
-    if (strncmp(url, "http://", 7) != 0) return -1;
-    ntx_http_url_parts up;
-    if (ntx_http_url_parse(url, &up) != 0) return -1; /* rejects control bytes, userinfo, junk */
-    const char *host = up.host;
-    uint16_t port = up.port;
-    const char *path = up.path;
-    char host_hdr[300];
-    const char *hb = strchr(host, ':') ? "[" : "", *hc = strchr(host, ':') ? "]" : "";
-    if (port == 80)
-        snprintf(host_hdr, sizeof host_hdr, "%s%s%s", hb, host, hc);
-    else
-        snprintf(host_hdr, sizeof host_hdr, "%s%s%s:%u", hb, host, hc, (unsigned)port);
-    int fd;
-    if (http_connect(host, port, &fd) != 0) return -1;
-    char req[2048];
-    int rl = http_build_get(path, host_hdr, off, len, req, sizeof req);
-    if (rl < 0) {
-        close(fd);
-        return -1;
-    }
-    if (send(fd, req, (size_t)rl, 0) != (ssize_t)rl) {
-        close(fd);
-        return -1;
-    }
-    /* V01: same two legs as the TLS path — the tight pre-reply leg covered resolve,
-     * connect and this send; what is left is the server's own think time. */
-    ntx_tls_enter_reply_phase();
-    const size_t rcap = cap + 8192; /* headers (and chunk framing) come on top of the body */
-    uint8_t *buf = malloc(rcap);
-    if (!buf) {
-        close(fd);
-        return -1;
-    }
-    size_t total = 0;
-    for (;;) {
-        /* R38: same budget as the TLS path — a server that drips bytes never trips a
-         * plain socket timeout, so the deadline is re-armed before every recv. */
-        if (!ntx_tls_budget_arm(fd)) break;
-        ssize_t n = recv(fd, buf + total, rcap - total, 0);
-        if (n < 0) break;
-        if (n == 0) break;
-        total += (size_t)n;
-        if (total >= 4096) {
-            const uint8_t *he = http_memmem(buf, total, "\r\n\r\n", 4);
-            if (he) {
-                long cl = parse_content_length(buf, (size_t)(he - buf));
-                if (cl >= 0 && total >= (size_t)(he - buf) + 4 + (size_t)cl) break;
-            }
-        }
-    }
-    close(fd);
-    if (total == 0) {
-        free(buf);
-        return -1;
-    }
-    const uint8_t *he = http_memmem(buf, total, "\r\n\r\n", 4);
-    if (!he) {
-        free(buf);
-        return -1;
-    }
-    long status = parse_status_code(buf, (size_t)(he - buf));
-    if (status != 200 && status != 206) {
-        free(buf);
-        return -1;
-    }
-    size_t body_off = (size_t)(he - buf) + 4;
-    size_t body_len = total - body_off;
-    if (http_is_chunked(buf, body_off)) {
-        size_t dn = 0;
-        if (ntx_http_dechunk((char *)buf + body_off, body_len, &dn) != 0 || dn > cap) {
-            free(buf);
-            return -1;
-        }
-        memcpy(out, buf + body_off, dn);
-        free(buf);
-        if (out_n) *out_n = dn;
-        return 0;
-    }
-    long cl = parse_content_length(buf, body_off);
-    if (cl >= 0 && (size_t)cl < body_len) body_len = (size_t)cl;
-    if (body_len > cap) body_len = cap;
-    memcpy(out, buf + body_off, body_len);
-    free(buf);
-    if (out_n) *out_n = body_len;
-    return 0;
+    /* Task 11 (https-only): plaintext http:// is refused here, before any DNS
+     * or socket work — trackers, webseeds and magnet ws=/as= URLs all funnel
+     * through this function. No plaintext fetch path survives. */
+    if (strncmp(url, "http://", 7) == 0) return NTX_HTTP_E_SCHEME;
+    return -1;
 }
 
 /* split out of ntx_tracker.c (bodies unchanged, de-static) */

@@ -82,21 +82,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -179,12 +173,7 @@ int main(void) {
         ntx_addr_set_v6(&a, raw);
         if (ntx_session_add_peer_dial(s, 0, &a, 6881) != 0) return fail(bad6[i]);
     }
-    {
-        ntx_addr a;
-        ntx_addr_set_v4(&a, htonl(0x7f000001));
-        ntx_session_holepunch_dial(s, 0, &a, 6881);
-        if (s->hp_dial_ok != 0) return fail("holepunch_to_loopback");
-    }
+    /* Task 11: the holepunch-dial loopback guard went with the transport. */
     if (live_peers(s) != 0) return fail("slot_allocated");
     ntx_session_free(s);
     ntx_netx_free(n);

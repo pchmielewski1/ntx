@@ -85,21 +85,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -284,6 +278,11 @@ int main(void) {
            (unsigned long long)worst_ms, (unsigned long long)total_ms,
            (unsigned)ITER_LIMIT_MS, (unsigned)NTX_TRK_HTTP_BUDGET_MS, (unsigned)NTX_TRK_HTTP_SLACK_MS);
 
+    /* Task 11: the CNSA-only client opens exactly one connection per announce
+     * (the old 1.3-first + classical fallback opened two, so the backlog always
+     * held a spare). The last pump's connection is still in the accept backlog —
+     * drain it before counting, or the tally measures the drain schedule. */
+    drain_accepts(lfd);
     int rc = 0;
     for (int i = 0; i < N_TRK; i++)
         if (s->trk_fail[0][i] == 0) { printf("tracker %d was never contacted\n", i); rc |= fail("trap_never_used"); }

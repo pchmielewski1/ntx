@@ -1,3 +1,4 @@
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 /* ntx_http_get_range https:// branch (mock handshake + read
    hook; SOCKS5 proxy — http_connect is already proxy-aware; webseed
    range 206; unified handshake 1.3-first + ALPN http/1.1 only) */
@@ -20,13 +21,9 @@
 #include "../src/crypto/ntx_hkdf.c"
 #include "../src/crypto/ntx_aes.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/net/ntx_tls_rec.c"
-#include "../src/net/ntx_tls.c"
+#include "support/pqc_link.inc"
 #include "../src/net/ntx_tls13.c"
 #include "../src/net/ntx_addr.c"
 #include "../src/net/ntx_sock.c"
@@ -72,15 +69,14 @@ static int mock_hs_tunnel(const char *host, uint16_t port, ntx_tls *out) {
     out->fd = mock_sv[0];
     out->ready = 1;
     out->leaf_pin_valid = 0;
-    out->ver = 13; /* unified handshake: TLS 1.3 (fallback 1.2) */
     {
-        uint8_t secret[32];
+        uint8_t secret[48];
         memset(secret, 0x42, sizeof secret); /* mock traffic secret: any value works */
-        ntx_tls13_dir_init(&out->w13, secret);
-        ntx_tls13_dir_init(&out->r13, secret);
+        ntx_tls13_cnsa_dir_init(&out->w, secret);
+        ntx_tls13_cnsa_dir_init(&out->r, secret);
     }
     memcpy(out->alpn, "http/1.1", 8); /* ALPN: http/1.1 only (no h2) */
-    last_hs_ver = out->ver;
+    last_hs_ver = 13; /* CNSA profile: TLS 1.3 only, no fallback */
     memcpy(last_hs_alpn, out->alpn, sizeof last_hs_alpn);
     return 0;
 }
@@ -171,7 +167,8 @@ static int test_https_get_range_200(void) {
     return 0;
 }
 
-/* bad scheme / missing host → -1 (the https branch does not break http://) */
+/* bad scheme / missing host → -1; http:// is refused outright with
+   NTX_HTTP_E_SCHEME before DNS or connect (https-only posture, Task 11) */
 static int test_https_get_range_bad_url(void) {
     uint8_t out[8];
     size_t n = 0;
@@ -179,8 +176,8 @@ static int test_https_get_range_bad_url(void) {
         return fail("t21 ftp -1");
     if (ntx_http_get_range("https://", 0, 0, out, sizeof out, &n) != -1)
         return fail("t21 no host -1");
-    if (ntx_http_get_range("http://127.0.0.1:1/x", 0, 0, out, sizeof out, &n) != -1)
-        return fail("t21 http connect fail -1");
+    if (ntx_http_get_range("http://127.0.0.1:1/x", 0, 0, out, sizeof out, &n) != NTX_HTTP_E_SCHEME)
+        return fail("t21 http scheme refused");
     printf("PASS https get range bad url\n");
     return 0;
 }

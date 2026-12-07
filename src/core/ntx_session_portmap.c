@@ -657,7 +657,9 @@ static uint32_t pm_jitter(uint32_t ms) {
     return ms - half + ntx_rand_u32() % (2u * half + 1u);
 }
 
-static int pm_udp_wanted(const struct ntx_portmap *pm) { return pm->cfg && pm->cfg->utp; }
+/* Task 11: with the legacy UDP transport gone the inbound-UDP consumer is DHT
+ * on the advertised listen port — the UDP mapping is wanted whenever DHT runs. */
+static int pm_udp_wanted(const struct ntx_portmap *pm) { return pm->cfg && pm->cfg->dht; }
 
 static uint8_t pm_op_of(int phase) { return (uint8_t)(phase == PM_PH_UDP ? 1 : 2); }
 
@@ -922,7 +924,7 @@ static void pm_grant(struct ntx_portmap *pm, int phase, uint16_t ext_port, uint3
      * forwarded some other one. The grant is KEPT — the UDP external port is never
      * advertised anywhere, so nothing the swarm does depends on it — but the two
      * mappings are now on different ports and a peer that was told the TCP one cannot
-     * reach uTP: the operator has to be able to see that, which is all this line is
+     * reach us on UDP: the operator has to be able to see that, which is all this line is
      * (the plan's "flagować rozbieżność"). Not a refusal, and nothing is sent from the
      * receive path (R10). */
     if (phase == PM_PH_UDP && pm->active[PM_PH_TCP] && pm->ext[PM_PH_TCP] &&

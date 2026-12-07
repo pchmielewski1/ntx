@@ -88,21 +88,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -133,6 +127,12 @@
 #include <netinet/in.h>
 
 #include "tscale.h" /* the harness only runs natively; see main() */
+
+/* Task 11: the forked python TLS tracker spoke classic TLS 1.3 with an EC-P-256
+ * certificate — dead with the classical profile. The in-process CNSA harness
+ * (ML-DSA-87 / ML-KEM-1024, same wire as the client) replaces it. */
+#include "support/pqc_tls_server.c"
+#include "support/pqc_http_trk.h"
 
 /* V01 (docs/superpowers review §9.2): NTX_TRK_HTTP_BUDGET_MS was validated only against
  * a DEAD loopback listener (t_session_trk_http_stall.c — 30.7 s to 964 ms). Nobody ever
@@ -166,7 +166,6 @@
  * floor in A.
  */
 
-#define TRK_PY "test/interop/share/tracker_https_slow.py"
 #define TRK_IP "127.0.0.2"   /* not 127.0.0.1: the built-in dev pin owns that host */
 #define HEALTHY_MS 1500      /* case A: the measured worst successful announce */
 #define BUDGET_FRACTION 65   /* case B: percent of NTX_TRK_HTTP_BUDGET_MS */
@@ -190,132 +189,22 @@ static uint64_t now_ms(void) {
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-/* ---- the forked slow tracker ---------------------------------------------------- */
+/* ---- the in-process slow tracker --------------------------------------------- */
 
-typedef struct {
-    pid_t pid;
-    uint16_t port;      /* the tracker's HTTPS port      */
-    uint16_t peer_port; /* the port its peer list advertises */
-    int listener;       /* keeps that peer connectable so the dialled slot survives */
-    char log[256];
-} slow_trk;
-
-static int read_line_timeout(int fd, char *line, size_t cap, int timeout_ms) {
-    size_t n = 0;
-    uint64_t t0 = now_ms();
-    while (now_ms() - t0 < (uint64_t)timeout_ms) {
-        char c;
-        ssize_t r = read(fd, &c, 1);
-        if (r == 1) {
-            if (c == '\n') {
-                line[n] = '\0';
-                return (int)n;
-            }
-            if (n + 1 < cap) line[n++] = c;
-            continue;
-        }
-        if (r == 0) break;
-        if (errno != EINTR && errno != EAGAIN) break;
-        usleep(2000);
-    }
-    line[n] = '\0';
-    return -1;
-}
+typedef pqc_http_trk slow_trk;
 
 static void trk_kill(slow_trk *t) {
-    if (t->listener >= 0) { close(t->listener); t->listener = -1; }
-    if (t->pid > 0) {
-        int st;
-        kill(t->pid, SIGKILL);
-        waitpid(t->pid, &st, 0);
-        t->pid = -1;
-    }
+    pqc_http_trk_stop(t);
 }
 
-/* Binds the peer sink first (the tracker has to advertise its port), then spawns the
- * tracker and installs its SPKI in the test pin pool.
- * 0=ok, -1=harness unavailable (SKIP), -2=spawned but unusable (FAIL). */
 static int trk_start(slow_trk *t, int accept_ms, int handshake_ms, int request_ms,
                      int response_ms) {
-    struct sockaddr_in sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET;
-    sa.sin_addr.s_addr = htonl(0x7f000001);
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (lfd < 0 || bind(lfd, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(lfd, 8) != 0) {
-        if (lfd >= 0) close(lfd);
-        return -2;
-    }
-    socklen_t sl = sizeof sa;
-    getsockname(lfd, (struct sockaddr *)&sa, &sl);
-    t->listener = lfd;
-    t->peer_port = ntohs(sa.sin_port);
-
-    char args[7][400];
-    snprintf(args[0], sizeof args[0], "--accept-ms=%d", accept_ms);
-    snprintf(args[1], sizeof args[1], "--handshake-ms=%d", handshake_ms);
-    snprintf(args[2], sizeof args[2], "--request-ms=%d", request_ms);
-    snprintf(args[3], sizeof args[3], "--response-ms=%d", response_ms);
-    snprintf(args[4], sizeof args[4], "--peer-port=%u", (unsigned)t->peer_port);
-    snprintf(args[5], sizeof args[5], "--ip=%s", TRK_IP);
-    snprintf(args[6], sizeof args[6], "--log=%s", t->log);
-    int p[2];
-    if (pipe(p) != 0) { trk_kill(t); return -2; }
-    fflush(stdout);
-    fflush(stderr);
-    pid_t pid = fork();
-    if (pid < 0) { close(p[0]); close(p[1]); trk_kill(t); return -2; }
-    if (pid == 0) {
-        int fd = open("/dev/null", O_WRONLY);
-        dup2(p[1], STDOUT_FILENO);
-        if (fd >= 0) dup2(fd, STDERR_FILENO);
-        close(p[0]); close(p[1]);
-        execlp("python3", "python3", TRK_PY, args[0], args[1], args[2], args[3], args[4],
-               args[5], args[6], (char *)NULL);
-        _exit(127);
-    }
-    close(p[1]);
-    t->pid = pid;
-    fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
-    char line[256];
-    uint16_t port = 0;
-    uint8_t pin[32];
-    int have_pin = 0;
-    for (int i = 0; i < 8; i++) {
-        if (read_line_timeout(p[0], line, sizeof line, 20000) < 0) break;
-        if (!strncmp(line, "PORT=ERR", 8)) { printf("tracker: %s\n", line); break; }
-        if (!strncmp(line, "PORT=", 5)) port = (uint16_t)atoi(line + 5);
-        if (!strncmp(line, "SPKI=", 5) && strlen(line) == 69) {
-            have_pin = 1;
-            for (int k = 0; k < 32; k++) {
-                unsigned v;
-                if (sscanf(line + 5 + 2 * k, "%2x", &v) != 1) { have_pin = 0; break; }
-                pin[k] = (uint8_t)v;
-            }
-        }
-        if (port && have_pin) break;
-    }
-    close(p[0]);
-    if (!port || !have_pin) {
-        int st;
-        pid_t r = waitpid(pid, &st, WNOHANG); /* already gone → no python3 → SKIP */
-        if (r == pid && WIFEXITED(st) && (WEXITSTATUS(st) == 127 || WEXITSTATUS(st) == 3)) {
-            close(t->listener);
-            t->listener = -1;
-            t->pid = -1;
-            return -1;
-        }
-        trk_kill(t);
-        return -2;
-    }
-    t->port = port;
-    ntx_https_pin_test_pool_clear();
-    ntx_https_pin_set_file(NULL);
-    ntx_https_tofu_set_enabled(0);
-    if (ntx_https_pin_test_pool_add(TRK_IP, pin) != 1) {
-        trk_kill(t);
-        return -2;
-    }
+    int rc = pqc_http_trk_start(t, TRK_IP);
+    if (rc != 0) { pqc_http_trk_stop(t); return -2; }
+    t->accept_ms = accept_ms;
+    t->handshake_ms = handshake_ms;
+    t->request_ms = request_ms;
+    t->response_ms = response_ms;
     return 0;
 }
 
@@ -376,8 +265,7 @@ static int case_healthy(int total, int fraction, const char *tag) {
     slow_trk t;
     memset(&t, 0, sizeof t);
     t.listener = -1;
-    snprintf(t.log, sizeof t.log, "test/.scratch/trk_slow_%s.log", tag);
-    unlink(t.log);
+    t.peer_sink = -1;
     int half = total / 2;
     int rc = trk_start(&t, PRE_SLEEP, PRE_SLEEP, half, total - half - PRE_SLEEP);
     if (rc != 0) { trk_kill(&t); return rc; }
@@ -413,9 +301,8 @@ static int case_over_budget(void) {
     slow_trk t;
     memset(&t, 0, sizeof t);
     t.listener = -1;
+    t.peer_sink = -1;
     int total = (int)NTX_TRK_HTTP_BUDGET_MS + OVER_MS;
-    snprintf(t.log, sizeof t.log, "test/.scratch/trk_slow_C.log");
-    unlink(t.log);
     int half = total / 2;
     int rc = trk_start(&t, PRE_SLEEP, PRE_SLEEP, half, total - half - PRE_SLEEP);
     if (rc != 0) { trk_kill(&t); return rc; }
@@ -450,16 +337,13 @@ int main(void) {
     ntx_rng_init();
     mkdir("test/.scratch", 0755);
 
-    if (access(TRK_PY, R_OK) != 0) {
-        printf("FAIL missing %s\n", TRK_PY);
-        return 1;
-    }
-    /* The harness forks python3, so it belongs to the native suite. Under qemu-user
+    /* The harness is an in-process TLS server timed against wall clock, so it
+     * belongs to the native suite. Under qemu-user
      * (mipsel, riscv64 — both export NTX_TEST_TIMEOUT_SCALE=4) the child is the guest
      * binary and the wall-clock sleeps are TCG-slowed; print SKIP the way the IPv6 cases
      * do rather than assert on an emulated stopwatch. */
     if (ntx_test_timeout_scale() != 1) {
-        printf("SKIP trk_http_slow (TCG run: the python3 tracker harness is native-only)\n");
+        printf("SKIP trk_http_slow (TCG run: the timing harness is native-only)\n");
         return 0;
     }
 
@@ -472,7 +356,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         int r = cases[i].fn();
         if (r == -1) {
-            printf("SKIP %s (python3 or the tracker harness unavailable)\n", cases[i].name);
+            printf("SKIP %s (tracker harness unavailable)\n", cases[i].name);
             skipped++;
         } else if (r == -2) {
             printf("FAIL %s_harness_came_up\n", cases[i].name);
@@ -481,13 +365,13 @@ int main(void) {
             rc = 1;
         }
     }
-    /* An environment without python3/openssl cannot run the harness. That is a printed
-     * SKIP, the same honest absence the IPv6 cases use, not a fake pass — and not a
-     * failure either: the dead-host half of the bound is gated unconditionally by
-     * t_session_trk_http_stall.c. A harness that is present but will not come up is a
-     * FAIL (r == -2 above). */
+    /* The harness is in-process C over the committed ML-DSA fixtures
+     * (test/fixtures/pqc/tls/) — a missing fixture is a hard FAIL, like in
+     * t_tls13_pqc_handshake.c. The SKIP arm stays for a future harness that can
+     * legitimately be absent; the dead-host half of the bound is gated
+     * unconditionally by t_session_trk_http_stall.c. */
     if (skipped == (int)(sizeof cases / sizeof cases[0]))
-        printf("SKIP trk_http_slow — nothing was asserted (no python3/openssl?)\n");
+        printf("SKIP trk_http_slow — nothing was asserted\n");
     if (rc == 0)
         printf("PASS trk_http_slow (budget %u ms, pre-reply leg %u ms)\n",
                (unsigned)NTX_TRK_HTTP_BUDGET_MS, (unsigned)NTX_TRK_HTTP_PRE_REPLY_MS);

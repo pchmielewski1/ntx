@@ -1,3 +1,4 @@
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 /* ntx_https_pin — host match (exact + wildcard, case-insensitive) */
 /* pin file load (host + 64 hex; pin bytes from test/vectors/tls_spki/test_leaf.pin.hex) */
 /* lookup order pool → file (test pool = virtual-pool test hook) */
@@ -24,13 +25,11 @@
 #include "../src/crypto/ntx_hmac.c"
 #include "../src/crypto/ntx_aes.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/net/ntx_tls_rec.c"
-#include "../src/net/ntx_tls.c"
+#include "support/pqc_link.inc"
+#include "../src/crypto/ntx_hkdf.c"
+#include "../src/net/ntx_tls13.c"
 #include "../src/net/ntx_addr.c"
 #include "../src/net/ntx_sock.c"
 #include "../src/proto/ntx_https.c"

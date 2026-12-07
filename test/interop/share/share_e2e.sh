@@ -18,9 +18,10 @@
 #      .torrent written into it is mode 0600 — while the shared file's mtime stays
 #      untouched (the share is read-only, §5.1/§5.4; R2: the script must not
 #      pre-create A, or the "created on demand" promise is never exercised);
-#   6. an inbound plaintext handshake for the shared hash is torn down with zero
-#      bytes sent back (§7.1 strict MSE), observed against the seed's own listen
-#      port with test/interop/v2/hs_capture.py's own helpers (imported only).
+#   6. an inbound plaintext BitTorrent handshake for the shared hash is torn
+#      down with zero bytes sent back (Task 10/11: no plaintext peer path
+#      survives — the seed drops the peer with an NSEC magic reject), observed
+#      against the seed's own listen port.
 #
 # Rules obeyed: POSIX sh only (this box runs dash — no <<<, no arrays, no
 # bashisms). Ports are always OS-assigned (bind port 0; the tracker prints
@@ -45,7 +46,6 @@ CERTS="$WORK/certs"
 NAME=share_e2e_payload.bin
 TRK_PY="$ROOT/test/interop/share/tracker_https.py"
 TPL="$ROOT/test/interop/share/trackers.inc.in"
-HS_DIR="$ROOT/test/interop/v2"
 
 SECS_START=$(date +%s)
 PIDS=""
@@ -118,7 +118,7 @@ peer_ids() {
 }
 
 # ---------------------------------------------------------------- preflight --
-for f in "$TRK_PY" "$TPL" "$HS_DIR/hs_capture.py"; do
+for f in "$TRK_PY" "$TPL"; do
     [ -f "$f" ] || fail "missing $f"
 done
 for t in openssl python3 timeout stat find grep sed awk dd; do
@@ -323,28 +323,33 @@ MT1=$(stat -c '%Y.%y' "$SRC/$NAME")
 # 6 — inbound plaintext for the shared hash is dropped without a reply (§7.1)
 SEED_PORT=$(grep "^ANN $IH " "$WORK/tracker.log" | sed -n 's/^ANN [0-9a-f]* [0-9.]* \([0-9]*\) started .*/\1/p' | head -n 1)
 [ -n "$SEED_PORT" ] || fail "tracker log has no started announce for $IH" "$WORK/tracker.log"
-BEFORE=$(count "$WORK/seed.err" 'plaintext_strict_share')
+BEFORE=$(count "$WORK/seed.diag.log" 'nsec reject magic')
 say "probe: inbound plaintext -> seed 127.0.0.1:$SEED_PORT"
 
-timeout -k 5 25 python3 - "$SEED_PORT" "$IH" "$HS_DIR" <<'PY' >"$WORK/probe.out" 2>"$WORK/probe.err"
-# Inbound-plaintext probe for §7.1, built on test/interop/v2/hs_capture.py's own
-# helpers (imported, never edited): a second seeder greeting the share with a
+timeout -k 5 25 python3 - "$SEED_PORT" "$IH" <<'PY' >"$WORK/probe.out" 2>"$WORK/probe.err"
+# Inbound-plaintext probe for §7.1: a second seeder greeting the share with a
 # clear BitTorrent handshake must be dropped before ntx sends a single byte.
+# The wire constants are the BitTorrent ones (the MSE-era hs_capture.py helper
+# module went away with the MSE handshake; these three values are its surface).
 import os
 import socket
 import sys
 import time
 
-hs_dir = sys.argv[3]
-sys.path.insert(0, hs_dir)
-import hs_capture as hc  # noqa: E402
+MAGIC = b"BitTorrent protocol"
+HANDSHAKE_LEN = 68
+
+def is_plaintext(buf):
+    if len(buf) >= HANDSHAKE_LEN:
+        return buf[1:20] == MAGIC
+    return buf[1:11] == MAGIC[:10]
 
 port, ih = int(sys.argv[1]), bytes.fromhex(sys.argv[2])
 if len(ih) != 20:
     print("PROBE_ERR bad-infohash")
     sys.exit(2)
-hs = bytes([19]) + hc.MAGIC + b"\x00" * 8 + ih + b"-SE0001-" + os.urandom(12)
-if len(hs) != hc.HANDSHAKE_LEN:
+hs = bytes([19]) + MAGIC + b"\x00" * 8 + ih + b"-SE0001-" + os.urandom(12)
+if len(hs) != HANDSHAKE_LEN:
     print("PROBE_ERR bad-handshake-length")
     sys.exit(2)
 s = None
@@ -376,14 +381,14 @@ try:
 except OSError:
     closed = True
 s.close()
-print("PROBE bytes=%d plain=%d closed=%d" % (len(got), int(hc.is_plaintext(got)), int(closed)))
+print("PROBE bytes=%d plain=%d closed=%d" % (len(got), int(is_plaintext(got)), int(closed)))
 PY
 [ -s "$WORK/probe.out" ] || fail "plaintext probe printed nothing" "$WORK/probe.err"
 say "probe: $(cat "$WORK/probe.out")"
 grep -q '^PROBE bytes=0 plain=0' "$WORK/probe.out" || fail "plaintext probe received a reply" "$WORK/probe.out" "$WORK/probe.err"
-poll 10 "$WORK/seed.err" 'plaintext_strict_share' || fail "seed never logged plaintext_strict_share" "$WORK/seed.err"
-AFTER=$(count "$WORK/seed.err" 'plaintext_strict_share')
-[ "$AFTER" -gt "$BEFORE" ] || fail "plaintext drop not newly observed ($BEFORE -> $AFTER)" "$WORK/seed.err"
+poll 10 "$WORK/seed.diag.log" 'nsec reject magic' || fail "seed never logged an NSEC magic reject" "$WORK/seed.diag.log"
+AFTER=$(count "$WORK/seed.diag.log" 'nsec reject magic')
+[ "$AFTER" -gt "$BEFORE" ] || fail "plaintext drop not newly observed ($BEFORE -> $AFTER)" "$WORK/seed.diag.log"
 
 # 7 — R4: a share that WAS ready and then loses its file still reports the
 # failure. docs/cli.md: `ntx: share failed: <reason>` on stderr and exit 1;

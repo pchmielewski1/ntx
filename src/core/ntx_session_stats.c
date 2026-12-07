@@ -198,13 +198,7 @@ void ntx_session_stats_refresh(struct ntx_session *s, int rotate_ring) {
     st->hash_req_tx = s->hash_req_tx;
     st->hash_req_rx_ok = s->hash_req_rx_ok;
     st->hash_rej = s->hash_rej;
-    /* BEP29/BEP55 uTP + shared-sock demux + holepunch */
-    st->utp = (uint8_t)(s->cfg && s->cfg->utp ? 1 : 0);
-    st->utp_conns = (uint16_t)ntx_netx_utp_conns(s->netx);
-    st->utp_v6 = (uint8_t)ntx_netx_utp_v6(s->netx);
-    ntx_netx_demux_stats(s->netx, &st->demux_dht, &st->demux_utp, &st->demux_drop);
-    st->punch_ok = s->hp_dial_ok;
-    st->punch_fail = s->hp_dial_fail;
+    ntx_netx_demux_stats(s->netx, &st->demux_dht, &st->demux_drop);
     st->port_map = (uint8_t)stats_pm_merge(ntx_session_portmap_state(s),
                                            ntx_session_portmap_state6(s));
     st->ext_port = (ntx_session_portmap_state(s) == NTX_PM_ACTIVE) ? ntx_session_adv_port(s) : 0;

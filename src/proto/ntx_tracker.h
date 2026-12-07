@@ -44,6 +44,13 @@ int ntx_tracker_udp_announce_parse_ex(const uint8_t *buf, size_t n, int32_t *tra
 int ntx_tracker_peer_parse_compact(const uint8_t *buf, size_t n, uint8_t *ips, uint16_t *ports, int max_peers);
 int ntx_tracker_peer_parse_compact6(const uint8_t *buf, size_t n, uint8_t ips[][16], uint16_t *ports, int max_peers);
 
+/* Task 11 (https-only posture): the single URL policy for tracker announce
+ * URLs (torrent announce/announce-list, magnet tr=). Only https:// — encrypted
+ * HTTP — and udp:// (BEP15, not HTTP at all; outside the https-only rule like
+ * DHT/PEX) are accepted. Plaintext http:// and any other scheme are rejected.
+ * 1 = usable, 0 = reject. */
+int ntx_tracker_url_allowed(const char *url);
+
 size_t ntx_tracker_http_url_build(char *out, size_t cap, const char *base_url,
                                   const uint8_t info_hash[20], const uint8_t peer_id[20],
                                   uint16_t port, uint64_t uploaded, uint64_t downloaded,

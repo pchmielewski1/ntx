@@ -3,7 +3,7 @@
 #include "ntx_doh_pins.h"
 #include "ntx_h2.h"
 #include "ntx_wire.h"
-#include "../net/ntx_tls.h"
+#include "../net/ntx_tls13.h"
 
 #include <arpa/inet.h>
 #include <errno.h>

@@ -26,7 +26,7 @@
 #include "proto/ntx_doh.h"
 
 #include "proto/ntx_https_pin.h"
-#include "net/ntx_tls.h"
+#include "net/ntx_tls13.h"
 
 static ntx_ipc_reader g_rd;
 static int g_ipc_open;   /* command channel: pipe stdin, not a TTY (§3.2) */
@@ -269,7 +269,7 @@ static void print_usage(FILE *fp, const char *argv0) {
             "usage: %s [opts] <magnet|link.txt|.torrent>\n"
             "  --store-dir=DIR  --port-lo=N  --port-hi=N  --max-peers=N\n"
             "  --proxy=socks5:HOST:PORT  --tunnel=HOST:PORT\n"
-            "  --dht  --allow-local-peers  --utp  --smooth  --down-limit=B/s  --up-limit=B/s\n"
+            "  --dht  --allow-local-peers  --smooth  --down-limit=B/s  --up-limit=B/s\n"
             "  --no-https-tofu  --https-pin-file=PATH\n"
             "  --stats-json  --verbose  --log=FILE\n",
             argv0);
@@ -345,7 +345,6 @@ static int parse_args(int argc, char **argv, ntx_config *cfg, char *proxy_buf, c
             return -1;
         }
         else if (strcmp(a, "--allow-local-peers") == 0) cfg->allow_local_peers = 1;
-        else if (strcmp(a, "--utp") == 0) cfg->utp = 1;
         else if (strcmp(a, "--smooth") == 0) cfg->smooth = 1;
         else if (strncmp(a, "--share-from=", 13) == 0) {
             /* R34: a second --share-from silently replaced the first, so a shell

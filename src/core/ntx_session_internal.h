@@ -21,15 +21,11 @@ struct ntx_share_slot;
 struct ntx_portmap;
 
 /* A route_connect result is a live connection when it is a real socket fd
- * (>= 0) OR a virt fd issued by the uTP glue (<= -NTX_UTP_VIRT_BASE). The raw
- * connect-failure sentinel is -1, so callers must NOT use `fd < 0` to detect
- * failure — that misclassifies every uTP virt fd as dead and drops the peer.
- * The session layer treats a slot as free only at fd == -1; every liveness test
- * is `fd != -1` so uTP virt peers are counted and driven like real sockets. */
-#ifndef NTX_UTP_VIRT_BASE
-#define NTX_UTP_VIRT_BASE 1000
-#endif
-#define NTX_NETX_IS_LIVE_FD(fd) ((fd) >= 0 || (fd) <= -NTX_UTP_VIRT_BASE)
+ * (>= 0) or a tunnel virt fd (negative). The raw connect-failure sentinel is
+ * -1, so callers must NOT use `fd < 0` to detect failure. The session layer
+ * treats a slot as free only at fd == -1. (The legacy UDP-transport virt-fd
+ * class was removed with the transport in Task 11.) */
+#define NTX_NETX_IS_LIVE_FD(fd) ((fd) != -1)
 
 enum {
     MSG_CHOKE = 0, MSG_UNCHOKE = 1, MSG_INTERESTED = 2,
@@ -47,11 +43,6 @@ enum {
 #define NTX_PEER_MAX_PER_ADDR 8
 #define NTX_PEER_CONN_TIMEOUT_S 5
 #define NTX_PEER_CONN_TIMEOUT_FAST_MS 2500u /* while fewer than NTX_MIN_OK_PEERS peers work */
-/* --utp: a uTP dial still unanswered after this long is redone over TCP (most peers have no uTP stack). */
-#define NTX_UTP_DIAL_MS 1500u
-/* ... and when this many uTP dials missed without a single uTP peer ever working (UDP filtered, or a
- * swarm without uTP) the session stops trying uTP first. */
-#define NTX_UTP_GIVEUP_MISSES 40u
 #define NTX_MAX_HS_CONNECTING 99
 #define NTX_SEED_RATIO_NUM 3
 #define NTX_PEER_BUF 262144
@@ -86,9 +77,6 @@ struct ntx_session {
     int peer_phase[NTX_SESSION_MAX_PEERS];
     int peer_tts[NTX_SESSION_MAX_PEERS];
     uint8_t peer_outbound[NTX_SESSION_MAX_PEERS];
-    uint32_t utp_miss_n; /* uTP dials that fell back to TCP */
-    uint32_t utp_ok_n;   /* uTP peers that completed the BitTorrent handshake */
-    uint8_t peer_tcp_fb[NTX_SESSION_MAX_PEERS]; /* outbound dial that already is the TCP retry of a uTP miss */
     uint8_t *peer_buf[NTX_SESSION_MAX_PEERS];
     size_t peer_buflen[NTX_SESSION_MAX_PEERS];
     /* NSEC record staging: one raw len|ct|tag frame before ntx_nsec_open */
@@ -99,7 +87,6 @@ struct ntx_session {
     size_t peer_out_off[NTX_SESSION_MAX_PEERS];
     uint8_t peer_meta_id[NTX_SESSION_MAX_PEERS];
     uint8_t peer_pex_id[NTX_SESSION_MAX_PEERS];
-    uint8_t peer_holepunch_id[NTX_SESSION_MAX_PEERS];
     uint32_t peer_meta_size[NTX_SESSION_MAX_PEERS];
     uint32_t peer_meta_req[NTX_SESSION_MAX_PEERS];
     uint32_t peer_meta_inflight[NTX_SESSION_MAX_PEERS];
@@ -172,11 +159,6 @@ struct ntx_session {
     uint64_t hash_stall_t0[NTX_SESSION_MAX_TTS];
     uint32_t hash_req_tx, hash_req_rx_ok, hash_rej, hash_ignore;
 
-    /* BEP55 ut_holepunch counters, surfaced for the
-     * punch_ok/punch_fail metrics. */
-    uint32_t hp_rx_rendezvous, hp_rx_connect, hp_rx_error;
-    uint32_t hp_dial_ok, hp_dial_fail, hp_race_dropped;
-
     /* --share (design §5, §7, §8): per-slot share state, strict-MSE slots,
      * inbound-promotion counter, per-tracker pin failures, peer origin for
      * BEP 27, and the port-mapping driver. */
@@ -190,7 +172,7 @@ struct ntx_session {
 };
 
 /* Peer origin, recorded at slot allocation (bodies in ntx_session_priv.c, stream B). */
-enum { NTX_PSRC_NONE = 0, NTX_PSRC_TRACKER, NTX_PSRC_DHT, NTX_PSRC_PEX, NTX_PSRC_HOLEPUNCH, NTX_PSRC_INBOUND };
+enum { NTX_PSRC_NONE = 0, NTX_PSRC_TRACKER, NTX_PSRC_DHT, NTX_PSRC_PEX, NTX_PSRC_INBOUND };
 int sp_dht_allowed(const struct ntx_session *s, int ti);
 int sp_ext_allowed(const struct ntx_session *s, int ti, int ext_local_id);
 int sp_dial_allowed(const struct ntx_session *s, int ti, uint8_t src);
@@ -199,18 +181,12 @@ int ntx_session_peer_alloc(struct ntx_session *s, int fd, const ntx_addr *addr, 
 void ntx_session_peer_free(struct ntx_session *s, int pi);
 void ntx_session_add_peer_from_tracker(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port);
 /* Dial-initiation core behind add_peer_from_tracker; returns 1 when a dial was
- * launched, 0 when refused (dedup, caps, alloc, dead route). The UI uses the
- * result for the BEP55 punch_ok/punch_fail counters. */
+ * launched, 0 when refused (dedup, caps, alloc, dead route). */
 int ntx_session_add_peer_dial(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port);
-/* force=1 skips the redial back-off (BEP55: the remote is dialling us at the same time). */
 int ntx_session_add_peer_dial_tcp(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port);
 int ntx_session_add_peer_dial_ex(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port, int force);
 /* Dial with an explicit NTX_PSRC_* origin (§6.3 dial policy; body in ntx_session.c). */
 int ntx_session_add_peer_src(struct ntx_session *s, int ti, const ntx_addr *a, uint16_t port, uint8_t src);
-/* force+src variant (R37): force=1 skips the redial back-off, src is the real
- * NTX_PSRC_* origin. Used by the BEP55 holepunch dial; clears nothing. */
-int ntx_session_add_peer_dial_ex_src(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port,
-                                     int force, uint8_t src);
 void ntx_session_on_metainfo(struct ntx_session *s, int tts_idx);
 void ntx_session_tts_verify_done(struct ntx_session *s, uint32_t i);
 void ntx_session_accept_cb(struct ntx_session *s, ntx_netx *n, int peer_fd, void *ctx);
@@ -279,13 +255,6 @@ void ntx_session_data_on_request(struct ntx_session *s, int pi, uint32_t idx, ui
 /* Drain up to max_jobs queued piece-hash verifications (ntx_session_data.c). */
 void verify_drain(struct ntx_session *s, int max_jobs);
 void ntx_session_data_on_ext(struct ntx_session *s, int pi, int ext_id, const uint8_t *payload, size_t plen);
-/* BEP55 ut_holepunch: RX classifier + connect/error handler. */
-int ext_is_holepunch(struct ntx_session *s, int pi, int ext_id);
-void ntx_session_holepunch_on_rx(struct ntx_session *s, int pi, const uint8_t *payload, size_t plen);
-/* Dial a uTP connection to a punched endpoint (public route_connect path). */
-void ntx_session_holepunch_dial(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port);
-/* BEP55 race tie-break: drop the loser of a dual-dial to one endpoint. */
-int ntx_session_holepunch_resolve_race(struct ntx_session *s, int pi);
 void ntx_session_data_tick(struct ntx_session *s);
 void ntx_session_data_verify_tick(struct ntx_session *s);
 /* BEP52: clear all per-torrent hash-exchange state (scratch, outstanding

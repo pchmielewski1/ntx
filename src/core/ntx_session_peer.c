@@ -28,11 +28,6 @@ void sp_process_msgs(struct ntx_session *s, int pi);
 
 void ntx_session_hash_tick(struct ntx_session *s);
 
-/* ponytail: declared here (ntx_session.c) because internal.h is Task 1-owned.
- * Upgrade: hoist the prototype next to ntx_session_add_peer_dial_tcp. */
-int ntx_session_add_peer_dial_tcp_src(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port,
-                                      uint8_t src);
-
 void sp_peer_ok_hello(struct ntx_session *s, int pi);
 
 void sp_peer_ok_poll(struct ntx_session *s, int pi);
@@ -115,27 +110,11 @@ void sp_drop(struct ntx_session *s, int pi, const char *why) {
         ntx_peer_clear_requests(&s->peers[pi]);
     if (was_ok && tts >= 0 && tts < s->n_tts)
         ntx_pex_tx_on_disconnected(&s->pex_tx[tts], &s->peers[pi].addr, s->peers[pi].port);
-    /* --utp: a uTP dial that never connected says nothing about TCP reachability, so retry over TCP
-     * (below) instead of writing the address off. */
-    int utp_miss = s->peer_outbound[pi] && !s->peer_tcp_fb[pi] && !was_ok && s->peers[pi].conn_t0 &&
-                   s->peers[pi].fd <= -NTX_UTP_VIRT_BASE && s->cfg && s->cfg->utp && !s->cfg->tunnel;
-    ntx_addr miss_addr = s->peers[pi].addr;
-    uint16_t miss_port = s->peers[pi].port;
-    uint8_t miss_src = s->peer_src[pi];
-    if (s->peer_outbound[pi] && !utp_miss) { /* redial back-off: remember dead addresses, forget good ones */
+    if (s->peer_outbound[pi]) { /* redial back-off: remember dead addresses, forget good ones */
         if (was_ok) ntx_dial_bo_ok(&s->dial_bo, &s->peers[pi].addr, s->peers[pi].port);
         else ntx_dial_bo_fail(&s->dial_bo, &s->peers[pi].addr, s->peers[pi].port, ntx_mono_ms());
     }
     ntx_session_peer_free(s, pi);
-    if (utp_miss) s->utp_miss_n++;
-    if (utp_miss && tts >= 0 && tts < s->n_tts) {
-        if (sp_verbose(s)) {
-            char x[96];
-            snprintf(x, sizeof x, "port=%u", (unsigned)miss_port);
-            sp_vlog_peer(s, pi, "utp_miss_tcp_retry", x);
-        }
-        (void)ntx_session_add_peer_dial_tcp_src(s, tts, &miss_addr, miss_port, miss_src);
-    }
     if (was_unchoke && tts >= 0 && tts < s->n_tts) {
         int un = 0;
         int partial = 0;
@@ -293,9 +272,6 @@ void ntx_session_peer_hs_tick(struct ntx_session *s) {
                 }
             }
             uint64_t lim = conn_lim;
-            if (s->peers[pi].fd <= -NTX_UTP_VIRT_BASE && s->peer_outbound[pi] && !s->peer_tcp_fb[pi] &&
-                s->cfg && s->cfg->utp && !s->cfg->tunnel && lim > NTX_UTP_DIAL_MS)
-                lim = NTX_UTP_DIAL_MS;
             if (now > s->peers[pi].conn_t0 && now - s->peers[pi].conn_t0 > lim) {
                 sp_drop(s, pi, "conn_timeout");
                 conn_dropped++;
@@ -1053,8 +1029,6 @@ void sp_process_msgs(struct ntx_session *s, int pi) {
                                 s->peer_meta_id[pi] = ids[k];
                             } else if (names[k] && strcmp(names[k], NTX_EXT_NAME_UT_PEX) == 0) {
                                 s->peer_pex_id[pi] = ids[k];
-                            } else if (names[k] && strcmp(names[k], NTX_EXT_NAME_UT_HOLEPUNCH) == 0) {
-                                s->peer_holepunch_id[pi] = ids[k];
                             }
                         }
                         for (int k = 0; k < n_ext; k++) free((void *)names[k]);
@@ -1333,21 +1307,16 @@ void ntx_session_peer_send_handshake(struct ntx_session *s, int pi) {
 
 void ntx_session_peer_send_ext_handshake(struct ntx_session *s, int pi) {
     ntx_torrent *t = &s->tts[s->peer_tts[pi]];
-    /* ut_holepunch is only meaningful over uTP (the connect drives a uTP dial),
-     * so advertise it only when uTP is enabled — never claim a capability the
-     * stack would not honour (a connect arriving with cfg.utp==0 is ignored). */
-    int utp_on = (s->cfg && s->cfg->utp) ? 1 : 0;
-    /* BEP 27 §4.2/§4.3: never offer ut_pex or ut_holepunch on a private torrent.
+    /* BEP 27 §4.2/§4.3: never offer ut_pex on a private torrent.
      * ut_metadata stays — §4.5 requires the info dict to be obtainable, and a
-     * magnet is only known to be private after it has been. */
+     * magnet is only known to be private after it has been.
+     * (ut_holepunch went with the legacy UDP transport in Task 11.) */
     int pex_on = sp_ext_allowed(s, s->peer_tts[pi], NTX_EXT_LOCAL_PEX) ? 1 : 0;
-    int hp_on = utp_on && sp_ext_allowed(s, s->peer_tts[pi], NTX_EXT_LOCAL_HOLEPUNCH);
-    const char *names[3] = {NTX_EXT_NAME_UT_METADATA, NTX_EXT_NAME_UT_PEX, NTX_EXT_NAME_UT_HOLEPUNCH};
-    uint8_t ids[3] = {NTX_EXT_LOCAL_METADATA, NTX_EXT_LOCAL_PEX, NTX_EXT_LOCAL_HOLEPUNCH};
-    /* The array is the offer prefix: ut_metadata, then ut_pex, then ut_holepunch. */
+    const char *names[2] = {NTX_EXT_NAME_UT_METADATA, NTX_EXT_NAME_UT_PEX};
+    uint8_t ids[2] = {NTX_EXT_LOCAL_METADATA, NTX_EXT_LOCAL_PEX};
+    /* The array is the offer prefix: ut_metadata, then ut_pex. */
     int n_ext = 1;
     if (pex_on) n_ext++;
-    if (hp_on) n_ext++;
     int meta_size = t->have_meta ? (int)t->info_raw_n : 0;
     uint8_t hs[256];
     size_t hsn = 0;

@@ -89,21 +89,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -1527,7 +1521,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "a");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         one_torrent(&x);
         ck(ntx_session_portmap_state(x.s) == NTX_PM_OFF, "A_off_before_want");
@@ -1770,7 +1764,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "e");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         pm_start(&x);
         uint8_t req[2048], rsp[16];
@@ -1795,6 +1789,10 @@ int main(void) {
         pump_ms(x.n, 40);
         ck(ntx_session_portmap_state(x.s) == NTX_PM_ACTIVE, "E_active_via_natpmp");
         ck_eq(ntx_session_adv_port(x.s), EXT_PORT, "E_adv_port_natpmp");
+        /* UDP is not started from the TCP grant's receive path — only the tick
+         * does that (same rule V4 spells out). Drive it here so the case does not
+         * depend on whether the 100 ms session timer already fired inside pump_ms. */
+        pm_tick(&x);
         n = gw_wait(req, sizeof req, 300);
         ck_eq(n, 12, "E_natpmp_udp_request_len");
         ck(n == 12 && req[1] == 1, "E_natpmp_udp_request");
@@ -1891,7 +1889,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "f3");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         pm_start(&x);
         uint8_t pub[16], cgn[16], req[2048], rsp[64], ureq[60], tdel[12];
@@ -1945,7 +1943,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "f4");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         pm_start(&x);
         uint8_t req[2048], rsp[16], aresp[12];
@@ -1955,6 +1953,8 @@ int main(void) {
         gw_send(rsp, 16);
         pump_ms(x.n, 40);
         ck(ntx_session_portmap_state(x.s) == NTX_PM_ACTIVE, "F4_tcp_active");
+        /* Same as E / V4: the UDP ask is tick-driven after the TCP grant. */
+        pm_tick(&x);
         ck_eq(gw_wait(req, sizeof req, 300), 12, "F4_udp_map_query");
         ck(req[1] == 1, "F4_udp_map_opcode");
         natpmp_map_resp(rsp, 1, lp, EXT_PORT, 3600); /* OP 1 = UDP */
@@ -2530,7 +2530,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "p4u");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         uint8_t pub[16];
         pcp_v4(pub, 203, 0, 113, 9);
@@ -2563,7 +2563,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "p4t");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         one_torrent(&x);
         uint8_t pub[16];
@@ -2966,7 +2966,7 @@ int main(void) {
         write_routes(GW_PUB);
         sess x;
         sess_open(&x, "j");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         pm_start(&x);
         pump_ms(x.n, 20);
@@ -4287,7 +4287,9 @@ int main(void) {
         gw6_drain();
     }
 
-    /* T6. UDP is mapped over v6 only with --utp, exactly as v4 (§8). */
+    /* T6. UDP is mapped over v6 only when the UDP consumer (DHT) is on,
+     * exactly as v4 (§8; Task 11: the legacy UDP transport is gone, DHT is the
+     * inbound-UDP consumer that wants the mapping). */
     {
         sess x;
         sess_open(&x, "t6a");
@@ -4297,7 +4299,7 @@ int main(void) {
         pm_start(&x);
         uint16_t lp = ntx_netx_port(x.n);
         pcp_grant6(&x, NTX_PCP_PROTO_TCP, lp, V6_EXT_GLOBAL, 7200);
-        ck_eq(gw6_sends_in(&x, 5000, 6), 0, "T6_no_udp_query_without_utp");
+        ck_eq(gw6_sends_in(&x, 5000, 6), 0, "T6_no_udp_query_without_dht");
         ntx_portmap_test_set_client6(NULL);
         ntx_session_portmap_stop(x.s);
         sess_close(&x);
@@ -4307,14 +4309,14 @@ int main(void) {
         sess y;
         sess_open(&y, "t6b");
         y.cfg.port_map = 1;
-        y.cfg.utp = 1;
+        y.cfg.dht = 1;
         write_route6(V6_DEFAULT_LO, v4path);
         ntx_portmap_test_set_client6(V6_CLIENT_GLOBAL);
         pm_start(&y);
         lp = ntx_netx_port(y.n);
         pcp_grant6(&y, NTX_PCP_PROTO_TCP, lp, V6_EXT_GLOBAL, 7200);
         uint8_t req[2048];
-        ck(pcp6_next_req(&y, NTX_PCP_PROTO_UDP, req), "T6_udp_query_with_utp");
+        ck(pcp6_next_req(&y, NTX_PCP_PROTO_UDP, req), "T6_udp_query_with_dht");
         ck_eq(req_int_port(req), lp, "T6_udp_internal_port_is_listen_port");
         ck_eq((req[42] << 8) | req[43], lp, "T6_udp_suggested_port_is_listen_port");
         ck(memcmp(req + 8, V6_CLIENT_GLOBAL, 16) == 0, "T6_udp_client_ip_same_as_tcp");
@@ -4484,7 +4486,7 @@ int main(void) {
         sess x;
         sess_open(&x, "t8");
         x.cfg.port_map = 1;
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         write_route6(V6_DEFAULT_LO, v4path);
         ntx_portmap_test_set_client6(V6_CLIENT_GLOBAL);
         pm_start(&x);
@@ -4856,7 +4858,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "v1");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         uint8_t pub[16];
         pcp_v4(pub, 203, 0, 113, 9);
@@ -4880,7 +4882,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "v2");
-        x.cfg.port_map = 1; /* no --utp yet: nothing asks for UDP while TCP is held */
+        x.cfg.port_map = 1; /* DHT off yet: nothing asks for UDP while TCP is held */
         uint8_t pub[16];
         pcp_v4(pub, 203, 0, 113, 9);
         pm_start(&x);
@@ -4892,7 +4894,7 @@ int main(void) {
         ck_eq(gw_get(req, sizeof req), 60, "V2_tcp_renew_sent");
         ck(pm_burn_budget(&x, PM_PH_TCP), "V2_tcp_budget_exhausted");
         ck_eq(x.s->pm->active[PM_PH_TCP], 0, "V2_tcp_grant_dropped");
-        x.cfg.utp = 1; /* --utp comes on only after the TCP grant is gone */
+        x.cfg.dht = 1; /* the UDP ask goes out only after the TCP grant is gone */
         uint8_t ureq[60];
         ck(pm_next_req(&x, NTX_PCP_PROTO_UDP, ureq), "V2_udp_query_without_a_tcp_grant");
         ck_eq(req_int_port(ureq), ntx_netx_port(x.n), "V2_udp_internal_port_is_listen_port");
@@ -4912,7 +4914,7 @@ int main(void) {
         ck_eq(ntx_diag_open(diagpath), 0, "V3_diag_capture");
         sess x;
         sess_open(&x, "v3");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         uint8_t pub[16], rsp[64], ureq[60];
         pcp_v4(pub, 203, 0, 113, 9);
@@ -4949,7 +4951,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "v4");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         pm_start(&x);
         uint8_t req[2048], rsp[16];
@@ -5081,7 +5083,7 @@ int main(void) {
         ck_eq(ntx_diag_open(dp), 0, "W2_diag_capture");
         sess x;
         sess_open(&x, "w2");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         uint8_t pub[16], ureq[60], rsp[64];
         pcp_v4(pub, 203, 0, 113, 9);
@@ -5331,7 +5333,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "w8");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         uint8_t pub[16];
         pcp_v4(pub, 203, 0, 113, 9);
@@ -5847,7 +5849,7 @@ int main(void) {
     {
         sess x;
         sess_open(&x, "y1");
-        x.cfg.utp = 1;
+        x.cfg.dht = 1;
         x.cfg.port_map = 1;
         uint8_t pub[16];
         pcp_v4(pub, 203, 0, 113, 9);
@@ -5887,7 +5889,7 @@ int main(void) {
         /* The v6 twin (the step says: apply it to both families). */
         sess y;
         sess_open(&y, "y2");
-        y.cfg.utp = 1;
+        y.cfg.dht = 1;
         y.cfg.port_map = 1;
         write_route6(V6_DEFAULT_LO, v4path);
         ntx_portmap_test_set_client6(V6_CLIENT_GLOBAL);
@@ -5995,7 +5997,7 @@ int main(void) {
         /* ---- Z3. the delete suggests port 0 (R20), one per held mapping. */
         sess z;
         sess_open(&z, "z3");
-        z.cfg.utp = 1;
+        z.cfg.dht = 1;
         z.cfg.port_map = 1;
         pm_start(&z);
         uint16_t lp = ntx_netx_port(z.n);

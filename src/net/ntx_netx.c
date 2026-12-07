@@ -2,7 +2,6 @@
 #include "ntx_sock.h"
 #include "ntx_proxy.h"
 #include "ntx_tunnel.h"
-#include "ntx_utp.h"
 
 #include <errno.h>
 #include <netinet/in.h>
@@ -16,55 +15,19 @@
 #include "../ui/ntx_diag.h"
 #include "../core/ntx_time.h"
 
-/* Optional uTP glue (BEP29, ntx_utp.c): unit tests that #include
- * ntx_netx.c without ntx_utp.c still link — the weak refs resolve to NULL
- * there (same pattern as the weak DoH stubs in ntx_sock.c). Every call site
- * is gated on n->utp being non-NULL, which only happens when ntx_utp_listen
- * itself resolved, so a NULL entry point is never called. */
-#if defined(__GNUC__) || defined(__clang__)
-#define NTX_UTP_WEAK __attribute__((weak))
-#else
-#define NTX_UTP_WEAK
-#endif
-NTX_UTP_WEAK ntx_utp *ntx_utp_listen(ntx_netx *netx, uint16_t port,
-                                     ntx_cb_accept accept_cb, void *accept_ctx);
-NTX_UTP_WEAK void ntx_utp_free(ntx_utp *u);
-NTX_UTP_WEAK int ntx_utp_route_connect(ntx_utp *u, const ntx_addr *addr,
-                                       uint16_t port, void *ctx,
-                                       const ntx_cbs *cbs);
-NTX_UTP_WEAK int ntx_utp_route_connect_proxy(ntx_utp *u, const ntx_addr *addr,
-                                             uint16_t port, void *ctx,
-                                             const ntx_cbs *cbs,
-                                             const ntx_config *cfg);
-NTX_UTP_WEAK ssize_t ntx_utp_virt_read(ntx_utp *u, int virt_fd, uint8_t *buf,
-                                       size_t cap);
-NTX_UTP_WEAK ssize_t ntx_utp_virt_write(ntx_utp *u, int virt_fd,
-                                        const uint8_t *buf, size_t n);
-NTX_UTP_WEAK int ntx_utp_virt_connected(ntx_utp *u, int virt_fd);
-/* UI read-only views (same weak contract: the call sites below are
- * gated on n->utp, which only exists once ntx_utp_listen resolved). */
-NTX_UTP_WEAK int ntx_utp_conn_count(const ntx_utp *u);
-NTX_UTP_WEAK int ntx_utp_v6_live(const ntx_utp *u);
-/* uTP shared-socket input entry: fed one classified datagram plus the
- * sender's sockaddr by the netx recv demux loop; the glue demuxes by
- * (peer addr+port, conn_id) exactly as the standalone listener did. */
-NTX_UTP_WEAK void ntx_utp_input(ntx_utp *u, const uint8_t *buf, size_t n,
-                                const struct sockaddr_storage *from,
-                                socklen_t from_len);
-/* Virt-fd I/O wiring (BEP29): the session arms an accepted/dialled
- * uTP peer through ntx_netx_add/mod/del exactly like a TCP fd, but a virt fd has
- * no epoll entry — the glue owns the readiness edge. These route the per-fd
- * read/write/close callbacks into the owning slot so the glue can push a read
- * when payload lands (the tunnel does the same via tnl_dispatch). */
-NTX_UTP_WEAK int ntx_utp_bind_fd(ntx_utp *u, int virt_fd, void *ctx,
-                                 const ntx_cbs *cbs);
-NTX_UTP_WEAK void ntx_utp_virt_close(ntx_utp *u, int virt_fd);
 /* Shared-socket demux: the DHT input entry, reached from the netx
- * recv loop for a DHT-classified datagram. Weak so netx-only TUs link. */
+ * recv loop for a DHT-classified datagram. Weak so netx-only TUs link
+ * (the legacy UDP-transport weak glue went with the transport in Task 11;
+ * this is the only weak ref left). */
+#if defined(__GNUC__) || defined(__clang__)
+#define NTX_NETX_WEAK __attribute__((weak))
+#else
+#define NTX_NETX_WEAK
+#endif
 struct ntx_netx;
-NTX_UTP_WEAK void ntx_dht_input(struct ntx_netx *netx, const uint8_t *buf,
-                                size_t n, const struct sockaddr_storage *from,
-                                socklen_t from_len);
+NTX_NETX_WEAK void ntx_dht_input(struct ntx_netx *netx, const uint8_t *buf,
+                                 size_t n, const struct sockaddr_storage *from,
+                                 socklen_t from_len);
 
 typedef struct {
     int used;
@@ -112,23 +75,21 @@ struct ntx_netx {
     int hcap;
     const ntx_config *cfg;
     ntx_tunnel *tunnel;
-    ntx_utp *utp;
     /* Shared per-family UDP owner: one socket bound to the listen
      * port; the recv loop classifies each datagram (ntx_udp_classify) and hands
-     * it to DHT or the uTP glue. Fail-soft: udp4_fd < 0 means the bind collided
+     * it to DHT. Fail-soft: udp4_fd < 0 means the bind collided
      * and neither subsystem is served from here (DHT falls back to its own
-     * socket, uTP is off). Counters feed the UI. */
+     * socket). Counters feed the UI. */
     int udp4_fd;
     uint16_t udp4_port;
     /* IPv6 sibling: same single-port convention, AF_INET6 with
      * IPV6_V6ONLY=1 so the two family sockets never race for the same peer
      * (a v4 peer is only ever seen on udp4_fd, a v6 peer only here). Bound
      * independently: no IPv6 in the environment, or the port taken, leaves it
-     * at -1 and v6 uTP stays off while v4 keeps working. */
+     * at -1 while v4 keeps working. */
     int udp6_fd;
     uint16_t udp6_port;
     uint64_t demux_dht;
-    uint64_t demux_utp;
     uint64_t demux_drop;
 };
 
@@ -206,10 +167,9 @@ static void accept_handler(int fd, void *ctx) {
 
 /* Shared-socket receive demux. One recvfrom drain on the netx-owned
  * UDP socket; each datagram is classified by its first byte and routed: DHT →
- * the DHT input entry (which keeps its own rate-limit/RT accounting), uTP → the
- * uTP glue input (which demuxes further by (peer, conn_id)). Anything else is
- * dropped and counted. A subsystem whose entry did not link (weak NULL) is
- * skipped, not crashed on. */
+ * the DHT input entry (which keeps its own rate-limit/RT accounting). Anything
+ * else is dropped and counted. A subsystem whose entry did not link (weak NULL)
+ * is skipped, not crashed on. */
 static void udp_demux_handler(int fd, void *ctx) {
     ntx_netx *n = ctx;
     for (;;) {
@@ -225,32 +185,11 @@ static void udp_demux_handler(int fd, void *ctx) {
             if (ntx_dht_input)
                 ntx_dht_input(n, buf, (size_t)r, &from, flen);
             break;
-        case NTX_UDP_UTP:
-            if (n->utp && ntx_utp_input) {
-                n->demux_utp++;
-                ntx_utp_input(n->utp, buf, (size_t)r, &from, flen);
-            } else {
-                /* uTP engine absent (fail-soft bind collision → uTP disabled): a
-                 * uTP-shaped datagram has no consumer, so it is a drop, not a
-                 * delivered uTP packet. Counting it as demux_utp would overstate
-                 * the delivered volume; keep dht+utp+drop == total recv invariant. */
-                n->demux_drop++;
-            }
-            break;
         default:
             n->demux_drop++;
             break;
         }
     }
-}
-
-/* uTP accept (BEP29): deliver the accepted virt fd through the same accept
- * callback the TCP listener uses (ntx_netx_set_accept) so the session sees a
- * single accept path for both transports. */
-static void utp_accept_fwd(ntx_netx *n, int virt_fd, void *ctx) {
-    ntx_netx *netx = ctx;
-    (void)n;
-    if (netx->accept_cb) netx->accept_cb(netx, virt_fd, netx->accept_ctx);
 }
 
 /* Release the in-flight connect ctx that the fd entry at fd owns. The entry is
@@ -414,9 +353,9 @@ ntx_netx *ntx_netx_init(const ntx_config *cfg) {
     if (cfg && cfg->tunnel && cfg->tunnel_host)
         n->tunnel = ntx_tunnel_connect(n, cfg->tunnel_host, cfg->tunnel_port);
     /* Shared per-family UDP owner: one socket on the listen port that
-     * both DHT and uTP ride, demultiplexed by first byte. Bind failure is
+     * DHT rides, demultiplexed by first byte. Bind failure is
      * fail-soft — udp4_fd stays -1, DHT later falls back to its own socket and
-     * uTP is simply off; the TCP listener and the rest of netx are unaffected. */
+     * simply off; the TCP listener and the rest of netx are unaffected. */
     n->udp4_fd = -1;
     {
         int ufd = ntx_sock_udp4();
@@ -441,19 +380,19 @@ ntx_netx *ntx_netx_init(const ntx_config *cfg) {
                 ntx_netx_add(n, ufd, EPOLLIN, n, &ucbs);
             } else {
                 if (cfg && cfg->verbose)
-                    ntx_diag("ntx: shared udp :%u busy — dht standalone, utp off\n",
+                    ntx_diag("ntx: shared udp :%u busy — dht standalone\n",
                             (unsigned)n->listen_port);
                 close(ufd);
             }
         }
     }
     /* IPv6 sibling of the shared owner: the same single-port
-     * convention on AF_INET6 so v6 peers reach uTP on the advertised port.
+     * convention on AF_INET6 so v6 peers reach the advertised port.
      * V6ONLY=1 (set by ntx_sock_udp6 before any bind) keeps this socket from
      * also claiming v4-mapped traffic — the family split is therefore exact
      * and mirrors how the rest of netx pairs listen_fd/listen_fd6. Bind is
      * attempted independently of the v4 result and fails soft: no IPv6 stack,
-     * or the port already taken, leaves udp6_fd at -1 (v6 uTP off, v4 intact). */
+     * or the port already taken, leaves udp6_fd at -1 (v4 intact). */
     n->udp6_fd = -1;
     {
         int fd6 = ntx_sock_udp6();
@@ -468,23 +407,18 @@ ntx_netx *ntx_netx_init(const ntx_config *cfg) {
                 ntx_netx_add(n, fd6, EPOLLIN, n, &ucbs6);
             } else {
                 if (cfg && cfg->verbose)
-                    ntx_diag("ntx: shared udp6 :%u unavailable — v6 utp off\n",
+                    ntx_diag("ntx: shared udp6 :%u unavailable\n",
                             (unsigned)n->listen_port);
                 close(fd6);
             }
         }
     }
-    /* uTP listens on the shared socket (BT single-port convention). Fail-soft:
-     * no shared socket, or the entry point did not link ⇒ no uTP. */
-    if (cfg && cfg->utp && ntx_utp_listen && n->udp4_fd >= 0)
-        n->utp = ntx_utp_listen(n, n->listen_port, utp_accept_fwd, n);
     return n;
 }
 
 void ntx_netx_free(ntx_netx *n) {
     if (!n) return;
     if (n->tunnel) ntx_tunnel_free(n->tunnel);
-    if (n->utp) ntx_utp_free(n->utp);
     /* A SOCKS dial still in flight when the loop dies owns a cc that nothing
      * else can reach any more; release the claim before the table goes. */
     for (int fd = 0; fd < n->cap; fd++)
@@ -515,71 +449,55 @@ uint16_t ntx_netx_port(const ntx_netx *n) {
     return n->listen_port;
 }
 
+uint16_t ntx_netx_port6(const ntx_netx *n) {
+    return n->listen_port6;
+}
+
 /* Shared per-family UDP owner accessors. ntx_netx_udp4_fd returns the
  * netx-owned datagram socket bound to the listen port, or -1 when the bind
  * collided (fail-soft). DHT uses it as its send fd and receives through the
  * netx recv demux loop; a -1 answer tells DHT to fall back to its own socket.
  * ntx_netx_demux_stats reports the classifier counters (any arg may be NULL);
- * demux_dht/demux_utp count datagrams actually dispatched to that consumer, and
+ * demux_dht counts datagrams actually dispatched to that consumer, and
  * demux_drop counts everything received but undeliverable: first bytes that are
- * neither DHT nor a legal uTP header, plus a uTP-shaped datagram that arrived
- * while the uTP engine is absent (fail-soft bind collision). Thus
- * demux_dht + demux_utp + demux_drop == total datagrams recv'd. */
+ * neither a DHT bencode start. Thus
+ * demux_dht + demux_drop == total datagrams recv'd. */
 int ntx_netx_udp4_fd(const ntx_netx *n) {
     return n ? n->udp4_fd : -1;
 }
 
 /* IPv6 sibling of the shared per-family UDP owner. Returns the
  * netx-owned AF_INET6 datagram socket bound to the listen port with
- * IPV6_V6ONLY=1, or -1 when IPv6 is unavailable / the bind collided. The uTP
- * glue rides it as its v6 send socket and receives v6 datagrams through the
- * same udp_demux_handler (the classifier is family-agnostic; the counters are
- * per-owner, not per-family, so the UI sees one demux_dht/demux_utp/demux_drop
- * picture across both families and dht+utp+drop still equals the total recv). */
+ * IPV6_V6ONLY=1, or -1 when IPv6 is unavailable / the bind collided. DHT
+ * receives v6 datagrams through the same udp_demux_handler (the classifier is
+ * family-agnostic; the counters are
+ * per-owner, not per-family, so the UI sees one demux_dht/demux_drop
+ * picture across both families and dht+drop still equals the total recv). */
 int ntx_netx_udp6_fd(const ntx_netx *n) {
     return n ? n->udp6_fd : -1;
 }
 
-void ntx_netx_demux_stats(const ntx_netx *n, uint64_t *dht, uint64_t *utp,
-                          uint64_t *drop) {
+void ntx_netx_demux_stats(const ntx_netx *n, uint64_t *dht, uint64_t *drop) {
     if (!n) return;
     if (dht) *dht = n->demux_dht;
-    if (utp) *utp = n->demux_utp;
     if (drop) *drop = n->demux_drop;
 }
 
-/* UI read-only views: thin NULL-safe
- * delegation to the uTP glue; 0 when the transport is off (no n->utp). */
-int ntx_netx_utp_conns(const ntx_netx *n) { return n && n->utp ? ntx_utp_conn_count(n->utp) : 0; }
-int ntx_netx_utp_v6(const ntx_netx *n) { return n && n->utp ? ntx_utp_v6_live(n->utp) : 0; }
-
-uint16_t ntx_netx_port6(const ntx_netx *n) {
-    return n->listen_port6;
-}
-
 /* Shared-socket datagram classification: first byte 'd'/'l'/'i' →
- * bencode DHT (BEP5); high nibble = type 0..4 AND low nibble = ver 1 → uTP
- * header start (BEP29); anything else, incl. an empty datagram, → drop.
+ * bencode DHT (BEP5); anything else, incl. an empty datagram, → drop.
+ * (The legacy UDP-transport header class was removed in Task 11 — the
+ * transport is gone.)
  * Pure: buffer + len in, enum out; the unknown branch is the demux_unknown
  * class (counter lives in the shared recv path). */
 ntx_udp_kind ntx_udp_classify(const uint8_t *pkt, size_t n) {
     if (!pkt || n == 0) return NTX_UDP_DROP;
     uint8_t b = pkt[0];
     if (b == 'd' || b == 'l' || b == 'i') return NTX_UDP_DHT;
-    if ((b >> 4) <= 4 && (b & 0x0F) == 1) return NTX_UDP_UTP;
     return NTX_UDP_DROP;
 }
 
 void ntx_netx_add(ntx_netx *n, int fd, uint32_t ev, void *ctx, const ntx_cbs *cbs) {
-    if (fd < 0) {
-        /* uTP virt fd: register the app's rw/close callbacks on the glue slot
-         * so the transport can push a read when payload arrives (no epoll entry
-         * exists for a negative fd). Mirrors the tunnel, which stores cbs in the
-         * virt slot at route_connect. */
-        if (n && n->utp && ntx_utp_bind_fd && fd <= -NTX_UTP_VIRT_BASE)
-            ntx_utp_bind_fd(n->utp, fd, ctx, cbs);
-        return;
-    }
+    if (fd < 0) return; /* virt fds (tunnel) own their callbacks; no epoll entry */
     if (ensure_fd(n, fd) != 0) return; /* OOM: the fd stays unregistered (handshake timeout reaps it) */
     ntx_fd_entry *f = &n->fds[fd];
     /* Re-registering a slot that still claims an in-flight connect ctx means its
@@ -610,14 +528,7 @@ void ntx_netx_mod(ntx_netx *n, int fd, uint32_t ev) {
 }
 
 void ntx_netx_del(ntx_netx *n, int fd) {
-    if (fd < 0) {
-        /* uTP virt fd: the session dropping the peer tears the connection down
-         * through the glue (FIN best-effort + slot release). No epoll entry to
-         * remove for a negative fd. */
-        if (n && n->utp && ntx_utp_virt_close && fd <= -NTX_UTP_VIRT_BASE)
-            ntx_utp_virt_close(n->utp, fd);
-        return;
-    }
+    if (fd < 0) return; /* virt fds (tunnel) are torn down by their transport */
     if (fd >= n->cap) return;
     ntx_fd_entry *f = &n->fds[fd];
     if (!f->used) return;
@@ -664,31 +575,10 @@ void ntx_netx_timer_cancel(ntx_netx *n, ntx_cb_timer cb, void *arg) {
     }
 }
 
-static int route_connect_ex(ntx_netx *n, const ntx_addr *addr, uint16_t port, void *ctx, const ntx_cbs *cbs,
-                            int allow_utp) {
+static int route_connect_ex(ntx_netx *n, const ntx_addr *addr, uint16_t port, void *ctx, const ntx_cbs *cbs) {
     if (!addr) return -1;
     if (n->tunnel && ntx_tunnel_ready(n->tunnel)) {
         return ntx_tunnel_route_connect(n->tunnel, addr, port, ctx, cbs);
-    }
-    /* uTP dial (BEP29, --utp): both families (the v4-only hard
-     * gate — v6 peers ride the AF_INET6 sibling of the shared socket). The glue
-     * returns a virt fd (<= -NTX_UTP_VIRT_BASE) on success and -1 when it has
-     * no socket for that family / the table is full; only a real virt fd is
-     * terminal, so an unavailable uTP falls through to the proxy/raw path
-     * instead of failing the dial (tunnel -> uTP/proxy -> raw ordering held).
-     * With --proxy + --utp the same branch carries datagrams through SOCKS5
-     * UDP ASSOCIATE; a failed associate dial likewise falls through to
-     * the TCP CONNECT proxy, never to a direct leak. */
-    if (allow_utp && n->utp && (ntx_addr_is_v4(addr) || ntx_addr_is_v6(addr))) {
-        int vfd = -1;
-        if (n->cfg && n->cfg->proxy && n->cfg->proxy_host &&
-            ntx_utp_route_connect_proxy) {
-            vfd = ntx_utp_route_connect_proxy(n->utp, addr, port, ctx, cbs,
-                                              n->cfg);
-        } else if (ntx_utp_route_connect) {
-            vfd = ntx_utp_route_connect(n->utp, addr, port, ctx, cbs);
-        }
-        if (vfd <= -NTX_UTP_VIRT_BASE) return vfd;
     }
     if (n->cfg && n->cfg->proxy && n->cfg->proxy_host) {
         return route_connect_proxy(n, addr, port, ctx, cbs);
@@ -697,26 +587,23 @@ static int route_connect_ex(ntx_netx *n, const ntx_addr *addr, uint16_t port, vo
 }
 
 int ntx_netx_route_connect(ntx_netx *n, const ntx_addr *addr, uint16_t port, void *ctx, const ntx_cbs *cbs) {
-    return route_connect_ex(n, addr, port, ctx, cbs, 1);
+    return route_connect_ex(n, addr, port, ctx, cbs);
 }
 
-/* Same routing without the uTP step: the TCP retry for a peer that did not answer a uTP dial. */
+/* Task 11: kept as the historical TCP-only entry (the legacy UDP-first dial it
+ * used to skip is gone); identical routing now. */
 int ntx_netx_route_connect_tcp(ntx_netx *n, const ntx_addr *addr, uint16_t port, void *ctx, const ntx_cbs *cbs) {
-    return route_connect_ex(n, addr, port, ctx, cbs, 0);
+    return route_connect_ex(n, addr, port, ctx, cbs);
 }
 
 ssize_t ntx_netx_read(ntx_netx *n, int fd, uint8_t *buf, size_t cap) {
     if (fd >= 0) return read(fd, buf, cap);
-    if (n && n->utp && fd <= -NTX_UTP_VIRT_BASE)
-        return ntx_utp_virt_read(n->utp, fd, buf, cap);
     if (n && n->tunnel) return ntx_tunnel_virt_read(n->tunnel, fd, buf, cap);
     return -1;
 }
 
 ssize_t ntx_netx_write(ntx_netx *n, int fd, const uint8_t *buf, size_t len) {
     if (fd >= 0) return write(fd, buf, len);
-    if (n && n->utp && fd <= -NTX_UTP_VIRT_BASE)
-        return ntx_utp_virt_write(n->utp, fd, buf, len);
     if (n && n->tunnel) return ntx_tunnel_virt_write(n->tunnel, fd, buf, len) == 0 ? (ssize_t)len : -1;
     return -1;
 }
@@ -730,8 +617,6 @@ int ntx_netx_peer_connected(ntx_netx *n, int fd) {
         if (getpeername(fd, (struct sockaddr *)&ss, &slen) != 0) return 0;
         return 1;
     }
-    if (n && n->utp && fd <= -NTX_UTP_VIRT_BASE)
-        return ntx_utp_virt_connected(n->utp, fd);
     if (n && n->tunnel) return ntx_tunnel_virt_connected(n->tunnel, fd);
     return 0;
 }

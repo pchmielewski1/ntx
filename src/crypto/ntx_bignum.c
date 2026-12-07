@@ -234,7 +234,7 @@ void ntx_mont_exp_ct(const ntx_mont *c, uint8_t *r, size_t len_out,
 }
 
 /* ---- public byte-array API ------------------------------------------------
- * The modulus must be odd and >= 3 (every RSA, P-256 and DH modulus is). Anything else
+ * The modulus must be odd and >= 3 (every classic-crypto modulus in this tree is). Anything else
  * fails closed: the result is n zero bytes. Operands may be any n-byte value, including
  * values >= the modulus. */
 

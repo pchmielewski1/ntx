@@ -57,6 +57,10 @@ expect tunnel-no-port    2 'invalid --tunnel'       -- --tunnel=example.org "$MA
 expect dht-with-proxy    2 'cannot be combined'     -- --dht --proxy=socks5:127.0.0.1:9 "$MAG"
 expect dht-with-tunnel   2 'cannot be combined'     -- --dht --tunnel=127.0.0.1:9 "$MAG"
 expect bad-magnet        1 'invalid magnet link'    -- 'magnet:?xt=urn:btih:zzzz'
+# Task 11: PQC-only posture. uTP is gone (BEP9 deletion), and a magnet whose
+# trackers are all plaintext http:// is refused at add time — https-only.
+expect utp-flag-gone     2 "unknown option '--utp'" -- --utp "$MAG"
+expect http-tracker-magnet 1 'no usable trackers'   -- "magnet:?xt=urn:btih:$H&tr=http%3A%2F%2Ft.invalid%2Fannounce"
 expect torrent-missing   1 'cannot load .torrent'   -- "$TMP/missing.torrent"
 expect torrent-junk      1 'cannot load .torrent'   -- "$TMP/junk.torrent"
 expect torrent-empty     1 'cannot load .torrent'   -- "$TMP/empty.torrent"

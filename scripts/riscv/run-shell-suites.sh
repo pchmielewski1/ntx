@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Run the shell-level gates (test-cli, test-net, test-ipc, test-tls13) against
+# Run the shell-level gates (test-cli, test-net, test-ipc) against
 # the riscv64 binary under qemu-riscv64 user-mode emulation.
 #
 # Usage (from anywhere, after `make riscv`): scripts/riscv/run-shell-suites.sh
@@ -13,8 +13,6 @@
 # inspection otherwise.
 #
 # NTX_RISCV_BIN overrides the binary under test (default: ntx-riscv64).
-# test-tls13 exiting 77 (no openssl / cannot listen) is a skip, as in
-# `make test-tls13`.
 set -uo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -39,7 +37,7 @@ fi
 W="$REPO/test/.scratch/riscv64-shell"
 rm -rf "$W"
 mkdir -p "$W/test/interop/ipc"
-cp test/cli_errors.sh test/net_loopback.sh test/tls13_interop.sh "$W/test/"
+cp test/cli_errors.sh test/net_loopback.sh "$W/test/"
 cp test/interop/ipc/interop_ipc.sh test/interop/ipc/assert_ipc.py "$W/test/interop/ipc/"
 
 wrap() { # wrap <wrapper-path> <riscv64-binary>
@@ -48,26 +46,6 @@ wrap() { # wrap <wrapper-path> <riscv64-binary>
 }
 wrap "$W/ntx" "$BIN"
 
-# Same sources and flags test/tls13_interop.sh uses for its native probe.
-TLS_SRC=$(sed -n 's/^  SRC="\(.*\)"$/\1/p' test/tls13_interop.sh)
-if [ -z "$TLS_SRC" ]; then
-    echo "[riscv-shell] ERROR: cannot read the SRC= list from test/tls13_interop.sh" >&2
-    exit 2
-fi
-# shellcheck disable=SC2086 # TLS_SRC is a word list by design
-if ! "$RISCV_CC" -O2 -std=c11 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -DNTX_TLS13_LIVE=1 \
-        -o "$W/tls_probe-riscv64" test/tls_probe.c $TLS_SRC -lm; then
-    echo "[riscv-shell] ERROR: tls_probe cross-compile failed" >&2
-    exit 1
-fi
-# A non-RISC-V probe would let test/tls13_interop.sh silently fall back to a
-# native gcc build; fail hard instead of gating a release on unemulated TLS.
-if [ "$(od -An -tx1 -j18 -N2 "$W/tls_probe-riscv64" | tr -d ' \n')" != "f300" ]; then
-    echo "[riscv-shell] ERROR: $W/tls_probe-riscv64 is not a RISC-V ELF binary" >&2
-    exit 2
-fi
-wrap "$W/tls_probe" "$W/tls_probe-riscv64"
-
 failures=()
 gate() { # gate <name> <command...>
     local name=$1 rc
@@ -75,7 +53,7 @@ gate() { # gate <name> <command...>
     echo "==> $name"
     "$@"
     rc=$?
-    if [ "$rc" -eq 0 ] || { [ "$name" = test-tls13 ] && [ "$rc" -eq 77 ]; }; then
+    if [ "$rc" -eq 0 ]; then
         echo "ok $name (rc=$rc)"
     else
         echo "FAIL $name (rc=$rc)"
@@ -88,7 +66,6 @@ gate test-net   sh   "$W/test/net_loopback.sh"
 # NTX_IPC_SKIP_V04: the share-stream leg builds its own client from the source
 # tree, which the staged root above does not carry (see interop_ipc.sh).
 gate test-ipc   env NTX_IPC_SKIP_V04=1 bash "$W/test/interop/ipc/interop_ipc.sh"
-gate test-tls13 bash "$W/test/tls13_interop.sh" "$W/tls_probe"
 
 echo
 if [ "${#failures[@]}" -gt 0 ]; then

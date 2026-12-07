@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
+
 #define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 #include "../src/core/ntx_session.c"
 #include "../src/core/ntx_torrent_meta.c"
@@ -83,21 +84,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -128,6 +123,11 @@
 #include "../src/proto/ntx_share_trackers.c"
 #include "../src/proto/ntx_pcp.c"
 
+/* Task 11: stop announces ride CNSA TLS 1.3 only — the forked plain-HTTP
+ * tracker is replaced by the in-process PQC harness (ML-DSA-87 server side). */
+#include "support/pqc_tls_server.c"
+#include "support/pqc_http_trk.h"
+
 #include <netinet/in.h>
 
 /* Leaving (Ctrl+C, IPC quit, remove) must tell the trackers with event=stopped, otherwise they keep
@@ -138,40 +138,11 @@ static int fail(const char *m) {
     return 1;
 }
 
-/* child: accept one connection, write its request line to wfd, answer with an empty announce reply */
-static pid_t spawn_http_tracker(uint16_t *port, int *rfd) {
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(0x7f000001);
-    if (lfd < 0 || bind(lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(lfd, 4) != 0) return -1;
-    socklen_t al = sizeof a;
-    getsockname(lfd, (struct sockaddr *)&a, &al);
-    *port = ntohs(a.sin_port);
-    int p[2];
-    if (pipe(p) != 0) return -1;
-    pid_t pid = fork();
-    if (pid == 0) {
-        close(p[0]);
-        alarm(10);
-        int c = accept(lfd, NULL, NULL);
-        char req[2048];
-        ssize_t n = c >= 0 ? read(c, req, sizeof req - 1) : -1;
-        if (n > 0) {
-            req[n] = 0;
-            char *eol = strstr(req, "\r\n");
-            if (eol) *eol = 0;
-            if (write(p[1], req, strlen(req)) < 0) _exit(2);
-            const char *resp = "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\nd8:intervali60ee";
-            if (write(c, resp, strlen(resp)) < 0) _exit(2);
-        }
-        _exit(0);
-    }
-    close(lfd);
-    close(p[1]);
-    *rfd = p[0];
-    return pid;
+/* Start the PQC harness and fill url with its https:// announce endpoint. */
+static int start_tracker(pqc_http_trk *t, char *url, size_t cap) {
+    if (pqc_http_trk_start(t, "127.0.0.2") != 0) return -1;
+    snprintf(url, cap, "https://127.0.0.2:%u/announce", (unsigned)t->port);
+    return 0;
 }
 
 static int setup_one(ntx_session *s, const char *url) {
@@ -194,24 +165,19 @@ int main(void) {
     {
         ntx_netx *n = ntx_netx_init(&cfg);
         ntx_session *s = ntx_session_init(n, &cfg);
-        uint16_t port;
-        int rfd;
-        pid_t pid = spawn_http_tracker(&port, &rfd);
-        if (pid <= 0) return fail("spawn");
+        pqc_http_trk trk;
         char url[64];
-        snprintf(url, sizeof url, "http://127.0.0.1:%u/announce", (unsigned)port);
+        if (start_tracker(&trk, url, sizeof url) != 0) return fail("spawn");
         setup_one(s, url);
         ntx_session_trk_stop(s, 0);
-        char line[2048] = {0};
-        ssize_t r = read(rfd, line, sizeof line - 1);
-        waitpid(pid, NULL, 0);
-        if (r <= 0) return fail("tracker_got_nothing");
-        if (!strstr(line, "event=stopped")) {
-            printf("request: %s\n", line);
+        if (trk.n_served < 1) { pqc_http_trk_stop(&trk); return fail("tracker_got_nothing"); }
+        if (!strstr(trk.last_request, "event=stopped")) {
+            printf("request: %s\n", trk.last_request);
+            pqc_http_trk_stop(&trk);
             return fail("event_stopped_missing");
         }
         printf("PASS stop_one\n");
-        close(rfd);
+        pqc_http_trk_stop(&trk);
         ntx_session_free(s);
         ntx_netx_free(n);
     }
@@ -220,20 +186,14 @@ int main(void) {
     {
         ntx_netx *n = ntx_netx_init(&cfg);
         ntx_session *s = ntx_session_init(n, &cfg);
-        uint16_t port;
-        int rfd;
-        pid_t pid = spawn_http_tracker(&port, &rfd);
-        if (pid <= 0) return fail("spawn2");
+        pqc_http_trk trk;
         char url[64];
-        snprintf(url, sizeof url, "http://127.0.0.1:%u/announce", (unsigned)port);
+        if (start_tracker(&trk, url, sizeof url) != 0) return fail("spawn2");
         setup_one(s, url);
         ntx_session_trk_stop_all(s);
-        char line[2048] = {0};
-        ssize_t r = read(rfd, line, sizeof line - 1);
-        waitpid(pid, NULL, 0);
-        if (r <= 0 || !strstr(line, "event=stopped")) return fail("stop_all");
+        if (trk.n_served < 1 || !strstr(trk.last_request, "event=stopped")) return fail("stop_all");
         printf("PASS stop_all\n");
-        close(rfd);
+        pqc_http_trk_stop(&trk);
         ntx_session_free(s);
         ntx_netx_free(n);
     }
@@ -242,7 +202,7 @@ int main(void) {
     {
         ntx_netx *n = ntx_netx_init(&cfg);
         ntx_session *s = ntx_session_init(n, &cfg);
-        setup_one(s, "http://127.0.0.1:1/announce");
+        setup_one(s, "https://127.0.0.1:1/announce");
         s->tts[0].state = NTX_TTS_PAUSED;
         ntx_session_trk_stop_all(s);
         printf("PASS stop_paused\n");

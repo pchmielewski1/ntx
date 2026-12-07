@@ -85,21 +85,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -128,6 +122,11 @@
 #include "../src/proto/ntx_pcp.c"
 
 #include <netinet/in.h>
+
+/* Task 11: the announce now rides CNSA TLS 1.3 only — the plain-HTTP serve
+ * thread is replaced by the in-process PQC harness (ML-DSA-87 server side). */
+#include "support/pqc_tls_server.c"
+#include "support/pqc_http_trk.h"
 
 /* R39 (§5.5). `trk_started_ok` is the single fact behind two contracts: a share
  * reaches READY only once a tracker answered THIS slot's `started`, and trk_stop_one
@@ -297,53 +296,8 @@ static int udp_case(int req_ev, int slot_ev, int expect_ok, const char *tag) {
 }
 
 /* ---- the HTTP half: a real loopback tracker, the production fetch, no seams ---- */
-static int g_http_lfd = -1;
 static int g_http_wire_ev = -99;
 static int g_http_served = 0;
-
-static void *http_serve_thread(void *arg) {
-    (void)arg;
-    int cfd = accept(g_http_lfd, NULL, NULL);
-    if (cfd < 0) return NULL;
-    char req[4096];
-    ssize_t n = 0;
-    while (n < (ssize_t)sizeof req - 1) {
-        ssize_t r = recv(cfd, req + n, sizeof req - 1 - (size_t)n, 0);
-        if (r <= 0) break;
-        n += r;
-        req[n] = 0;
-        if (strstr(req, "\r\n\r\n")) break;
-    }
-    if (n > 0) {
-        const char *q = strstr(req, "event=");
-        if (q) {
-            q += 6;
-            /* the URL spells the event, not its number (and no event= at all == none) */
-            if (!strncmp(q, "started", 7)) g_http_wire_ev = NTX_TRACKER_EVENT_STARTED;
-            else if (!strncmp(q, "stopped", 7)) g_http_wire_ev = NTX_TRACKER_EVENT_STOPPED;
-            else if (!strncmp(q, "completed", 9)) g_http_wire_ev = NTX_TRACKER_EVENT_COMPLETED;
-            else g_http_wire_ev = NTX_TRACKER_EVENT_NONE;
-        } else {
-            g_http_wire_ev = NTX_TRACKER_EVENT_NONE;
-        }
-        g_http_served = 1;
-        static const char body[] = "d8:intervali1800e5:peers0:e";
-        char resp[192];
-        int rl = snprintf(resp, sizeof resp,
-                          "HTTP/1.1 200 OK\r\nContent-Length: %u\r\nConnection: close\r\n\r\n%s",
-                          (unsigned)(sizeof body - 1), body);
-        if (rl > 0) {
-            ssize_t off = 0;
-            while (off < rl) {
-                ssize_t w = send(cfd, resp + off, (size_t)(rl - off), 0);
-                if (w <= 0) break;
-                off += w;
-            }
-        }
-    }
-    close(cfd);
-    return NULL;
-}
 
 /* slot says slot_ev, the request is built with req_ev (pump_http would take the
  * event from the same slot field; trk_http_announce is the call site ntx_share.c and
@@ -353,26 +307,29 @@ static int http_case(int req_ev, int slot_ev, int expect_ok, int expect_wire, co
     s->trk_started_ok[0] = 0;
     g_http_wire_ev = -99;
     g_http_served = 0;
-    struct sockaddr_in la;
-    memset(&la, 0, sizeof la);
-    la.sin_family = AF_INET;
-    la.sin_addr.s_addr = htonl(0x7f000001);
-    g_http_lfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (bind(g_http_lfd, (struct sockaddr *)&la, sizeof la) != 0 || listen(g_http_lfd, 4) != 0) {
-        close(g_http_lfd);
-        return fail("http_listen");
-    }
-    socklen_t ll = sizeof la;
-    getsockname(g_http_lfd, (struct sockaddr *)&la, &ll);
-    snprintf(s->trk_urls[0][0], 512, "http://127.0.0.1:%u/announce", (unsigned)ntohs(la.sin_port));
+    pqc_http_trk trk;
+    if (pqc_http_trk_start(&trk, "127.0.0.2") != 0) { session_free(); return fail("harness"); }
+    snprintf(trk.body, sizeof trk.body, "d8:intervali1800e5:peers0:e");
+    trk.body_len = strlen(trk.body);
+    snprintf(s->trk_urls[0][0], 512, "https://127.0.0.2:%u/announce", (unsigned)trk.port);
     s->trk_n[0] = 1;
     s->trk_http_event[0] = slot_ev;
 
-    pthread_t th;
-    if (pthread_create(&th, NULL, http_serve_thread, NULL) != 0) { close(g_http_lfd); return fail("thread"); }
     trk_http_announce(s, 0, 0, s->trk_urls[0][0], req_ev);
-    pthread_join(th, NULL);
-    close(g_http_lfd);
+
+    const char *q = strstr(trk.last_request, "event=");
+    if (q) {
+        q += 6;
+        /* the URL spells the event, not its number (and no event= at all == none) */
+        if (!strncmp(q, "started", 7)) g_http_wire_ev = NTX_TRACKER_EVENT_STARTED;
+        else if (!strncmp(q, "stopped", 7)) g_http_wire_ev = NTX_TRACKER_EVENT_STOPPED;
+        else if (!strncmp(q, "completed", 9)) g_http_wire_ev = NTX_TRACKER_EVENT_COMPLETED;
+        else g_http_wire_ev = NTX_TRACKER_EVENT_NONE;
+    } else {
+        g_http_wire_ev = NTX_TRACKER_EVENT_NONE;
+    }
+    g_http_served = trk.n_served;
+    pqc_http_trk_stop(&trk);
 
     if (!g_http_served) return fail("tracker_never_contacted");
     if (g_http_wire_ev != expect_wire) {

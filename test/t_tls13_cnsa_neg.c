@@ -70,78 +70,11 @@
 #include "../src/crypto/ntx_hkdf.c"
 #include "../src/net/ntx_tls13.c"
 
-/* ---- link support: the ntx_tls.c DER helper + legacy verify stubs --------- */
-static int t_der_tl(const uint8_t *p, size_t n, size_t *hdr, size_t *len) {
-    if (n < 2) return -1;
-    if (!(p[1] & 0x80)) {
-        *hdr = 2;
-        *len = p[1];
-        return (*hdr + *len <= n) ? 0 : -1;
-    }
-    size_t nl = (size_t)(p[1] & 0x7f);
-    if (nl < 1 || nl > 3 || 2 + nl > n) return -1;
-    size_t L = 0;
-    for (size_t i = 0; i < nl; i++) L = (L << 8) | p[2 + i];
-    *hdr = 2 + nl;
-    *len = L;
-    return (*hdr + *len <= n) ? 0 : -1;
-}
-static int t_der_tag(const uint8_t *p, size_t n, uint8_t tag, size_t *hdr, size_t *len) {
-    if (n < 1 || p[0] != tag) return -1;
-    return t_der_tl(p, n, hdr, len);
-}
-static int t_der_skip(const uint8_t **pp, size_t *n) {
-    size_t hdr, len;
-    if (*n < 1) return -1;
-    if (t_der_tl(*pp, *n, &hdr, &len) != 0) return -1;
-    *pp += hdr + len;
-    *n -= hdr + len;
-    return 0;
-}
-int ntx_tls_spki_from_cert(const uint8_t *cert, size_t cert_len, const uint8_t **spki,
-                           size_t *spki_len) {
-    size_t hdr, len;
-    const uint8_t *p = cert;
-    size_t n = cert_len;
-    if (t_der_tag(p, n, 0x30, &hdr, &len) != 0) return -1;
-    p += hdr;
-    n = len;
-    if (t_der_tag(p, n, 0x30, &hdr, &len) != 0) return -1;
-    const uint8_t *tbs = p + hdr;
-    size_t tn = len;
-    if (tn >= 1 && tbs[0] == 0xa0) {
-        if (t_der_skip(&tbs, &tn) != 0) return -1;
-    }
-    for (int i = 0; i < 5; i++) {
-        if (t_der_skip(&tbs, &tn) != 0) return -1;
-    }
-    if (t_der_tag(tbs, tn, 0x30, &hdr, &len) != 0) return -1;
-    *spki = tbs;
-    *spki_len = hdr + len;
-    return 0;
-}
-#include "../src/crypto/ntx_p256.h"
-#include "../src/crypto/ntx_rsa_pkcs1.h"
-int ntx_tls_rsa_pub_from_spki(const uint8_t *s, size_t l, const uint8_t **n, size_t *nl,
-                              const uint8_t **e, size_t *el) {
-    (void)s; (void)l; (void)n; (void)nl; (void)e; (void)el; return -1;
-}
-int ntx_p256_pubkey_from_spki(const uint8_t *spki, size_t spki_len, uint8_t qx[32],
-                              uint8_t qy[32]) {
-    (void)spki; (void)spki_len; (void)qx; (void)qy; return -1;
-}
-int ntx_p256_sig_from_der(const uint8_t *der, size_t der_len, uint8_t r[32], uint8_t s[32]) {
-    (void)der; (void)der_len; (void)r; (void)s; return -1;
-}
-int ntx_p256_ecdsa_verify_sha256(const uint8_t qx[32], const uint8_t qy[32],
-                                 const uint8_t r[32], const uint8_t s[32],
-                                 const uint8_t hash[32]) {
-    (void)qx; (void)qy; (void)r; (void)s; (void)hash; return 0;
-}
-int ntx_rsa_pss_verify_sha256(const uint8_t *n, size_t n_len, const uint8_t *e, size_t e_len,
-                              const uint8_t *sig, size_t sig_len, const uint8_t mhash[32]) {
-    (void)n; (void)n_len; (void)e; (void)e_len; (void)sig; (void)sig_len; (void)mhash; return 0;
-}
+/* ---- link support: the shared TLS plumbing (real code; the TLS 1.2 client
+ * and its legacy verify stubs were deleted in Task 11) --------------------- */
+#include "../src/crypto/ntx_rng.c"
+#include "../src/net/ntx_tls_rec.c"
+#include "../src/ui/ntx_diag.c"
 
 /* ---- helpers -------------------------------------------------------------- */
 static int g_fail;

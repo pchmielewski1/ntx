@@ -1,7 +1,6 @@
 #include "ntx_session_internal.h"
 #include "../ui/ntx_diag.h"
 #include "../proto/ntx_utmeta.h"
-#include "../proto/ntx_holepunch.h"
 #include "../proto/ntx_dht.h"
 #include "../proto/ntx_tracker.h"
 #include "ntx_time.h"
@@ -626,11 +625,6 @@ void ntx_session_data_on_ext(struct ntx_session *s, int pi, int ext_id, const ui
     if (pi < 0 || pi >= NTX_SESSION_MAX_PEERS) return;
     /* BEP10: TX uses peer's ext IDs; RX uses our local IDs (peer sends with our advertised IDs). */
     if (!ext_is_metadata(s, pi, ext_id)) {
-        if (ext_is_holepunch(s, pi, ext_id)) {
-            if (sp_ext_allowed(s, s->peer_tts[pi], NTX_EXT_LOCAL_HOLEPUNCH))
-                ntx_session_holepunch_on_rx(s, pi, payload, plen);
-            return;
-        }
         if (ext_is_pex(s, pi, ext_id) && sp_ext_allowed(s, s->peer_tts[pi], NTX_EXT_LOCAL_PEX))
             ntx_session_data_on_pex(s, pi, payload, plen);
         return;
@@ -902,130 +896,4 @@ uint32_t ntx_session_data_verify_pending(int tts_idx, uint32_t np) {
     return n;
 }
 
-/* ---- BEP55 ut_holepunch ---------------------------- */
-
-int ext_is_holepunch(struct ntx_session *s, int pi, int ext_id) {
-    (void)s;
-    (void)pi;
-    /* Peer sends to us using our advertised ut_holepunch ID. */
-    return ext_id == (int)NTX_EXT_LOCAL_HOLEPUNCH;
-}
-
-/* Dial a uTP connection to a punched endpoint. Uses the sanctioned session
- * dial path (ntx_session_add_peer_from_tracker -> ntx_netx_route_connect),
- * which is the public route that dispatches to the uTP dial API when the
- * shared-socket uTP listener is live (cfg.utp). The dial is dedup'd by the
- * (addr,port) pair there, so a repeat connect is a no-op. */
-void ntx_session_holepunch_dial(struct ntx_session *s, int tts_idx, const ntx_addr *addr, uint16_t port) {
-    if (!s || !addr || port == 0) return;
-    if (ntx_addr_is_zero(addr)) return;
-    if (tts_idx < 0 || tts_idx >= s->n_tts) return;
-    if (s->cfg && s->cfg->verbose) {
-        char ip[48];
-        if (ntx_addr_ntop(addr, ip, sizeof ip) != 0) snprintf(ip, sizeof ip, "?");
-        ntx_diag("ntx: hp dial ti=%d %s:%u\n", tts_idx, ip, (unsigned)port);
-    }
-    /* punch_ok = dial launched toward the
-     * punched endpoint; punch_fail = dial refused before launch (dedup,
-     * caps, alloc, dead route). This is the single
-     * aggregation site for the counters. */
-    /* R37: a punch is a force+src dial. force: the peer's connect message is
-     * fresh evidence that the endpoint is worth another try, so the attempt is
-     * never held back by the back-off left by our own earlier failures. src: the
-     * address is peer-supplied, so it is tagged by its real origin (a private
-     * slot refuses it — BEP27 §4.4 — instead of being dialled through the
-     * tracker tag) and the failure history is NOT erased here: only a
-     * connection that reaches OK forgets it (sp_drop), so a peer cannot use the
-     * message to launder the penalty away or to earn a connect per message.
-     * ponytail: src is recorded on the slot but the back-off policy is still
-     * uniform per (addr,port). Upgrade: weigh peer-sourced failures separately
-     * in ntx_dial_bo_fail. */
-    if (ntx_session_add_peer_dial_ex_src(s, tts_idx, addr, port, 1, NTX_PSRC_HOLEPUNCH))
-        s->hp_dial_ok++;
-    else
-        s->hp_dial_fail++;
-}
-
-/* Deterministic tie-break once a peer reaches PH_OK: if two live handshaked
- * peers share the same endpoint (one dialled by us, one dialled by them — the
- * BEP55 "both dials succeeded" race), keep exactly one and drop the other.
- * The winner is decided by the shared peer_id pair so BOTH sides agree on the
- * same surviving socket. Returns 1 if it dropped a peer, 0 otherwise. */
-int ntx_session_holepunch_resolve_race(struct ntx_session *s, int pi) {
-    if (pi < 0 || pi >= NTX_SESSION_MAX_PEERS) return 0;
-    ntx_peer *p = &s->peers[pi];
-    if (!p->id_set || p->fd == -1 || s->peer_phase[pi] != PH_OK) return 0;
-    /* Find the other live PH_OK peer that is the SAME remote (same peer_id +
-     * same address). The dual-dial pair shares the remote's 20-byte BT peer_id
-     * and address; the LOCAL port differs (the accepted half records port 0 in
-     * the uTP accept path), so the peer_id — not the port — is the identity
-     * key that actually co-references the two halves of one logical peer. */
-    int other = -1;
-    for (int i = 0; i < NTX_SESSION_MAX_PEERS; i++) {
-        if (i == pi) continue;
-        if (s->peers[i].fd == -1 || s->peer_phase[i] != PH_OK) continue;
-        if (!s->peers[i].id_set) continue;
-        if (memcmp(s->peers[i].id, p->id, sizeof p->id) != 0) continue;
-        if (!ntx_addr_eq(&s->peers[i].addr, &p->addr)) continue;
-        other = i;
-        break;
-    }
-    if (other < 0) return 0;
-    /* Only a genuine dual-dial race has one side outbound and the other not:
-     * two inbound or two outbound slots at one endpoint are not the BEP55
-     * race (the dial path already dedups same-direction dials). */
-    int a_out = s->peer_outbound[pi];
-    int b_out = s->peer_outbound[other];
-    if (a_out == b_out) return 0;
-    /* out_wins==1 => the connection WE dialled survives; drop the accepted one.
-     * out_wins==0 => the connection that dialled US survives; drop our dial. */
-    int out_wins = ntx_holepunch_race_winner(s->peer_id, p->id);
-    int keep_out = out_wins; /* the slot whose peer_outbound==1 is kept when 1 */
-    int loser = (keep_out == 1) ? (a_out ? other : pi) : (a_out ? pi : other);
-    if (loser < 0 || loser >= NTX_SESSION_MAX_PEERS || s->peers[loser].fd == -1) return 0;
-    s->hp_race_dropped++;
-    if (s->cfg && s->cfg->verbose) ntx_diag("ntx: hp race resolved drop pi=%d\n", loser);
-    sp_drop(s, loser, "bep55-race");
-    return 1;
-}
-
-/* RX entry for a ut_holepunch payload (already framed by ntx_ext_msg_parse).
- * Handles connect (dial) and error (record); an inbound rendezvous is only
- * meaningful to a relay, so a plain peer ignores it. */
-void ntx_session_holepunch_on_rx(struct ntx_session *s, int pi, const uint8_t *payload, size_t plen) {
-    if (pi < 0 || pi >= NTX_SESSION_MAX_PEERS) return;
-    ntx_holepunch_msg m;
-    if (ntx_holepunch_parse(payload, plen, &m) != 0) return;
-    switch (m.msg_type) {
-        case NTX_HP_MSG_CONNECT: {
-            s->hp_rx_connect++;
-            /* an unwanted target (we don't run uTP, or we already have a
-             * live conn to that endpoint) MUST ignore the connect and MUST NOT
-             * error the relay. */
-            int self_declared = (s->cfg && s->cfg->utp) ? 1 : 0;
-            int already = 0;
-            for (int i = 0; i < NTX_SESSION_MAX_PEERS; i++) {
-                if (s->peers[i].fd == -1) continue;
-                if (s->peers[i].port != m.port) continue;
-                if (!ntx_addr_eq(&s->peers[i].addr, &m.addr)) continue;
-                already = 1;
-                break;
-            }
-            if (ntx_holepunch_target_policy(self_declared, already) != NTX_HP_TARGET_DIAL)
-                return;
-            ntx_session_holepunch_dial(s, s->peer_tts[pi], &m.addr, m.port);
-            break;
-        }
-        case NTX_HP_MSG_ERROR:
-            s->hp_rx_error++;
-            if (s->cfg && s->cfg->verbose) ntx_diag("ntx: hp error pi=%d code=%u\n", pi, m.err_code);
-            break;
-        case NTX_HP_MSG_RENDEZVOUS:
-            /* Only a relay acts on a rendezvous; a client peer ignores it. */
-            s->hp_rx_rendezvous++;
-            break;
-        default:
-            break;
-    }
-}
 

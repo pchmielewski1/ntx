@@ -17,9 +17,11 @@ struct ntx_session;
 
 #define CLI_NAME_W 20
 #define CLI_BAR_W  10
-/* Status-line budget. Raised 160 -> 176 for the utpN/punch tags
- * (measured worst case with every tag at the 99 cap incl. dns/utp/punch:
- * 162 chars, t_cli p6b_tags gate). Documented in docs/cli.md. */
+/* Status-line budget. Raised 160 -> 176 for the transport tags
+ * (measured worst case with every tag at the 99 cap incl. dns:
+ * 162 chars, t_cli p6b_tags gate). Documented in docs/cli.md.
+ * Task 11: the legacy UDP-transport / holepunch tags went with the
+ * transports; the budget is kept (t_cli pins the worst-case line). */
 #define CLI_MAX_LINE 176
 
 static int cli_term_cols(void) {
@@ -100,7 +102,7 @@ static void cli_name_short(const char *src, char *out, size_t cap) {
  * operator the share is NOT healthy ("shr!" = stopped serving, "pin!N" = pin
  * check failed, "enc!" = strict encryption, "map!cg" = inbound will not work),
  * and on a terminal the line is cut to the column count — the counters
- * (trk/pe/m/dns/utp/punch) are what a narrow terminal gives up first, never a
+ * (trk/pe/m/dns) are what a narrow terminal gives up first, never a
  * warning (R17). `sec` stays empty for a slot that is not a share and for
  * hoist = 0, which is the layout docs/cli.md documents. Either way the relative
  * order of the six §10 tags is the same; their widest form is
@@ -137,16 +139,6 @@ static void cli_flags_compact(const ntx_stats *st, const ntx_tts_stat *t, char *
     if (t->meta_version == 2)
         snprintf(v2, sizeof v2, "%s%s", t->hybrid ? " hl" : " v2",
                  t->layers_pending ? " Lpend" : "");
-    /* BEP29/BEP55 compact tags: 'utpN' rides
-     * the cfg flag (N = active uTP conns, capped 99; absent = transport off),
-     * 'punchO/F' = BEP55 dials initiated / refused (capped 99; absent = no
-     * punch activity yet). Session-level, like the dns tag. */
-    char utp[16] = "";
-    if (st && st->utp) snprintf(utp, sizeof utp, " utp%u", st->utp_conns > 99 ? 99u : (unsigned)st->utp_conns);
-    char punch[16] = "";
-    if (st && (st->punch_ok || st->punch_fail))
-        snprintf(punch, sizeof punch, " punch%u/%u", st->punch_ok > 99 ? 99u : (unsigned)st->punch_ok,
-                 st->punch_fail > 99 ? 99u : (unsigned)st->punch_fail);
     /* Design §10 tags — the safety block, see the note on hoist above. pin!/in
      * cap at 99 like the peer counters. */
     char prv[8] = "", shr[8] = "", enc[8] = "", pin[16] = "", map[16] = "", map6[16] = "", inn[8] = "";
@@ -178,12 +170,12 @@ static void cli_flags_compact(const ntx_stats *st, const ntx_tts_stat *t, char *
         unsigned mg = t->meta_got > 99 ? 99 : t->meta_got;
         unsigned mn = t->meta_need > 99 ? 99 : t->meta_need;
         snprintf(info, sizeof info,
-                 " trk%02u/%02up%02u%s pe%02u/%02u/%02uu%02ui%02u m%02u/%02u%s%s%s%s", tu, tt, tp,
-                 dead, a, h, o, u, ii, mg, mn, v2, dns, utp, punch);
+                 " trk%02u/%02up%02u%s pe%02u/%02u/%02uu%02ui%02u m%02u/%02u%s%s", tu, tt, tp,
+                 dead, a, h, o, u, ii, mg, mn, v2, dns);
     } else {
         snprintf(info, sizeof info,
-                 " trk%02u/%02up%02u%s pe%02u/%02u/%02uu%02ui%02u%s%s%s%s", tu, tt, tp, dead, a, h,
-                 o, u, ii, v2, dns, utp, punch);
+                 " trk%02u/%02up%02u%s pe%02u/%02u/%02uu%02ui%02u%s%s", tu, tt, tp, dead, a, h,
+                 o, u, ii, v2, dns);
     }
     if (hoist && t->share && seccap) {
         snprintf(sec, seccap, "%s%s%s%s%s%s%s", prv, shr, enc, pin, map, map6, inn);
@@ -254,7 +246,7 @@ static size_t cli_status_raw(const ntx_stats *st, char *out, size_t cap, int hoi
 
     const ntx_tts_stat *t = &st->t[0];
     char name[CLI_NAME_W + 4], sec[64] = "";
-    /* Staging room for trk/pe/m/v2/dns/utp/punch + the §10 tags (worst case
+    /* Staging room for trk/pe/m/v2/dns + the §10 tags (worst case
      * measured 110 B); the line is capped to CLI_MAX_LINE by cli_cap_line. */
     char flags[128];
     cli_name_short(t->name, name, sizeof name);

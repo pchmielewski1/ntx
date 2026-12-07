@@ -76,21 +76,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -192,10 +186,18 @@ int main(void) {
     s = mk(&n, &cfg);
     if (ntx_session_add_magnet(s,
             "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
-            "&dn=AsOnly&as=http%3A%2F%2Falt.example.com%2Fw") != 0)
+            "&dn=AsOnly&as=https%3A%2F%2Falt.example.com%2Fw") != 0)
         fail("as_webseed_add");
     if (!s->tts[0].has_webseed) fail("as_webseed_flag");
-    if (strcmp(s->tts[0].webseed, "http://alt.example.com/w") != 0) fail("as_webseed_url");
+    if (strcmp(s->tts[0].webseed, "https://alt.example.com/w") != 0) fail("as_webseed_url");
+    /* Task 11 (https-only): an http:// as= never becomes a webseed. */
+    drop(s, n);
+    s = mk(&n, &cfg);
+    if (ntx_session_add_magnet(s,
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+            "&dn=AsHttp&as=http%3A%2F%2Falt.example.com%2Fw") != 0)
+        fail("as_http_webseed_add");
+    if (s->tts[0].has_webseed) fail("as_http_webseed_accepted");
     drop(s, n);
     printf("PASS as_as_webseed\n");
 

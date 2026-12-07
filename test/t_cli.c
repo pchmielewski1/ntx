@@ -184,8 +184,8 @@ int main(void) {
     ntx_cli_status_format(&st, line, sizeof line);
     if (!strstr(line, "v2") || !strstr(line, "Lpend")) return fail("v2_lpend");
     /* Worst case: every tag + dns + dead + meta segment — pinned to the
-     * original 160-char budget (CLI_MAX_LINE was raised to 176 only for the
-     * utp/punch tags, gated separately in p6b_tags below). */
+     * original 160-char budget (CLI_MAX_LINE is 176, gated separately in
+     * p6b_tags below). */
     snprintf(st.doh, sizeof st.doh, "!UC");
     t->trk_total = 99;
     t->trk_udp_ok = 99;
@@ -217,9 +217,10 @@ int main(void) {
     if (!strstr(js, "\"layers_pending\":1")) return fail("json_layers_pending");
     if (ok("json_v2_fields")) return 1;
 
-    /* BEP29/BEP55: uTP/demux/holepunch status tags + NDJSON keys.
-     * Counter deltas themselves are driven
-     * non-vacuously in t_holepunch (punch) and t_netx_shared (demux). */
+    /* Shared-sock demux status tags + NDJSON keys. The uTP/holepunch tags
+     * this block also pinned were deleted with the BEP29/BEP55 transports in
+     * Task 11. Counter deltas themselves are driven non-vacuously in
+     * t_netx_shared (demux). */
     memset(&st, 0, sizeof st);
     st.uptime_s = 11;
     st.n = 1;
@@ -235,38 +236,16 @@ int main(void) {
     t->pct = 9;
     t->spd_d = 8 * 1024 * 1024;
     t->spd_u = 128 * 1024;
-    st.utp = 1;
-    st.utp_conns = 7;
-    st.utp_v6 = 1;
     st.demux_dht = 111;
-    st.demux_utp = 42;
     st.demux_drop = 3;
-    st.punch_ok = 5;
-    st.punch_fail = 2;
+    /* Task 11: no legacy UDP-transport / holepunch tags may ever appear. */
     ntx_cli_status_format(&st, line, sizeof line);
-    if (!strstr(line, " utp7")) return fail("utp_tag");
-    if (strstr(line, " utp0")) return fail("utp_not_capped_value");
-    if (!strstr(line, " punch5/2")) return fail("punch_tag");
-    /* Negative: transport off => no utp tag anywhere; no activity => no punch tag. */
-    st.utp = 0;
-    st.utp_conns = 0;
-    st.punch_ok = 0;
-    st.punch_fail = 0;
-    ntx_cli_status_format(&st, line, sizeof line);
-    if (strstr(line, "utp")) return fail("utp_off_absent");
-    if (strstr(line, "punch")) return fail("punch_idle_absent");
-    /* Enabled but idle: utp0 rides the cfg flag with zero conns. */
-    st.utp = 1;
-    ntx_cli_status_format(&st, line, sizeof line);
-    if (!strstr(line, " utp0")) return fail("utp_idle_zero");
-    if (strstr(line, "punch")) return fail("punch_still_idle");
-    /* Worst case: every tag at the 99 cap + dns + dead + meta + v2/Lpend +
-     * utp99 + punch99/99 — must stay in the 160-char CLI_MAX_LINE budget. */
+    if (strstr(line, "utp")) return fail("utp_tag_gone");
+    if (strstr(line, "punch")) return fail("punch_tag_gone");
+    /* Worst case: every tag at the 99 cap + dns + dead + meta + v2/Lpend —
+     * must stay in the 176-char CLI_MAX_LINE budget. */
     snprintf(st.doh, sizeof st.doh, "!UC");
     st.doh_busy = 0;
-    st.utp_conns = 999;
-    st.punch_ok = 999;
-    st.punch_fail = 999;
     t->trk_total = 99;
     t->trk_udp_ok = 99;
     t->trk_pend = 99;
@@ -283,44 +262,26 @@ int main(void) {
     t->layers_pending = 1;
     ntx_cli_status_format(&st, line, sizeof line);
     printf("  worst-case status line: %zu chars (budget 176)\n", strlen(line));
-    if (!strstr(line, " utp99")) return fail("utp_capped");
-    if (!strstr(line, " punch99/99")) return fail("punch_capped");
     if (strlen(line) > 176) return fail("p6b_line_len");
     if (ok("p6b_tags")) return 1;
 
-    st.utp = 1;
-    st.utp_conns = 7;
-    st.utp_v6 = 1;
     st.demux_dht = 111;
-    st.demux_utp = 42;
     st.demux_drop = 3;
-    st.punch_ok = 5;
-    st.punch_fail = 2;
     char js2[2048];
     int jn2 = ntx_stats_to_json(&st, js2, sizeof js2);
     if (jn2 <= 0 || (size_t)jn2 >= sizeof js2) return fail("p6b_json_fit");
-    if (!strstr(js2, "\"utp\":1")) return fail("json_utp");
-    if (!strstr(js2, "\"utp_conns\":7")) return fail("json_utp_conns");
-    if (!strstr(js2, "\"utp_v6\":1")) return fail("json_utp_v6");
     if (!strstr(js2, "\"demux_dht\":111")) return fail("json_demux_dht");
-    if (!strstr(js2, "\"demux_utp\":42")) return fail("json_demux_utp");
     if (!strstr(js2, "\"demux_drop\":3")) return fail("json_demux_drop");
-    if (!strstr(js2, "\"punch_ok\":5")) return fail("json_punch_ok");
-    if (!strstr(js2, "\"punch_fail\":2")) return fail("json_punch_fail");
-    /* Negative: zeroed flags emit 0, never the set values. */
-    st.utp = 0;
-    st.utp_conns = 0;
-    st.utp_v6 = 0;
-    st.punch_ok = 0;
-    st.punch_fail = 0;
+    /* Task 11: the deleted transports must not keep NDJSON keys either. */
+    if (strstr(js2, "\"utp")) return fail("json_utp_gone");
+    if (strstr(js2, "\"punch")) return fail("json_punch_gone");
+    /* Negative: zeroed counters emit 0, never the set values. */
+    st.demux_dht = 0;
+    st.demux_drop = 0;
     int jn3 = ntx_stats_to_json(&st, js2, sizeof js2);
     if (jn3 <= 0 || (size_t)jn3 >= sizeof js2) return fail("p6b_json_fit2");
-    if (!strstr(js2, "\"utp\":0")) return fail("json_utp_off");
-    if (strstr(js2, "\"utp\":1")) return fail("json_utp_stale_on");
-    if (!strstr(js2, "\"utp_conns\":0")) return fail("json_utp_conns_zero");
-    if (!strstr(js2, "\"utp_v6\":0")) return fail("json_utp_v6_zero");
-    if (!strstr(js2, "\"punch_ok\":0")) return fail("json_punch_ok_zero");
-    if (!strstr(js2, "\"punch_fail\":0")) return fail("json_punch_fail_zero");
+    if (!strstr(js2, "\"demux_dht\":0")) return fail("json_demux_dht_zero");
+    if (!strstr(js2, "\"demux_drop\":0")) return fail("json_demux_drop_zero");
     /* Structural parseability (json.loads equivalent, C-side): balanced
      * braces/brackets outside strings, even quote count. */
     {
@@ -379,9 +340,8 @@ int main(void) {
     memset(&st, 0, sizeof st);
     st.n = 16;
     snprintf(st.doh, sizeof st.doh, "!UC");
-    st.doh_mitm = 65535; st.utp = 1; st.utp_conns = 65535; st.utp_v6 = 1;
-    st.demux_dht = st.demux_utp = st.demux_drop = 1000000000ULL;
-    st.punch_ok = st.punch_fail = 4294967295u;
+    st.doh_mitm = 65535;
+    st.demux_dht = st.demux_drop = 1000000000ULL;
     st.down_total = st.up_total = st.uptime_s = 100000000000ULL;
     for (int i = 0; i < 16; i++) {
         t = &st.t[i];

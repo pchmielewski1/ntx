@@ -82,21 +82,15 @@
 #include "../src/crypto/ntx_sha512.c"
 #undef K
 #include "../src/proto/ntx_ext.c"
-#include "../src/proto/ntx_holepunch.c"
 #include "../src/proto/ntx_pex.c"
 #include "../src/proto/ntx_http.c"
 #include "../src/proto/ntx_http_url.c"
 #include "../src/proto/ntx_https.c"
 #include "../src/proto/ntx_https_pin.c"
-#include "../src/net/ntx_tls.c"
 #include "../src/net/ntx_tls_rec.c"
 #include "../src/net/ntx_tls13.c"
 #include "../src/crypto/ntx_hkdf.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/proto/ntx_tracker.c"
 #include "../src/proto/ntx_magnet.c"
 #include "../src/proto/ntx_dht_rt.c"
@@ -181,7 +175,7 @@ int main(void) {
         o += (size_t)sprintf(top + o, "13:announce-listl");
         o += (size_t)sprintf(top + o, "l");
         o += put_str(top + o, "udp://127.0.0.1:9/ann"); /* duplicate of announce */
-        o += put_str(top + o, "http://127.0.0.1:1/a");
+        o += put_str(top + o, "https://127.0.0.1:1/a");
         o += (size_t)sprintf(top + o, "e");
         o += (size_t)sprintf(top + o, "l");
         o += put_str(top + o, "udp://127.0.0.1:7/ann");
@@ -197,7 +191,23 @@ int main(void) {
             return fail("torrent_trackers_count");
         }
         if (!has_tracker(s, 0, "udp://127.0.0.1:9/ann")) return fail("has_announce");
-        if (!has_tracker(s, 0, "http://127.0.0.1:1/a")) return fail("has_list_http");
+        if (!has_tracker(s, 0, "https://127.0.0.1:1/a")) return fail("has_list_https");
+        /* Task 11 (https-only): a plaintext http:// tracker never enters the table. */
+        o = 0;
+        o += (size_t)sprintf(top + o, "8:announce");
+        o += put_str(top + o, "udp://127.0.0.1:9/ann");
+        o += (size_t)sprintf(top + o, "13:announce-listl");
+        o += (size_t)sprintf(top + o, "l");
+        o += put_str(top + o, "http://127.0.0.1:1/plain");
+        o += (size_t)sprintf(top + o, "ee");
+        top[o] = 0;
+        if (write_torrent("test/t_tt_store/a2.torrent", top) != 0) return fail("write_a2");
+        ntx_netx *n2;
+        ntx_session *s2 = fresh(&n2, &cfg);
+        if (ntx_session_add_torrent_file(s2, "test/t_tt_store/a2.torrent") != 0) return fail("add_a2");
+        if (s2->trk_n[0] != 1 || has_tracker(s2, 0, "http://127.0.0.1:1/plain")) return fail("http_tracker_kept");
+        ntx_session_free(s2);
+        ntx_netx_free(n2);
         if (!has_tracker(s, 0, "udp://127.0.0.1:7/ann")) return fail("has_list_tier2");
         if (has_tracker(s, 0, "ftp://example.org/x")) return fail("ftp_rejected");
         printf("PASS torrent_trackers\n");
@@ -210,11 +220,11 @@ int main(void) {
     {
         char top[256];
         size_t o = (size_t)sprintf(top, "8:announce");
-        o += put_str(top + o, "http://127.0.0.1:1/only");
+        o += put_str(top + o, "https://127.0.0.1:1/only");
         top[o] = 0;
         if (write_torrent("test/t_tt_store/b.torrent", top) != 0) return fail("write_b");
         if (ntx_session_add_torrent_file(s, "test/t_tt_store/b.torrent") != 0) return fail("add_b");
-        if (s->trk_n[0] != 1 || !has_tracker(s, 0, "http://127.0.0.1:1/only")) return fail("announce_only");
+        if (s->trk_n[0] != 1 || !has_tracker(s, 0, "https://127.0.0.1:1/only")) return fail("announce_only");
         printf("PASS torrent_announce_only\n");
     }
     ntx_session_free(s);
@@ -244,7 +254,7 @@ int main(void) {
             o += (size_t)sprintf(top + o, "e");
         }
         memset(u, 'a', sizeof u - 1);
-        memcpy(u, "http://", 7);
+        memcpy(u, "https://", 8);
         u[sizeof u - 1] = 0;
         o += (size_t)sprintf(top + o, "l");
         o += put_str(top + o, u);

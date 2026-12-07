@@ -4,7 +4,7 @@
 #include "../proto/ntx_http.h"
 #include "../proto/ntx_bencode.h"
 #include "../net/ntx_sock.h"
-#include "../net/ntx_tls.h"
+#include "../net/ntx_tls13.h"
 #include "../crypto/ntx_rng.h"
 #include "../net/ntx_netx.h"
 #include "ntx_time.h"
@@ -28,8 +28,8 @@
  * announce fetch, connect through reply. A dead host must cost one strike, not half a minute.
  *
  * V01: one number cannot bound both of the fetch's waits, so it has two legs.
- * NTX_TRK_HTTP_PRE_REPLY_MS bounds resolve + connect + the TLS handshake (including the
- * TLS 1.2 fallback) + writing the request — the phases a tracker that accepts the
+ * NTX_TRK_HTTP_PRE_REPLY_MS bounds resolve + connect + the TLS handshake
+ * (CNSA TLS 1.3 only since Task 11) + writing the request — the phases a tracker that accepts the
  * connection and answers nothing blocks in. NTX_TRK_HTTP_BUDGET_MS bounds the whole
  * fetch and is what the server's own think time is measured against: a healthy pinned
  * tracker was measured taking 1303 ms end to end, 981 ms of it waiting for the reply
@@ -134,7 +134,9 @@ static uint32_t trk_interval_clamp(uint32_t iv) {
 }
 
 static int trk_is_httpish(const char *url) {
-    return url && (strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0);
+    /* Task 11 (https-only): only https:// announces go out; http:// trackers
+     * never reach the session (filtered at add time) and are refused here too. */
+    return url && strncmp(url, "https://", 8) == 0;
 }
 
 /* R7 (§5.5): a share that stopped serving is not a live torrent. Its slot keeps

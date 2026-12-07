@@ -11,8 +11,8 @@ void ntx_hmac_sha1(const uint8_t *key, size_t klen, const void *msg, size_t n, u
 void ntx_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[32]);
 
 /* Incremental HMAC-SHA256. A keyed context can be copied (plain struct assignment) to
- * start many MACs under one key without redoing the key schedule - HKDF-Expand and the
- * TLS 1.2 PRF do exactly that. _final() wipes the context it is given. */
+ * start many MACs under one key without redoing the key schedule - HKDF-Expand
+ * does exactly that. _final() wipes the context it is given. */
 typedef struct {
     ntx_sha256_ctx in;  /* inner hash, already fed K ^ ipad */
     ntx_sha256_ctx out; /* outer hash, already fed K ^ opad */

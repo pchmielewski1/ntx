@@ -13,7 +13,6 @@ typedef struct {
     uint16_t port_lo;
     uint16_t port_hi;
     int dht;
-    int utp; /* uTP (BEP29) for outbound peer connections (default off; --utp) */
     int verbose;
     int smooth;
     int socks5;

@@ -32,10 +32,10 @@ int sp_dht_allowed(const struct ntx_session *s, int ti) {
     return (s && s->cfg && s->cfg->dht && !(t && t->priv)) ? 1 : 0;
 }
 
-/* §4.2/§4.3: ut_pex and ut_holepunch are neither offered nor honoured on a
+/* §4.2/§4.3: ut_pex is neither offered nor honoured on a
  * private slot; every other extension (ut_metadata above all) stays available. */
 int sp_ext_allowed(const struct ntx_session *s, int ti, int ext_local_id) {
-    if (ext_local_id != (int)NTX_EXT_LOCAL_PEX && ext_local_id != (int)NTX_EXT_LOCAL_HOLEPUNCH)
+    if (ext_local_id != (int)NTX_EXT_LOCAL_PEX)
         return 1;
     const ntx_torrent *t = priv_t(s, ti);
     return (t && t->priv) ? 0 : 1;

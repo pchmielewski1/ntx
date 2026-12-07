@@ -1,3 +1,4 @@
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 /* Task B3 (§6.1): share-tracker hosts are pinned through the built-in share
    pool, never reach TOFU, and a pin mismatch on an https GET surfaces as
    NTX_HTTP_E_PIN. TLS layer = mock handshake (NTX_HTTP_TEST_HOOKS), loopback
@@ -16,13 +17,9 @@
 #include "../src/crypto/ntx_hkdf.c"
 #include "../src/crypto/ntx_aes.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/net/ntx_tls_rec.c"
-#include "../src/net/ntx_tls.c"
+#include "support/pqc_link.inc"
 #include "../src/net/ntx_tls13.c"
 #include "../src/net/ntx_addr.c"
 #include "../src/net/ntx_sock.c"

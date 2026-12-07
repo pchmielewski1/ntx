@@ -4,12 +4,12 @@
 #include <stddef.h>
 /* Big-endian unsigned integers, max 512 bytes (4096 bits). Buffers are exactly n bytes.
  *
- * ntx_bn_cmp/mod/mulmod/modexp are for PUBLIC values only (signature verification:
- * RSA, ECDSA): ntx_bn_modexp scans its exponent with data-dependent branches.
- * Secret exponents (DH) use ntx_mont_exp_ct below; X25519 has its own field code.
+ * ntx_bn_cmp/mod/mulmod/modexp are for PUBLIC values only (classic signature
+ * verification): ntx_bn_modexp scans its exponent with data-dependent branches.
+ * Secret exponents use ntx_mont_exp_ct below.
  *
  * Everything is built on one 32-bit-limb Montgomery core, so the modulus must be odd
- * and >= 3 (every RSA, P-256 and DH modulus is). Any other modulus fails closed: the
+ * and >= 3 (every classic-crypto modulus in this tree is). Any other modulus fails closed: the
  * result is n zero bytes. Operands may be >= the modulus. */
 #define NTX_BN_MAX 512
 

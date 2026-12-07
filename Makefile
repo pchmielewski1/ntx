@@ -18,7 +18,7 @@ VERSION_DEFINE := $(if $(NTX_VERSION),-DNTX_VERSION='"$(NTX_VERSION)"')
 MIPS_CC ?= $(HOME)/toolchains/mipsel-linux-musl/bin/mipsel-linux-musl-gcc
 RISCV_CC ?= riscv64-linux-gnu-gcc
 
-.PHONY: all test test-net test-mipsel native-check test-cli test-interop test-ipc interop_ipc size static clean probe test-live test-tls13 riscv size-riscv test-riscv test-riscv-shell pins-check pins-update test-share
+.PHONY: all test test-net test-mipsel native-check test-cli test-interop test-ipc interop_ipc size static clean probe riscv size-riscv test-riscv test-riscv-shell pins-check pins-update test-share
 
 # Share-tracker key gate (design §6.2). The only targets allowed to reach the
 # network: `make` and `make test` never call them. pins-update is the sole writer
@@ -40,20 +40,25 @@ mips: $(SRCS) ; $(MIPS_CC) $(CFLAGS) $(PQC_CFLAGS) $(HARDEN_CFLAGS) -static $(VE
 # never rebuilt. Always rebuilds (like `mips`); the riscv check targets below must not depend on it.
 riscv: $(SRCS) ; $(RISCV_CC) $(CFLAGS) $(PQC_CFLAGS) $(HARDEN_CFLAGS) $(VERSION_DEFINE) -o ntx-riscv64 $(SRCS) $(LDFLAGS) $(HARDEN_LDFLAGS) $(LDLIBS)
 all: ntx
-probe: test/trk_http_probe.c src/proto/ntx_http.c src/proto/ntx_tracker.c src/proto/ntx_bencode.c src/net/ntx_sock.c src/net/ntx_addr.c src/net/ntx_proxy.c src/proto/ntx_doh.c src/proto/ntx_h2.c src/net/ntx_tls.c src/net/ntx_tls_rec.c src/ui/ntx_diag.c src/crypto/ntx_sha1.c src/crypto/ntx_sha256.c src/crypto/ntx_hmac.c src/crypto/ntx_aes.c src/crypto/ntx_rng.c src/crypto/ntx_x25519_fe.c src/crypto/ntx_x25519.c src/crypto/ntx_bignum.c src/crypto/ntx_rsa_pkcs1.c src/crypto/ntx_p256.c src/proto/ntx_http_url.c src/proto/ntx_https.c src/proto/ntx_https_pin.c src/crypto/ntx_hkdf.c src/net/ntx_tls13.c
-	$(CC) $(CFLAGS) -I. -o trk_http_probe test/trk_http_probe.c src/proto/ntx_http.c src/proto/ntx_tracker.c src/proto/ntx_bencode.c src/net/ntx_sock.c src/net/ntx_addr.c src/net/ntx_proxy.c src/proto/ntx_doh.c src/proto/ntx_h2.c src/net/ntx_tls.c src/net/ntx_tls_rec.c src/ui/ntx_diag.c src/crypto/ntx_sha1.c src/crypto/ntx_sha256.c src/crypto/ntx_hmac.c src/crypto/ntx_aes.c src/crypto/ntx_rng.c src/crypto/ntx_x25519_fe.c src/crypto/ntx_x25519.c src/crypto/ntx_bignum.c src/crypto/ntx_rsa_pkcs1.c src/crypto/ntx_p256.c src/proto/ntx_http_url.c src/proto/ntx_https.c src/proto/ntx_https_pin.c src/crypto/ntx_hkdf.c src/net/ntx_tls13.c $(LDFLAGS) $(LDLIBS)
+# Live tracker probe: the CNSA TLS 1.3 client (Task 11: the TLS 1.2 client,
+# the classical 1.3 profile and the x25519/ECDSA-P256/RSA-PSS stack are gone;
+# the probe carries the ML-KEM/ML-DSA/P-384/SHA-384 stack instead).
+PROBE_SRCS := src/proto/ntx_http.c src/proto/ntx_tracker.c src/proto/ntx_bencode.c src/net/ntx_sock.c \
+	src/net/ntx_addr.c src/net/ntx_proxy.c src/proto/ntx_doh.c src/proto/ntx_h2.c src/net/ntx_tls_rec.c \
+	src/net/ntx_tls13.c src/ui/ntx_diag.c src/crypto/ntx_sha1.c src/crypto/ntx_sha256.c src/crypto/ntx_hmac.c \
+	src/crypto/ntx_aes.c src/crypto/ntx_rng.c src/proto/ntx_http_url.c src/proto/ntx_https.c \
+	src/proto/ntx_https_pin.c src/crypto/ntx_hkdf.c src/crypto/ntx_sha3.c src/crypto/ntx_mlkem.c \
+	src/crypto/ntx_mldsa.c src/crypto/ntx_p384.c src/crypto/ntx_bignum.c src/crypto/ntx_sha512.c
+probe: test/trk_http_probe.c $(PROBE_SRCS) ; $(CC) $(CFLAGS) $(PQC_CFLAGS) -I. -o trk_http_probe test/trk_http_probe.c $(PROBE_SRCS) $(LDFLAGS) $(LDLIBS)
 # TEST_BIN lets parallel streams run the suite without colliding on one binary.
 TEST_BIN ?= .test.tmp
 test: $(wildcard test/t_*.c)
 	@for f in $^; do $(CC) $(CFLAGS) -o $(TEST_BIN) $$f $(LDFLAGS) $(LDLIBS) && ./$(TEST_BIN) || exit 1; done; echo ALL PASS
-test-live: test/t_tls_golden.c $(wildcard test/fixtures/tls/*.bin)
-	@$(CC) $(CFLAGS) -o .test-live.tmp test/t_tls_golden.c $(LDLIBS) && ./.test-live.tmp; rc=$$?; rm -f .test-live.tmp; exit $$rc
 test-mipsel: ; @CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" LDLIBS="$(LDLIBS)" MIPS_CC="$(MIPS_CC)" bash scripts/mips/run-suite.sh
 test-riscv: ; @CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" LDLIBS="$(LDLIBS)" RISCV_CC="$(RISCV_CC)" bash scripts/riscv/run-suite.sh
 test-riscv-shell: ; @RISCV_CC="$(RISCV_CC)" bash scripts/riscv/run-shell-suites.sh
 native-check: ; @bash scripts/mips/native-check.sh
 test-net: ntx ; ./test/net_loopback.sh
-test-tls13: ; @rm -f .tls_probe.tmp; ./test/tls13_interop.sh ./.tls_probe.tmp; rc=$$?; rm -f .tls_probe.tmp; [ $$rc -eq 77 ] && exit 0; exit $$rc
 test-cli: ntx ; ./test/cli_errors.sh && ./test/pins_tool.sh
 interop_ipc: ntx ; ./test/interop/ipc/interop_ipc.sh
 test-ipc: interop_ipc
@@ -73,4 +78,4 @@ test-interop: ; \
 size: ntx ; size ntx; ls -l ntx; sz=$$(stat -c%s ntx); [ $$sz -lt 1048576 ] || { echo "SIZE FAIL $$sz >= 1048576 (1MiB gate)"; exit 1; }
 size-riscv: ; @test -f ntx-riscv64 || { echo "ntx-riscv64 missing (run make riscv)"; exit 1; }; ls -l ntx-riscv64; sz=$$(stat -c%s ntx-riscv64); [ $$sz -lt 1048576 ] || { echo "SIZE FAIL $$sz >= 1048576 (1MiB gate)"; exit 1; }
 static: ; CC=musl-gcc $(MAKE) ntx LDFLAGS="-static" LDLIBS="-static" HARDEN_LDFLAGS="-Wl,-z,relro,-z,now,-z,noexecstack"
-clean: ; rm -f ntx ntx-mipsel ntx-riscv64 ntx-sharetest trk_http_probe .test.tmp .test-live.tmp .tls_probe.tmp src/*/*.o
+clean: ; rm -f ntx ntx-mipsel ntx-riscv64 ntx-sharetest trk_http_probe .test.tmp src/*/*.o

@@ -1,3 +1,4 @@
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 /* ntx_http_get_range https:// branch (mock handshake + read
    hook; SOCKS5 proxy — http_connect is already proxy-aware; webseed
    range 206; unified handshake 1.3-first + ALPN http/1.1 only) */
@@ -21,13 +22,9 @@
 #include "../src/crypto/ntx_hkdf.c"
 #include "../src/crypto/ntx_aes.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/net/ntx_tls_rec.c"
-#include "../src/net/ntx_tls.c"
+#include "support/pqc_link.inc"
 #include "../src/net/ntx_tls13.c"
 #include "../src/net/ntx_addr.c"
 #include "../src/net/ntx_sock.c"
@@ -73,15 +70,14 @@ static int mock_hs_tunnel(const char *host, uint16_t port, ntx_tls *out) {
     out->fd = mock_sv[0];
     out->ready = 1;
     out->leaf_pin_valid = 0;
-    out->ver = 13; /* unified handshake: TLS 1.3 (fallback 1.2) */
     {
-        uint8_t secret[32];
+        uint8_t secret[48];
         memset(secret, 0x42, sizeof secret); /* mock traffic secret: any value works */
-        ntx_tls13_dir_init(&out->w13, secret);
-        ntx_tls13_dir_init(&out->r13, secret);
+        ntx_tls13_cnsa_dir_init(&out->w, secret);
+        ntx_tls13_cnsa_dir_init(&out->r, secret);
     }
     memcpy(out->alpn, "http/1.1", 8); /* ALPN: http/1.1 only (no h2) */
-    last_hs_ver = out->ver;
+    last_hs_ver = 13; /* CNSA profile: TLS 1.3 only, no fallback */
     memcpy(last_hs_alpn, out->alpn, sizeof last_hs_alpn);
     return 0;
 }
@@ -160,42 +156,16 @@ static int test_https_chunked(void) {
     return 0;
 }
 
-typedef struct {
-    int lfd;
-    const char *resp;
-    size_t rn;
-} srv_ctx;
-
-static void *plain_srv(void *arg) {
-    srv_ctx *c = arg;
-    int fd = accept(c->lfd, NULL, NULL);
-    if (fd < 0) return NULL;
-    char rq[1024];
-    (void)!recv(fd, rq, sizeof rq, 0);
-    (void)!send(fd, c->resp, c->rn, MSG_NOSIGNAL);
-    close(fd);
-    return NULL;
-}
-
+/* https-only posture (Task 11): the plaintext leg never reaches the socket,
+ * so no server is started — the scheme is refused before DNS/connect. */
 static int test_http_chunked(void) {
-    uint16_t port;
-    int lfd = listen4(&port);
-    if (lfd < 0) return fail("http chunk listen");
-    fcntl(lfd, F_SETFL, fcntl(lfd, F_GETFL) & ~O_NONBLOCK); /* the server thread blocks in accept() */
-    static const char resp[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-                               "2\r\nd8\r\n3\r\n:2e\r\n0\r\n\r\n";
-    srv_ctx c = {lfd, resp, sizeof resp - 1};
-    pthread_t th;
-    pthread_create(&th, NULL, plain_srv, &c);
     char url[64];
-    snprintf(url, sizeof url, "http://127.0.0.1:%u/announce", (unsigned)port);
+    snprintf(url, sizeof url, "http://127.0.0.1:1/announce");
     uint8_t out[64];
     size_t n = 0;
     int rc = ntx_http_get(url, out, sizeof out, &n);
-    pthread_join(th, NULL);
-    close(lfd);
-    if (rc != 0 || n != 5 || memcmp(out, "d8:2e", 5) != 0) return fail("http chunked body decoded");
-    printf("PASS http chunked\n");
+    if (rc != NTX_HTTP_E_SCHEME) return fail("http scheme refused");
+    printf("PASS http scheme refused (https-only)\n");
     return 0;
 }
 

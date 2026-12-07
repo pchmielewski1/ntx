@@ -14,10 +14,8 @@ enum {
 
 #define NTX_EXT_NAME_UT_METADATA "ut_metadata"
 #define NTX_EXT_NAME_UT_PEX "ut_pex"
-#define NTX_EXT_NAME_UT_HOLEPUNCH "ut_holepunch"
 #define NTX_EXT_LOCAL_METADATA 1
 #define NTX_EXT_LOCAL_PEX 2
-#define NTX_EXT_LOCAL_HOLEPUNCH 3
 #define NTX_UT_META_PIECE 16384u
 /* Largest info dict we accept (the same cap ntx_be_parse gets for it). total_size / metadata_size come
  * from the peer and size an allocation, so they are validated against this first. */

@@ -1,3 +1,4 @@
+#define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 /* ntx_http_get_range https:// branch (mock handshake + read
    hook; SOCKS5 proxy — http_connect is already proxy-aware; webseed
    range 206; unified handshake 1.3-first + ALPN http/1.1 only) */
@@ -22,13 +23,9 @@
 #include "../src/crypto/ntx_hkdf.c"
 #include "../src/crypto/ntx_aes.c"
 #include "../src/crypto/ntx_rng.c"
-#include "../src/crypto/ntx_x25519_fe.c"
-#include "../src/crypto/ntx_x25519.c"
 #include "../src/crypto/ntx_bignum.c"
-#include "../src/crypto/ntx_p256.c"
-#include "../src/crypto/ntx_rsa_pkcs1.c"
 #include "../src/net/ntx_tls_rec.c"
-#include "../src/net/ntx_tls.c"
+#include "support/pqc_link.inc"
 #include "../src/net/ntx_tls13.c"
 #include "../src/net/ntx_addr.c"
 #include "../src/net/ntx_sock.c"
@@ -74,6 +71,42 @@ static void nap(long ms) {
 
 static volatile int g_ok_connect;
 
+/* https-only posture (Task 11): the plaintext http:// leg is gone, so the
+ * slow-proxy check runs the https branch with a mock handshake + read hook.
+ * What stays under test is http_connect's SOCKS5 negotiation against a proxy
+ * that answers slowly (g_ok_connect + the nap()s in slow_socks). */
+static int mock_sv[2] = {-1, -1};
+
+static int mock_hs_tunnel(const char *host, uint16_t port, ntx_tls *out) {
+    (void)host;
+    (void)port;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, mock_sv) != 0) return NTX_TLS_FAIL;
+    out->fd = mock_sv[0];
+    out->ready = 1;
+    {
+        uint8_t secret[48];
+        memset(secret, 0x42, sizeof secret);
+        ntx_tls13_cnsa_dir_init(&out->w, secret);
+        ntx_tls13_cnsa_dir_init(&out->r, secret);
+    }
+    memcpy(out->alpn, "http/1.1", 8);
+    return 0;
+}
+
+static const char fx_resp[] = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nd8:2e";
+static size_t fx_off;
+
+static ssize_t mock_read_fx(ntx_tls *t, void *buf, size_t n) {
+    size_t k;
+    (void)t;
+    if (fx_off >= sizeof fx_resp - 1) return 0;
+    k = sizeof fx_resp - 1 - fx_off;
+    if (k > n) k = n;
+    memcpy(buf, fx_resp + fx_off, k);
+    fx_off += k;
+    return (ssize_t)k;
+}
+
 static void *slow_socks(void *arg) {
     int lfd = *(int *)arg;
     int fd = accept(lfd, NULL, NULL);
@@ -117,7 +150,14 @@ int main(void) {
     ntx_http_set_proxy("127.0.0.1", pport);
     uint8_t out[64];
     size_t n = 0;
-    int rc = ntx_http_get("http://127.0.0.1:6969/announce", out, sizeof out, &n);
+    fx_off = 0;
+    ntx_https_test_set_handshake(mock_hs_tunnel);
+    ntx_https_test_set_read(mock_read_fx);
+    int rc = ntx_http_get("https://127.0.0.1:6969/announce", out, sizeof out, &n);
+    ntx_https_test_reset_hooks();
+    if (mock_sv[0] >= 0) close(mock_sv[0]);
+    if (mock_sv[1] >= 0) close(mock_sv[1]);
+    mock_sv[0] = mock_sv[1] = -1;
     ntx_http_clear_proxy();
     pthread_join(th, NULL);
     close(lfd);
