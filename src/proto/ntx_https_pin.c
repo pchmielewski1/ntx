@@ -48,7 +48,7 @@ static int strk_pool_has_host(const char *host) {
 }
 
 /* Built-in pool: a single loopback test entry (dev) — pin =
-   SHA-256(SPKI) of test/vectors/tls_spki/test_leaf.der (bytes from the script
+   SHA-384(SPKI) of test/vectors/tls_spki/test_leaf.der (bytes from the script
    pin_from_der.py; never hand-typed hex). */
 const ntx_https_pin_entry ntx_https_pin_pool[] = {
     {
@@ -56,10 +56,12 @@ const ntx_https_pin_entry ntx_https_pin_pool[] = {
         .sni = NULL,
         .npins = 1,
         .pins = {
-            { 0x04, 0xca, 0xe0, 0x8b, 0xb4, 0xe1, 0xe4, 0x11,
-              0x68, 0xc5, 0x7c, 0xe0, 0xed, 0xca, 0xf8, 0xdf,
-              0xa8, 0xfa, 0x23, 0x0f, 0x6d, 0x36, 0xf4, 0x76,
-              0xb1, 0x44, 0x87, 0xd2, 0xde, 0xa5, 0x50, 0x8c },
+            { 0xd9, 0xf3, 0x30, 0xa0, 0x55, 0x88, 0x97, 0xa9,
+              0x60, 0x40, 0x03, 0x15, 0xfb, 0x11, 0x8a, 0xc7,
+              0x8c, 0x89, 0x5e, 0x2e, 0xc9, 0x6e, 0x3b, 0x26,
+              0xd4, 0xcb, 0xf8, 0x09, 0x7f, 0xc3, 0x55, 0x65,
+              0x46, 0x89, 0x4d, 0x6d, 0x43, 0xf4, 0x2d, 0x9e,
+              0x05, 0x46, 0xba, 0x26, 0xcd, 0xbe, 0x3f, 0xf8 },
         },
     },
 };
@@ -85,19 +87,19 @@ static int hex_to_bin(const char *hex, uint8_t *out, size_t out_len) {
   return 0;
 }
 
-/* bin → hex: 32 bytes → 64 chars + NUL */
-static void pin_to_hex(char out[65], const uint8_t pin[32]) {
+/* bin → hex: 48 bytes → 96 chars + NUL */
+static void pin_to_hex(char out[97], const uint8_t pin[48]) {
   static const char d[] = "0123456789abcdef";
   int i;
-  for (i = 0; i < 32; i++) {
+  for (i = 0; i < 48; i++) {
     out[2 * i] = d[pin[i] >> 4];
     out[2 * i + 1] = d[pin[i] & 0xfu];
   }
-  out[64] = '\0';
+  out[96] = '\0';
 }
 
 #define NTX_PIN_FILE_MAX 16
-static struct { char host[128]; uint8_t pin[32]; } pin_file[NTX_PIN_FILE_MAX];
+static struct { char host[128]; uint8_t pin[48]; } pin_file[NTX_PIN_FILE_MAX];
 static int n_pin_file;
 static char pin_file_path[256];
 static void pin_file_load(void);   /* open+parse; fail → n_pin_file=0 */
@@ -105,9 +107,9 @@ static void pin_file_load(void);   /* open+parse; fail → n_pin_file=0 */
 #define NTX_TOFU_MAX 32
 typedef struct {
     char host[128];    /* zeropad */
-    uint8_t pin[32];
+    uint8_t pin[48];
     uint32_t seen;     /* LE on disk */
-} ntx_tofu_rec;        /* sizeof == 164 */
+} ntx_tofu_rec;        /* sizeof == 180 */
 
 static ntx_tofu_rec tofu[NTX_TOFU_MAX];
 static int n_tofu;
@@ -131,7 +133,9 @@ static void tofu_ev_add(const char *kind, const char *host) {
 }
 
 /* Load/save of the binary TOFU file (host[128] zero-padded +
-   pin[32] + seen u32 LE; max 32 records). */
+   pin[48] + seen u32 LE; max 32 records). The 2026-12 digest migration to
+   SHA-384 changed the record size 164 → 180: an old store reads as no
+   complete records (fail closed — a fresh TOFU window, never a pin bypass). */
 static void tofu_load(void) {
   FILE *f;
   long fsz;
@@ -197,7 +201,7 @@ static void tofu_save(void) {
     b[2] = (uint8_t)((tofu[i].seen >> 16) & 0xffu);
     b[3] = (uint8_t)((tofu[i].seen >> 24) & 0xffu);
     if (fwrite(tofu[i].host, 1, 128, f) != 128 ||
-        fwrite(tofu[i].pin, 1, 32, f) != 32 ||
+        fwrite(tofu[i].pin, 1, 48, f) != 48 ||
         fwrite(b, 1, 4, f) != 4) {
       ok = 0;
       break;
@@ -237,9 +241,9 @@ static void pin_file_load(void) {
     hl = strlen(host);
     if (hl < 1 || hl > 127)
       continue;
-    if (strlen(hex) != 64u)
+    if (strlen(hex) != 96u)
       continue;
-    if (hex_to_bin(hex, pin_file[n_pin_file].pin, 32) != 0)
+    if (hex_to_bin(hex, pin_file[n_pin_file].pin, 48) != 0)
       continue;
     memcpy(pin_file[n_pin_file].host, host, hl + 1);
     n_pin_file++;
@@ -270,8 +274,8 @@ void ntx_https_set_tofu_path(const char *path) {
 }
 
 /* explicit marker for a new TOFU pin (stderr + verbose log + event) */
-static void tofu_new_pin_marker(const char *host, const uint8_t pin[32]) {
-  char hex[65];
+static void tofu_new_pin_marker(const char *host, const uint8_t pin[48]) {
+  char hex[97];
   pin_to_hex(hex, pin);
   fprintf(stderr, "ntx: TOFU new pin: %s (spki=%s)\n", host, hex);
   ntx_diag("ntx: tofu new host=%s pin=%s\n", host, hex);
@@ -280,7 +284,7 @@ static void tofu_new_pin_marker(const char *host, const uint8_t pin[32]) {
 
 /* LRU (max 32; host exists →
    update + move to MRU end; a new host with a full pool → evict min seen). */
-static int tofu_add(const char *host, const uint8_t pin[32],
+static int tofu_add(const char *host, const uint8_t pin[48],
     uint32_t seen) {
   size_t hl;
   int i, oldest;
@@ -292,7 +296,7 @@ static int tofu_add(const char *host, const uint8_t pin[32],
   for (i = 0; i < n_tofu; i++) {
     if (memcmp(tofu[i].host, host, hl + 1) == 0) {
       ntx_tofu_rec rec = tofu[i];
-      memcpy(rec.pin, pin, 32);
+      memcpy(rec.pin, pin, 48);
       rec.seen = seen;
       if (i != n_tofu - 1)
         memmove(&tofu[i], &tofu[i + 1],
@@ -316,7 +320,7 @@ static int tofu_add(const char *host, const uint8_t pin[32],
   }
   memset(&tofu[n_tofu], 0, sizeof(ntx_tofu_rec));
   memcpy(tofu[n_tofu].host, host, hl);
-  memcpy(tofu[n_tofu].pin, pin, 32);
+  memcpy(tofu[n_tofu].pin, pin, 48);
   tofu[n_tofu].seen = seen;
   n_tofu++;
   tofu_new_pin_marker(host, pin);
@@ -324,13 +328,13 @@ static int tofu_add(const char *host, const uint8_t pin[32],
 }
 
 /* test hook (same 1/-1 semantics as tofu_add) */
-int ntx_https_tofu_test_add(const char *host, const uint8_t pin[32],
+int ntx_https_tofu_test_add(const char *host, const uint8_t pin[48],
     uint32_t seen) {
   return tofu_add(host, pin, seen);
 }
 
 /* TOFU note after the handshake — seen = unix time */
-int ntx_https_tofu_note(const char *host, const uint8_t pin[32]) {
+int ntx_https_tofu_note(const char *host, const uint8_t pin[48]) {
   if (strk_pool_has_host(host))
     return -1; /* share trackers are fail-closed — never trusted on first sight */
   return tofu_add(host, pin, (uint32_t)time(NULL));
@@ -340,12 +344,12 @@ void ntx_https_tofu_test_save(void) { tofu_save(); }
 
 int ntx_https_tofu_test_count(void) { return n_tofu; }
 
-int ntx_https_tofu_test_get(int i, char host[128], uint8_t pin[32],
+int ntx_https_tofu_test_get(int i, char host[128], uint8_t pin[48],
     uint32_t *seen) {
   if (i < 0 || i >= n_tofu)
     return -1;
   memcpy(host, tofu[i].host, 128);
-  memcpy(pin, tofu[i].pin, 32);
+  memcpy(pin, tofu[i].pin, 48);
   if (seen)
     *seen = tofu[i].seen;
   return 0;
@@ -374,13 +378,13 @@ int ntx_https_tofu_enabled(void) { return tofu_enabled; }
 static ntx_https_pin_entry pin_test_pool[2];
 static int pin_test_pool_n;
 
-int ntx_https_pin_test_pool_add(const char *host, const uint8_t pin[32]) {
+int ntx_https_pin_test_pool_add(const char *host, const uint8_t pin[48]) {
   if (pin_test_pool_n >= 2)
     return -1;
   pin_test_pool[pin_test_pool_n].host = host;
   pin_test_pool[pin_test_pool_n].sni = NULL;
   pin_test_pool[pin_test_pool_n].npins = 1;
-  memcpy(pin_test_pool[pin_test_pool_n].pins[0], pin, 32);
+  memcpy(pin_test_pool[pin_test_pool_n].pins[0], pin, 48);
   pin_test_pool_n++;
   return 1;
 }
@@ -388,7 +392,7 @@ int ntx_https_pin_test_pool_add(const char *host, const uint8_t pin[32]) {
 void ntx_https_pin_test_pool_clear(void) { pin_test_pool_n = 0; }
 
 int ntx_https_pin_lookup(const char *host, uint16_t port,
-    uint8_t out_pins[][32], int max_pins, int *out_npins) {
+    uint8_t out_pins[][48], int max_pins, int *out_npins) {
   int i, k, n;
   (void)port; /* pins are not per-port */
   if (out_npins)
@@ -400,7 +404,7 @@ int ntx_https_pin_lookup(const char *host, uint16_t port,
     if (!host_match(ntx_https_pin_pool[i].host, host))
       continue;
     for (k = 0; k < ntx_https_pin_pool[i].npins && n < max_pins; k++)
-      memcpy(out_pins[n++], ntx_https_pin_pool[i].pins[k], 32);
+      memcpy(out_pins[n++], ntx_https_pin_pool[i].pins[k], 48);
   }
   if (n > 0) {
     if (out_npins)
@@ -413,7 +417,7 @@ int ntx_https_pin_lookup(const char *host, uint16_t port,
     if (!host_match(pin_test_pool[i].host, host))
       continue;
     for (k = 0; k < pin_test_pool[i].npins && n < max_pins; k++)
-      memcpy(out_pins[n++], pin_test_pool[i].pins[k], 32);
+      memcpy(out_pins[n++], pin_test_pool[i].pins[k], 48);
   }
   if (n > 0) {
     if (out_npins)
@@ -431,7 +435,7 @@ int ntx_https_pin_lookup(const char *host, uint16_t port,
         if (!t || !t->host || !host_match(t->host, host))
           continue;
         for (k = 0; k < t->npins && n < max_pins; k++)
-          memcpy(out_pins[n++], t->pins[k], 32);
+          memcpy(out_pins[n++], t->pins[k], 48);
       }
     }
     if (out_npins)
@@ -444,7 +448,7 @@ int ntx_https_pin_lookup(const char *host, uint16_t port,
     if (!host_match(pin_file[i].host, host))
       continue;
     if (n < max_pins)
-      memcpy(out_pins[n++], pin_file[i].pin, 32);
+      memcpy(out_pins[n++], pin_file[i].pin, 48);
   }
   if (n > 0) {
     if (out_npins)
@@ -455,7 +459,7 @@ int ntx_https_pin_lookup(const char *host, uint16_t port,
   if (ntx_https_tofu_enabled()) {
     for (i = 0; i < n_tofu && n < max_pins; i++)
       if (memcmp(tofu[i].host, host, strlen(host) + 1) == 0)
-        memcpy(out_pins[n++], tofu[i].pin, 32);
+        memcpy(out_pins[n++], tofu[i].pin, 48);
   }
   if (n > 0) {
     if (out_npins)

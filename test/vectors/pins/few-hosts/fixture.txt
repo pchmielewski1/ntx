@@ -2,7 +2,7 @@
 # every host is pinned to the SPKI of the cert recorded below
 HOST https://a.test:443/announce a.test 81028fe53c3d40fbb4ec9fe4a9b36c0ea360cddca768b87d1cb9a5e7c59a7c53
 HOST https://b.test:443/announce b.test 81028fe53c3d40fbb4ec9fe4a9b36c0ea360cddca768b87d1cb9a5e7c59a7c53
-HOST https://c.test:443/announce c.test 81028fe53c3d40fbb4ec9fe4a9b36c0ea360cddca768b87d1cb9a5e7c59a7c53
+HOST https://c.test:443/announce c.test 28244915a284ffcce9cbaa4f8c5d287281ad6e307df15f4e23097a8df6be792ab3398387cd8c56bbd3cc8c33702cb399
 PROBE a.test unreachable timeout
 PROBE b.test unreachable timeout
 PROBE c.test verify 0

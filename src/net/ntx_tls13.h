@@ -194,9 +194,9 @@ int ntx_tls13_cnsa_finished_verify(const uint8_t *msg, size_t len,
  *
  * A CNSA-only TLS 1.3 connection. ntx_tls_handshake_ex() is the single entry:
  * it never negotiates TLS < 1.3, never falls back, and aborts on anything off
- * the profile. The SPKI pin (SHA-256(SPKI), 32 B — the pin-pool / TOFU
- * fingerprint) is verified before any application data; npins == 0 is TOFU
- * mode and records t->leaf_pin for the caller.
+ * the profile. The SPKI pin (SHA-384(SPKI), 48 B — the pin-pool / TOFU
+ * fingerprint, CNSA digest) is verified before any application data;
+ * npins == 0 is TOFU mode and records t->leaf_pin for the caller.
  *
  * These are compiled only when NTX_WITH_SHA384 is defined (they sit on the
  * SHA-384 key schedule); the shipped binary always defines it. */
@@ -210,7 +210,7 @@ typedef struct ntx_tls {
     char peer_ip[48];
     char sni[256];
     char alpn[16]; /* "" / "h2" / "http/1.1" after handshake */
-    uint8_t leaf_pin[32]; /* SHA-256(SPKI) of the leaf after the handshake */
+    uint8_t leaf_pin[48]; /* SHA-384(SPKI) of the leaf after the handshake (CNSA digest, Task 12) */
     int leaf_pin_valid;
 } ntx_tls;
 
@@ -219,7 +219,7 @@ void ntx_tls_init(ntx_tls *t);
 /* CNSA TLS 1.3 handshake. alpn_list/nalpn: preferred protocols (e.g. "h2",
  * "http/1.1"); the negotiated one is in t->alpn after the handshake. */
 int ntx_tls_handshake_ex(ntx_tls *t, int fd, const char *sni,
-                         const uint8_t pins[][32], int npins, int io_timeout_sec,
+                         const uint8_t pins[][48], int npins, int io_timeout_sec,
                          const char *const alpn_list[], int nalpn);
 
 ssize_t ntx_tls_write(ntx_tls *t, const void *buf, size_t n);

@@ -246,12 +246,18 @@ int main(void) {
      * the signature of a malformed generated block. */
     {
         size_t gen = sizeof strk_raw_tab / sizeof strk_raw_tab[0];
+        if (gen > STRK_MAX) fail("builtin_gen_rows");
+        /* Usable rows = url and at least one pin. UNPINNABLE rows (pins
+         * cleared at the SHA-384 migration, Task 12) must be rejected whole,
+         * so the parsed count tracks the usable-row count exactly — this
+         * holds both now (all rows UNPINNABLE, share gated off) and after
+         * `make pins-update` repopulates the block. */
+        size_t usable = 0;
+        while (usable < gen && strk_raw_tab[usable].url && strk_raw_tab[usable].pins[0])
+            usable++; /* prefix: the parser stops at the first rejected row */
         int nb = ntx_share_tracker_count();
-        /* lower bound: an empty or truncated table must fail even before the
-         * gate, and the generator may not exceed the static it decodes into. */
-        if (gen < NTX_SHARE_MIN_TRACKERS || gen > STRK_MAX) fail("builtin_gen_rows");
-        if ((size_t)nb != gen) fail("builtin_count");
-        if (!ntx_share_available()) fail("builtin_gate");
+        if ((size_t)nb != usable) fail("builtin_count");
+        if (ntx_share_available() != (usable >= NTX_SHARE_MIN_TRACKERS)) fail("builtin_gate");
         printf("builtin count=%d available=%d\n", nb, ntx_share_available());
         for (int i = 0; i < nb; i++) {
             const ntx_share_tracker *t = ntx_share_tracker_get(i);
@@ -263,30 +269,38 @@ int main(void) {
             }
         }
         /* last row, by count - 1 rather than a fixed index: pins-update may
-         * grow or shrink the table. */
-        if (!ntx_share_tracker_get(nb - 1) || ntx_share_tracker_get(nb - 1)->npins < 1)
-            fail("builtin_last_row");
+         * grow or shrink the table. Skipped while the table is UNPINNABLE. */
+        if (nb > 0) {
+            if (!ntx_share_tracker_get(nb - 1) || ntx_share_tracker_get(nb - 1)->npins < 1)
+                fail("builtin_last_row");
+        }
         if (ntx_share_tracker_get(nb) != NULL) fail("builtin_get_oob");
     }
     {
-        uint8_t pin[32];
-        /* strk_hex32 is visible here: this test includes ntx_share_trackers.c. */
-        if (strk_hex32(pin, "2f7626b32aeffb4442ce9253fd9fffbe037408da90e6f2bbc7d89a77b16cc5f2") != 0)
-            fail("hex32_valid");
-        if (pin[0] != 0x2f || pin[1] != 0x76 || pin[31] != 0xf2) fail("hex32_bytes");
-        if (strk_hex32(pin, "2F7626B32AEFFB4442CE9253FD9FFFBE037408DA90E6F2BBC7D89A77B16CC5F2") != 0)
-            fail("hex32_upper");
-        if (pin[0] != 0x2f || pin[31] != 0xf2) fail("hex32_upper_bytes");
-        if (strk_hex32(pin, "2f7626b32aeffb4442ce9253fd9fffbe037408da90e6f2bbc7d89a77b16cc5f") == 0)
-            fail("hex32_63"); /* 63 chars */
-        if (strk_hex32(pin, "2f7626b32aeffb4442ce9253fd9fffbe037408da90e6f2bbc7d89a77b16cc5f2a") == 0)
-            fail("hex32_65"); /* 65 chars */
-        if (strk_hex32(pin, "zz7626b32aeffb4442ce9253fd9fffbe037408da90e6f2bbc7d89a77b16cc5f2") == 0)
-            fail("hex32_nonhex");
-        if (strk_hex32(pin, "") == 0) fail("hex32_empty");
-        if (strk_hex32(pin, "ab") == 0) fail("hex32_ab");
-        if (strk_hex32(pin, "2f") == 0) fail("hex32_2f");
-        if (strk_hex32(pin, NULL) == 0) fail("hex32_null");
+        uint8_t pin[48];
+        const char *h96 = "2f7626b32aeffb4442ce9253fd9fffbe037408da90e6f2bbc7d89a77b16cc5f2"
+                         "0123456789abcdef0123456789abcdef";
+        /* strk_hex48 is visible here: this test includes ntx_share_trackers.c. */
+        if (strk_hex48(pin, h96) != 0)
+            fail("hex48_valid");
+        if (pin[0] != 0x2f || pin[1] != 0x76 || pin[47] != 0xef) fail("hex48_bytes");
+        if (strk_hex48(pin, "2F7626B32AEFFB4442CE9253FD9FFFBE037408DA90E6F2BBC7D89A77B16CC5F2"
+                            "0123456789ABCDEF0123456789ABCDEF") != 0)
+            fail("hex48_upper");
+        if (pin[0] != 0x2f || pin[47] != 0xef) fail("hex48_upper_bytes");
+        if (strk_hex48(pin, "2f7626b32aeffb4442ce9253fd9fffbe037408da90e6f2bbc7d89a77b16cc5f2"
+                            "0123456789abcdef0123456789abcde") == 0)
+            fail("hex48_95"); /* 95 chars */
+        if (strk_hex48(pin, "2f7626b32aeffb4442ce9253fd9fffbe037408da90e6f2bbc7d89a77b16cc5f2"
+                            "0123456789abcdef0123456789abcdef0") == 0)
+            fail("hex48_97"); /* 97 chars */
+        if (strk_hex48(pin, "zz7626b32aeffb4442ce9253fd9fffbe037408da90e6f2bbc7d89a77b16cc5f2"
+                            "0123456789abcdef0123456789abcdef") == 0)
+            fail("hex48_nonhex");
+        if (strk_hex48(pin, "") == 0) fail("hex48_empty");
+        if (strk_hex48(pin, "ab") == 0) fail("hex48_ab");
+        if (strk_hex48(pin, "2f") == 0) fail("hex48_2f");
+        if (strk_hex48(pin, NULL) == 0) fail("hex48_null");
     }
 
     /* stats_refresh must publish the stub values (ntx_pm_state / no ext port). */

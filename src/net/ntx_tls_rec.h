@@ -16,10 +16,11 @@ enum { NTX_TLS_OK = 0, NTX_TLS_FAIL = -1, NTX_TLS_PIN_FAIL = -2 };
 /* When non-zero, pin miss prints full MITM line to stderr. Default 0 (CLI one-line). */
 extern int ntx_tls_pin_stderr;
 
-/* Leaf cert DER → SHA-256(SPKI). 0=ok, -1=parse fail. For offline pin tests.
+/* Leaf cert DER → SHA-384(SPKI). 0=ok, -1=parse fail. For offline pin tests.
  * This is the out-of-band key-fingerprint (pin / TOFU) digest, not a TLS
- * handshake primitive: the handshake authenticates with ML-DSA-87 only. */
-int ntx_tls_spki_sha256(const uint8_t *cert_der, size_t cert_len, uint8_t out[32]);
+ * handshake primitive: the handshake authenticates with ML-DSA-87 only.
+ * SHA-384 per CNSA 2.0 (Task 12; retires the SHA-256 pin digest). */
+int ntx_tls_spki_sha384(const uint8_t *cert_der, size_t cert_len, uint8_t out[48]);
 
 /* Leaf cert DER → SubjectPublicKeyInfo (pointer into the cert). 0=ok, -1. */
 int ntx_tls_spki_from_cert(const uint8_t *cert_der, size_t cert_len,

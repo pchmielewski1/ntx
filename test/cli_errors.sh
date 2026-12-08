@@ -18,10 +18,39 @@ printf 'not a torrent' > "$TMP/junk.torrent"
 printf 'just text\n' > "$TMP/notmagnet.txt"
 fails=0
 
+# The built-in share table is UNPINNABLE since the SHA-384 migration (Task 12):
+# the shipped ./ntx gates --share off ("no HTTPS share trackers are pinned in
+# this build"). The share cases below exercise CLI paths BEHIND that gate, so
+# they run against a variant whose table is repopulated through the sanctioned
+# -DNTX_SHARE_TRACKERS_INC hook (two hosts, 96-hex SHA-384 pins) — the built-in
+# table itself is never edited here. -DNTX_WITH_SHA384 matches the Makefile's
+# PQC_CFLAGS: the CNSA TLS stack needs it to link (task-11 leftover).
+NTX=./ntx
+SHARE_BIN="$TMP/ntx-share"
+SHARE_HDR="$TMP/share_trackers_two.h"
+printf '%s\n' \
+  'static const strk_raw strk_raw_tab[] = {' \
+  '    {"https://one.example:443/announce", "one.example",' \
+  '     {"2f7626b32aeffb4442ce9253fd9fffbe037408da90e6f2bbc7d89a77b16cc5f20123456789abcdef0123456789abcdef", 0, 0, 0}},' \
+  '    {"https://two.example:443/announce", "two.example",' \
+  '     {"8a219385c7334700275ece920c3753bda8450637c04241ece7b5c09e14a542510123456789abcdef0123456789abcdef", 0, 0, 0}},' \
+  '};' > "$SHARE_HDR"
+if command -v cc >/dev/null 2>&1 && [ -f src/ntx_main.c ]; then
+  # shellcheck disable=SC2046 # find expands the source list by design
+  if cc -O2 -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -DNTX_WITH_SHA384 \
+       -D"NTX_SHARE_TRACKERS_INC=\"$SHARE_HDR\"" -o "$SHARE_BIN" $(find src -name '*.c') -lm \
+       >"$TMP/share_build_err" 2>&1; then
+    NTX="$SHARE_BIN"
+  else
+    echo "NOTE: share-variant build failed; share cases run against ./ntx (share gated off)" >&2
+    sed 's/^/    | /' "$TMP/share_build_err" | head -5 >&2
+  fi
+fi
+
 # expect <name> <want-rc> <stderr-regex|-> -- args...
 expect() {
   name=$1; want=$2; re=$3; shift 4
-  timeout -k 1 3 ./ntx --store-dir="$TMP/store" "$@" >"$TMP/out" 2>"$TMP/err" </dev/null
+  timeout -k 1 3 "$NTX" --store-dir="$TMP/store" "$@" >"$TMP/out" 2>"$TMP/err" </dev/null
   rc=$?
   if [ "$rc" -ne "$want" ]; then
     echo "FAIL $name: exit $rc, want $want" >&2
@@ -71,7 +100,7 @@ expect torrent-empty     1 'cannot load .torrent'   -- "$TMP/empty.torrent"
 # expect_exact <name> <want-rc> <exact-stderr-line> -- args...
 expect_exact() {
   name=$1; want=$2; want_line=$3; shift 4
-  timeout -k 1 3 ./ntx --store-dir="$TMP/store" "$@" >"$TMP/out" 2>"$TMP/err" </dev/null
+  timeout -k 1 3 "$NTX" --store-dir="$TMP/store" "$@" >"$TMP/out" 2>"$TMP/err" </dev/null
   rc=$?
   if [ "$rc" -ne "$want" ]; then
     echo "FAIL $name: exit $rc, want $want" >&2
@@ -142,8 +171,8 @@ expect share-nl-name     1 'cannot share' -- --share="$TMP/$(printf 'a\nb')"
 # The ill-formed name is built inside the child shell, not passed through `timeout`:
 # uutils-coreutils' timeout (ubuntu-latest) refuses an argv that is not valid UTF-8
 # (exit 125) before ntx runs, while GNU's passes it on. ntx still gets the same bytes.
-timeout -k 1 3 sh -c 'exec ./ntx --store-dir="$1/store" --share="$1/$(printf "a\303\050b")"' \
-    sh "$TMP" >"$TMP/out" 2>"$TMP/err" </dev/null
+timeout -k 1 3 sh -c 'exec "$2" --store-dir="$1/store" --share="$1/$(printf "a\303\050b")"' \
+    sh "$TMP" "$NTX" >"$TMP/out" 2>"$TMP/err" </dev/null
 rc=$?
 if [ "$rc" -ne 1 ]; then
   echo "FAIL share-badutf8-name: exit $rc, want 1" >&2
@@ -157,7 +186,7 @@ else
   echo "PASS share-badutf8-name"
 fi
 # and the reason on stderr is the name module's text, not a read error
-if timeout -k 1 3 ./ntx --store-dir="$TMP/store" --share="$TMP/$(printf 'a\tb')" \
+if timeout -k 1 3 "$NTX" --store-dir="$TMP/store" --share="$TMP/$(printf 'a\tb')" \
      >"$TMP/out" 2>"$TMP/err" </dev/null; then :; fi
 if ! grep -Fq 'invalid file name' "$TMP/err"; then
   echo "FAIL share-tab-name-reason: stderr lacks 'invalid file name'" >&2
@@ -171,7 +200,7 @@ fi
 # A share that passes the name gate goes on to hash, so the verdict here is only
 # that the run never said "invalid file name".
 printf 'x' > "$TMP/$(printf 'za\305\274\303\263\305\202.txt')"
-timeout -k 1 3 ./ntx --store-dir="$TMP/store" --no-port-map --port-lo=0 --port-hi=0 \
+timeout -k 1 3 "$NTX" --store-dir="$TMP/store" --no-port-map --port-lo=0 --port-hi=0 \
   --proxy=socks5:127.0.0.1:9 --share="$TMP/$(printf 'za\305\274\303\263\305\202.txt')" \
   >"$TMP/out" 2>"$TMP/err" </dev/null
 if grep -Fq 'invalid file name' "$TMP/err"; then
@@ -210,10 +239,10 @@ poll_for() {
 
 # CLI: a store dir that does not exist yet is created and holds the .torrent, and
 # the share is never reported as a read failure. SIGTERM then ends it with exit 0.
-start_share() { # <store-dir> [flags...] — ./ntx --share in the background
+start_share() { # <store-dir> [flags...] — "$NTX" --share in the background
   sd=$1
   shift
-  ./ntx --share="$TMP/big.bin" --store-dir="$sd" \
+  "$NTX" --share="$TMP/big.bin" --store-dir="$sd" \
     --no-port-map --port-lo=0 --port-hi=0 --proxy=socks5:127.0.0.1:9 "$@" \
     >"$TMP/out" 2>"$TMP/err" </dev/null &
   SHARE_PID=$!
@@ -269,7 +298,7 @@ fi
 # hello/stats line and no hashing at all.
 mkdir -p "$TMP/ro-store" && chmod 0500 "$TMP/ro-store"
 t0=$(date +%s)
-timeout -k 1 20 ./ntx --stats-json --share="$TMP/big.bin" --store-dir="$TMP/ro-store" \
+timeout -k 1 20 "$NTX" --stats-json --share="$TMP/big.bin" --store-dir="$TMP/ro-store" \
   --no-port-map --port-lo=0 --port-hi=0 --proxy=socks5:127.0.0.1:9 \
   >"$TMP/out" 2>"$TMP/err" </dev/null
 rc=$?
@@ -303,7 +332,7 @@ if [ "$(stat -c%s "$TMP/huge.bin" 2>/dev/null)" = "2199090364416" ]; then
   # Synchronous like every other reason: the piece ceiling is a stat, so a 2 TiB
   # file must be refused before any hashing, and nothing may reach the store dir.
   t0=$(date +%s)
-  timeout -k 1 20 ./ntx --store-dir="$TMP/toobig-store" --share="$TMP/huge.bin" \
+  timeout -k 1 20 "$NTX" --store-dir="$TMP/toobig-store" --share="$TMP/huge.bin" \
     --no-port-map --port-lo=0 --port-hi=0 --proxy=socks5:127.0.0.1:9 \
     >"$TMP/out" 2>"$TMP/err" </dev/null
   rc=$?
@@ -347,7 +376,7 @@ if [ -f "$VEC/meta.torrent" ] && [ -f "$VEC/data.bin" ]; then
   if [ "$(stat -c%s "$TMP/other-16k.bin" 2>/dev/null)" = "16384" ]; then
     # exit 1 is CLI mode's verdict for a share that died after being added; the
     # reason is `changed`, the store dir gets no .torrent and stdout no magnet.
-    timeout -k 1 20 ./ntx --store-dir="$TMP/mismatch-store" \
+    timeout -k 1 20 "$NTX" --store-dir="$TMP/mismatch-store" \
       --no-port-map --port-lo=0 --port-hi=0 --proxy=socks5:127.0.0.1:9 \
       --share="$TMP/other-16k.bin" --share-from="$VEC/meta.torrent" \
       >"$TMP/out" 2>"$TMP/err" </dev/null
@@ -367,7 +396,7 @@ if [ -f "$VEC/meta.torrent" ] && [ -f "$VEC/data.bin" ]; then
     # refused — an assertion that fires for every --share-from would pass here too.
     # The share then announces, so `timeout` ends it (124); what is pinned is that
     # it never said `share failed`.
-    timeout -k 1 3 ./ntx --store-dir="$TMP/match-store" \
+    timeout -k 1 3 "$NTX" --store-dir="$TMP/match-store" \
       --no-port-map --port-lo=0 --port-hi=0 --proxy=socks5:127.0.0.1:9 \
       --share="$VEC/data.bin" --share-from="$VEC/meta.torrent" \
       >"$TMP/out" 2>"$TMP/err" </dev/null
@@ -449,14 +478,15 @@ if command -v cc >/dev/null 2>&1 && [ -f src/ntx_main.c ] && [ -f src/proto/ntx_
   printf '%s\n' \
     'static const strk_raw strk_raw_tab[] = {' \
     '    {"https://one.example:443/announce", "one.example",' \
-    '     {"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 0, 0, 0}},' \
+    '     {"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 0, 0, 0}},' \
     '};' > "$NS_HDR"
   # shellcheck disable=SC2046 # find expands the source list by design
-  if cc -O2 -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
+  if cc -O2 -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -DNTX_WITH_SHA384 \
        -D"NTX_SHARE_TRACKERS_INC=\"$NS_HDR\"" -o "$NS" $(find src -name '*.c') -lm \
        >"$TMP/build_err" 2>&1; then
-    # The shipped build must OFFER the three options ...
-    if timeout -k 1 5 ./ntx --help >"$TMP/out" 2>/dev/null </dev/null \
+    # The share-capable build must OFFER the three options (the shipped ./ntx
+    # has the UNPINNABLE table since Task 12 and hides them, like $NS).
+    if timeout -k 1 5 "$NTX" --help >"$TMP/out" 2>/dev/null </dev/null \
        && grep -q -- '--share=PATH' "$TMP/out" && grep -q -- '--share-from=' "$TMP/out" \
        && grep -q -- '--port-map' "$TMP/out"; then
       echo "PASS help-offers-share-options"

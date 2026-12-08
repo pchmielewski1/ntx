@@ -3,6 +3,10 @@
  * (test/scripts/mac_vectors.py). The TLS 1.2 PRF cases in the vector file are no longer
  * consumed: the PRF was deleted with TLS 1.2 in Task 11. */
 #include "../src/net/ntx_tls_rec.c"
+#define K sha512_K /* file-scope rename dance (pqc_link.inc pattern): ntx_tls_rec.c's
+                    * ntx_tls_spki_sha384 links against the SHA-384 oneshot */
+#include "../src/crypto/ntx_sha512.c"
+#undef K
 #include "../src/crypto/ntx_aes.c"
 #include "../src/crypto/ntx_hkdf.c"
 #include "../src/crypto/ntx_hmac.c"

@@ -41,14 +41,16 @@ static int fail(const char *m) {
 #define TOFU_PATH "/tmp/ntx_b3_tofu.bin"
 
 /* P = the pinned SPKI of the injected share tracker, Q = the TOFU/MITM key */
-static const uint8_t PIN_P[32] = {
+static const uint8_t PIN_P[48] = {
     0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b,
     0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
-    0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f };
-static const uint8_t PIN_Q[32] = {
+    0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33,
+    0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f };
+static const uint8_t PIN_Q[48] = {
     0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b,
     0x9c, 0x9d, 0x9e, 0x9f, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
-    0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf };
+    0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb0, 0xb1, 0xb2, 0xb3,
+    0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf };
 
 static ntx_share_tracker g_trk;
 
@@ -76,14 +78,14 @@ static int inject_trk(void) {
     g_trk.url = "https://trk.example/announce";
     g_trk.host = "trk.example";
     g_trk.npins = 1;
-    memcpy(g_trk.pins[0], PIN_P, 32);
+    memcpy(g_trk.pins[0], PIN_P, 48);
     ntx_share_trackers_test_set(&g_trk, 1);
     return 0;
 }
 
 /* Share-pool pin wins over TOFU; the host never enters TOFU; other hosts do. */
 static int test_share_pool_never_tofu(void) {
-    uint8_t out[NTX_HTTPS_PIN_MAX][32];
+    uint8_t out[NTX_HTTPS_PIN_MAX][48];
     int n = -1;
     char ev[2048];
 
@@ -101,7 +103,7 @@ static int test_share_pool_never_tofu(void) {
 
     if (ntx_https_pin_lookup("trk.example", 443, out, NTX_HTTPS_PIN_MAX, &n) != 0)
         return fail("lookup rc 0");
-    if (n != 1 || memcmp(out[0], PIN_P, 32) != 0) return fail("pool pin P beats TOFU Q");
+    if (n != 1 || memcmp(out[0], PIN_P, 48) != 0) return fail("pool pin P beats TOFU Q");
 
     if (ntx_https_tofu_note("trk.example", PIN_Q) != -1) return fail("tofu_note share host -1");
     if (ntx_https_tofu_test_count() != 1) return fail("no new TOFU record for share host");
@@ -111,14 +113,14 @@ static int test_share_pool_never_tofu(void) {
     /* TOFU stays reachable for hosts outside the share pool (control) */
     if (ntx_https_tofu_note("plain.host", PIN_Q) != 1) return fail("tofu_note normal host 1");
     if (ntx_https_pin_lookup("plain.host", 443, out, NTX_HTTPS_PIN_MAX, &n) != 0 ||
-        n != 1 || memcmp(out[0], PIN_Q, 32) != 0) return fail("tofu pin for normal host");
+        n != 1 || memcmp(out[0], PIN_Q, 48) != 0) return fail("tofu pin for normal host");
     if (ntx_https_tofu_test_events(ev, sizeof ev) <= 0 || strstr(ev, "plain.host") == NULL)
         return fail("events contain plain.host");
 
     /* TOFU disabled: the share host is still pinned (never the -1 fail) */
     ntx_https_tofu_set_enabled(0);
     if (ntx_https_pin_lookup("trk.example", 443, out, NTX_HTTPS_PIN_MAX, &n) != 0 ||
-        n != 1 || memcmp(out[0], PIN_P, 32) != 0) return fail("pinned with TOFU off");
+        n != 1 || memcmp(out[0], PIN_P, 48) != 0) return fail("pinned with TOFU off");
     ntx_https_tofu_set_enabled(1);
 
     ntx_share_trackers_test_set(NULL, -1);

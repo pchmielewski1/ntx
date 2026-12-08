@@ -19,9 +19,9 @@
  *   - link -lpthread (the suite's pthread tests already do).
  *
  * Identity is the committed fixture pair under test/fixtures/pqc/tls/
- * (mldsa87_seed.bin + spki.der); the SPKI's SHA-256 goes into the test pin
- * pool for the bind address, mirroring what the python harness printed as
- * SPKI=.
+ * (mldsa87_seed.bin + spki.der); the SPKI's SHA-384 (CNSA pin digest,
+ * Task 12) goes into the test pin pool for the bind address, mirroring what
+ * the python harness printed as SPKI=.
  */
 
 #include <arpa/inet.h>
@@ -131,12 +131,13 @@ static int pqc_http_trk_identity(void) {
     return 0;
 }
 
-/* The pin the client must hold for this harness: SHA-256(SPKI) of the fixture. */
-static int pqc_http_trk_pin(uint8_t pin[32]) {
+/* The pin the client must hold for this harness: SHA-384(SPKI) of the fixture
+ * (CNSA pin digest, Task 12). */
+static int pqc_http_trk_pin(uint8_t pin[48]) {
     uint8_t spki[3000];
     size_t n;
     if (pqc_http_trk_load("spki.der", spki, sizeof spki, &n) != 0 || n == 0) return -1;
-    ntx_sha256(spki, n, pin);
+    ntx_sha384_oneshot(spki, n, pin);
     return 0;
 }
 
@@ -243,7 +244,7 @@ static int pqc_http_trk_start(pqc_http_trk *t, const char *bind_ip) {
     if (bl <= 0 || (size_t)bl >= sizeof t->body) { fprintf(stderr, "pqc_http_trk: body\n"); return -1; }
     t->body_len = (size_t)bl;
 
-    uint8_t pin[32];
+    uint8_t pin[48];
     if (pqc_http_trk_pin(pin) != 0) { fprintf(stderr, "pqc_http_trk: pin\n"); return -1; }
     ntx_https_pin_test_pool_clear();
     ntx_https_pin_set_file(NULL);

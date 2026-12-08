@@ -4,7 +4,7 @@
    client (ntx_tls13.c) — split out of ntx_tls.c, which Task 11 deleted
    together with the TLS 1.2 record layer and PRF. */
 
-#include "../crypto/ntx_sha256.h"
+#include "../crypto/ntx_sha512.h"
 #include "../core/ntx_time.h"
 
 #include <arpa/inet.h>
@@ -186,11 +186,11 @@ static int find_spki(const uint8_t *cert, size_t cert_len, const uint8_t **spki,
     return 0;
 }
 
-int ntx_tls_spki_sha256(const uint8_t *cert_der, size_t cert_len, uint8_t out[32]) {
+int ntx_tls_spki_sha384(const uint8_t *cert_der, size_t cert_len, uint8_t out[48]) {
     const uint8_t *spki;
     size_t spki_len;
     if (!cert_der || !out || find_spki(cert_der, cert_len, &spki, &spki_len) != 0) return -1;
-    ntx_sha256(spki, spki_len, out);
+    ntx_sha384_oneshot(spki, spki_len, out);
     return 0;
 }
 

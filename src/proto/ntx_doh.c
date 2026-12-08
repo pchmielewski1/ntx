@@ -455,9 +455,29 @@ static int http_read_body(ntx_tls *t, uint8_t *body, size_t cap, size_t *out_len
     return -1;
 }
 
+/* DoH pin widening (Task 12, SHA-384 pin digest). The table in ntx_doh_pins.h
+ * still carries the recorded SHA-256(SPKI) digests of the providers' RSA/ECDSA
+ * certificates — third-party trust anchors we must not rotate or invent
+ * (controller arbitration; inventory §3 RESIDUAL). Widening zero-pads each
+ * 32-byte digest to the 48-byte SHA-384 comparison width, so a DoH pin can
+ * NEVER match the SHA-384(SPKI) of any certificate: DoH stays fail-closed
+ * (it already cannot complete certverify — the client accepts ML-DSA-87
+ * leaves only), and never a downgrade. */
+static int doh_pins_widen(const ntx_doh_pin_entry *e, uint8_t out[][48]) {
+    int n = e->npins, i;
+    if (n > NTX_DOH_PIN_MAX) n = NTX_DOH_PIN_MAX;
+    for (i = 0; i < n; i++) {
+        memset(out[i], 0, 48);
+        memcpy(out[i], e->pins[i], 32);
+    }
+    return n;
+}
+
 static int doh_try_entry(const ntx_doh_pin_entry *e, const char *host, uint16_t qtype,
                          const uint8_t *q, size_t qn, uint8_t *addr_out, uint32_t *ttl_out) {
     uint64_t t0 = doh_mono_ms();
+    uint8_t pins48[NTX_DOH_PIN_MAX][48];
+    int npins = doh_pins_widen(e, pins48);
     int fd = tcp_connect_timeout(e->ip_be, 443);
     if (fd < 0) {
         doh_vlog_try(e, host, "connect", errno, t0);
@@ -466,7 +486,7 @@ static int doh_try_entry(const ntx_doh_pin_entry *e, const char *host, uint16_t 
 
     ntx_tls tls;
     ntx_tls_init(&tls);
-    int hs = ntx_tls_handshake_ex(&tls, fd, e->sni, e->pins, e->npins, DOH_IO_TO_SEC,
+    int hs = ntx_tls_handshake_ex(&tls, fd, e->sni, pins48, npins, DOH_IO_TO_SEC,
                                   doh_alpn_list, 2);
     if (hs == NTX_TLS_PIN_FAIL) {
         doh_note_mitm(e->tag);
@@ -509,7 +529,7 @@ static int doh_try_entry(const ntx_doh_pin_entry *e, const char *host, uint16_t 
                 return -1;
             }
             ntx_tls_init(&tls);
-            hs = ntx_tls_handshake_ex(&tls, fd, e->sni, e->pins, e->npins, DOH_IO_TO_SEC,
+            hs = ntx_tls_handshake_ex(&tls, fd, e->sni, pins48, npins, DOH_IO_TO_SEC,
                                       doh_alpn_list, 2);
             if (hs != NTX_TLS_OK) {
                 if (hs == NTX_TLS_PIN_FAIL) doh_note_mitm(e->tag);

@@ -1,6 +1,6 @@
 #define NTX_WITH_SHA384 1 /* SHA-384 sections: Task 8 macro contract */
 /* ntx_https_pin — host match (exact + wildcard, case-insensitive) */
-/* pin file load (host + 64 hex; pin bytes from test/vectors/tls_spki/test_leaf.pin.hex) */
+/* pin file load (host + 96 hex; pin bytes from test/vectors/tls_spki/test_leaf.pin.hex) */
 /* lookup order pool → file (test pool = virtual-pool test hook) */
 /* TOFU — record struct (compile-only) + enabled by default */
 /* TOFU — ntx_https_tofu_note po handshake (seen = unix time) */
@@ -37,7 +37,7 @@
 
 #include "../src/proto/ntx_share_trackers.c"
 
-_Static_assert(sizeof(ntx_tofu_rec) == 164, "tofu rec layout");
+_Static_assert(sizeof(ntx_tofu_rec) == 180, "tofu rec layout");
 
 static int fail(const char *m) {
     printf("FAIL %s\n", m);
@@ -81,9 +81,9 @@ static int test_case(void) {
 static int test_pin_file(void) {
     const char *hexpath = "test/vectors/tls_spki/test_leaf.pin.hex";
     const char *dotfile = "test/.scratch/pins_T8.txt";
-    char hex[65];
-    uint8_t exp[32];
-    uint8_t out[4][32];
+    char hex[97];
+    uint8_t exp[48];
+    uint8_t out[4][48];
     int n = -1;
     int i;
     FILE *f;
@@ -94,15 +94,15 @@ static int test_pin_file(void) {
     f = fopen(hexpath, "r");
     if (!f) return fail("open hex vector");
     hex[0] = '\0';
-    for (i = 0; i < 64; i++) {
+    for (i = 0; i < 96; i++) {
         int c = fgetc(f);
         if (c == EOF || c == '\n' || c == '\r') break;
         hex[i] = (char)c;
     }
     hex[i] = '\0';
     fclose(f);
-    if (strlen(hex) != 64u) return fail("hex vector len");
-    if (hex_to_bin(hex, exp, 32) != 0) return fail("hex vector decode");
+    if (strlen(hex) != 96u) return fail("hex vector len");
+    if (hex_to_bin(hex, exp, 48) != 0) return fail("hex vector decode");
 
     f = fopen(dotfile, "w");
     if (!f) return fail("open dotfile");
@@ -116,7 +116,7 @@ static int test_pin_file(void) {
     if (ntx_https_pin_lookup("test.example", 0, out, 4, &n) != 0)
         return fail("lookup hit");
     if (n != 1) return fail("npins == 1");
-    if (memcmp(out[0], exp, 32) != 0) return fail("pin bytes == vector");
+    if (memcmp(out[0], exp, 48) != 0) return fail("pin bytes == vector");
 
     /* miss + TOFU on by default → signal 0/npins=0 (TOFU after the certificate) */
     if (ntx_https_pin_lookup("bad.example", 0, out, 4, &n) != 0)
@@ -136,30 +136,30 @@ static int test_pin_file(void) {
     return 0;
 }
 
-/* read 64 hex chars from the .hex vector → 32 bytes (no hand-typed bytes) */
-static int read_hex_vec(const char *path, char hex[65], uint8_t bin[32]) {
+/* read 96 hex chars from the .hex vector → 48 bytes (no hand-typed bytes) */
+static int read_hex_vec(const char *path, char hex[97], uint8_t bin[48]) {
     FILE *f;
     int i;
     f = fopen(path, "r");
     if (!f) return 0;
-    for (i = 0; i < 64; i++) {
+    for (i = 0; i < 96; i++) {
         int c = fgetc(f);
         if (c == EOF || c == '\n' || c == '\r') break;
         hex[i] = (char)c;
     }
     hex[i] = '\0';
     fclose(f);
-    if (strlen(hex) != 64u) return 0;
-    if (hex_to_bin(hex, bin, 32) != 0) return 0;
+    if (strlen(hex) != 96u) return 0;
+    if (hex_to_bin(hex, bin, 48) != 0) return 0;
     return 1;
 }
 
 /* lookup order pool → file; the test pool acts as a virtual pool (hook) */
 static int test_lookup_order(void) {
     const char *dotfile = "test/.scratch/pins_T9.txt";
-    char hexA[65], hexB[65];
-    uint8_t pinA[32], pinB[32];
-    uint8_t out[4][32];
+    char hexA[97], hexB[97];
+    uint8_t pinA[48], pinB[48];
+    uint8_t out[4][48];
     int n = -1;
     FILE *f;
 
@@ -185,20 +185,20 @@ static int test_lookup_order(void) {
     if (ntx_https_pin_lookup("test.example", 0, out, 4, &n) != 0)
         return fail("pool hit");
     if (n != 1) return fail("pool hit npins 1");
-    if (memcmp(out[0], pinB, 32) != 0) return fail("pool hit pinB");
+    if (memcmp(out[0], pinB, 48) != 0) return fail("pool hit pinB");
 
     /* file on a pool miss */
     if (ntx_https_pin_lookup("other.example", 0, out, 4, &n) != 0)
         return fail("file hit");
     if (n != 1) return fail("file hit npins 1");
-    if (memcmp(out[0], pinB, 32) != 0) return fail("file hit pinB");
+    if (memcmp(out[0], pinB, 48) != 0) return fail("file hit pinB");
 
     /* clear pool → file again (pinA) */
     ntx_https_pin_test_pool_clear();
     if (ntx_https_pin_lookup("test.example", 0, out, 4, &n) != 0)
         return fail("file after clear");
     if (n != 1) return fail("file after clear npins 1");
-    if (memcmp(out[0], pinA, 32) != 0) return fail("file after clear pinA");
+    if (memcmp(out[0], pinA, 48) != 0) return fail("file after clear pinA");
 
     /* wildcard w pool */
     if (ntx_https_pin_test_pool_add("*.example.com", pinA) != 1)
@@ -206,7 +206,7 @@ static int test_lookup_order(void) {
     if (ntx_https_pin_lookup("x.example.com", 0, out, 4, &n) != 0)
         return fail("wild pool hit");
     if (n != 1) return fail("wild pool npins 1");
-    if (memcmp(out[0], pinA, 32) != 0) return fail("wild pool pinA");
+    if (memcmp(out[0], pinA, 48) != 0) return fail("wild pool pinA");
 
     ntx_https_pin_test_pool_clear();
     ntx_https_pin_set_file(NULL);
@@ -218,9 +218,9 @@ static int test_lookup_order(void) {
 /* built-in pool — 1 test entry 127.0.0.1 (loopback/dev); pin ==
    the contents of test/vectors/tls_spki/test_leaf.pin.hex (no hand-typed bytes) */
 static int test_builtin_pool(void) {
-    char hex[65];
-    uint8_t exp[32];
-    uint8_t out[NTX_HTTPS_PIN_MAX][32];
+    char hex[97];
+    uint8_t exp[48];
+    uint8_t out[NTX_HTTPS_PIN_MAX][48];
     int n = -1;
 
     if (!read_hex_vec("test/vectors/tls_spki/test_leaf.pin.hex", hex, exp))
@@ -228,19 +228,19 @@ static int test_builtin_pool(void) {
     if (ntx_https_pin_lookup("127.0.0.1", 0, out, NTX_HTTPS_PIN_MAX, &n) != 0)
         return fail("builtin lookup rc 0");
     if (n < 1) return fail("builtin npins >= 1");
-    if (memcmp(out[0], exp, 32) != 0) return fail("builtin pin == vector");
+    if (memcmp(out[0], exp, 48) != 0) return fail("builtin pin == vector");
     printf("PASS builtin pool\n");
     return 0;
 }
 
-/* TOFU — load/save a single record (bin: host[128] zeropad + pin[32] + seen u32 LE) */
+/* TOFU — load/save a single record (bin: host[128] zeropad + pin[48] + seen u32 LE) */
 static int test_tofu_roundtrip(void) {
     const char *binpath = "test/.scratch/tofu_test.bin";
-    char hex[65];
-    uint8_t pin[32];
-    uint8_t rec[164];
+    char hex[97];
+    uint8_t pin[48];
+    uint8_t rec[180];
     char host[128];
-    uint8_t rpin[32];
+    uint8_t rpin[48];
     uint32_t rseen;
     FILE *f;
 
@@ -256,19 +256,19 @@ static int test_tofu_roundtrip(void) {
         return fail("tofu add");
     ntx_https_tofu_test_save();
 
-    /* on-disk check: 164B, zero-padded host, pin, seen LE */
+    /* on-disk check: 180B, zero-padded host, pin, seen LE */
     f = fopen(binpath, "rb");
     if (!f) return fail("open bin");
-    if (fread(rec, 1, 164, f) != 164) return fail("bin size 164");
+    if (fread(rec, 1, 180, f) != 180) return fail("bin size 180");
     fclose(f);
     {
         char exp_host[128];
         memset(exp_host, 0, sizeof exp_host);
         memcpy(exp_host, "track.example", 13);
         if (memcmp(rec, exp_host, 128) != 0) return fail("disk host zeropad");
-        if (memcmp(rec + 128, pin, 32) != 0) return fail("disk pin");
-        if (rec[160] != 0x07 || rec[161] != 0x00 ||
-            rec[162] != 0x00 || rec[163] != 0x00)
+        if (memcmp(rec + 128, pin, 48) != 0) return fail("disk pin");
+        if (rec[176] != 0x07 || rec[177] != 0x00 ||
+            rec[178] != 0x00 || rec[179] != 0x00)
             return fail("disk seen LE 07 00 00 00");
     }
 
@@ -281,7 +281,7 @@ static int test_tofu_roundtrip(void) {
         return fail("get 0");
     if (strcmp(host, "track.example") != 0) return fail("reload host");
     if (host[13] != '\0') return fail("reload host NUL");
-    if (memcmp(rpin, pin, 32) != 0) return fail("reload pin");
+    if (memcmp(rpin, pin, 48) != 0) return fail("reload pin");
     if (rseen != 7u) return fail("reload seen");
     if (ntx_https_tofu_test_get(1, host, rpin, &rseen) != -1)
         return fail("get out of range");
@@ -295,11 +295,11 @@ static int test_tofu_roundtrip(void) {
 /* TOFU LRU — max 32, evict min seen; deterministic pins:
    pin_i[j] = (base_pin[j] + offset) z base z test_leaf.pin.hex */
 static int test_tofu_lru(void) {
-    char hex[65];
-    uint8_t base[32];
-    uint8_t pin[32];
+    char hex[97];
+    uint8_t base[48];
+    uint8_t pin[48];
     char rhost[128];
-    uint8_t rpin[32];
+    uint8_t rpin[48];
     uint32_t rseen;
     int i, j;
 
@@ -309,7 +309,7 @@ static int test_tofu_lru(void) {
     /* 32 records h00..h31: pin_i[j] = base[j] + i, seen = i + 1 */
     for (i = 0; i < 32; i++) {
         char host[128];
-        for (j = 0; j < 32; j++)
+        for (j = 0; j < 48; j++)
             pin[j] = (uint8_t)(base[j] + (uint8_t)i);
         snprintf(host, sizeof host, "h%02d.example", i);
         if (ntx_https_tofu_test_add(host, pin, (uint32_t)(i + 1)) != 1)
@@ -319,7 +319,7 @@ static int test_tofu_lru(void) {
         return fail("lru fill count 32");
 
     /* 33-ty: h99 (pin99[j] = base[j] + 99, seen=33) → evict h00 (seen=1) */
-    for (j = 0; j < 32; j++)
+    for (j = 0; j < 48; j++)
         pin[j] = (uint8_t)(base[j] + 99u);
     if (ntx_https_tofu_test_add("h99.example", pin, 33u) != 1)
         return fail("lru add 33rd");
@@ -336,7 +336,7 @@ static int test_tofu_lru(void) {
             if (strcmp(rhost, "h99.example") == 0) {
                 found99 = 1;
                 if (rseen != 33u) return fail("lru h99 seen");
-                for (j = 0; j < 32; j++)
+                for (j = 0; j < 48; j++)
                     if (rpin[j] != (uint8_t)(base[j] + 99u))
                         return fail("lru h99 pin");
             }
@@ -356,7 +356,7 @@ static int test_tofu_lru(void) {
         return fail("lru h99 at end");
 
     /* update h31: new pin (base[j] + 64), seen=34 → count 32, MRU at the end */
-    for (j = 0; j < 32; j++)
+    for (j = 0; j < 48; j++)
         pin[j] = (uint8_t)(base[j] + 64u);
     if (ntx_https_tofu_test_add("h31.example", pin, 34u) != 1)
         return fail("lru update add");
@@ -367,7 +367,7 @@ static int test_tofu_lru(void) {
     if (strcmp(rhost, "h31.example") != 0)
         return fail("lru h31 at end (MRU)");
     if (rseen != 34u) return fail("lru h31 seen updated");
-    for (j = 0; j < 32; j++)
+    for (j = 0; j < 48; j++)
         if (rpin[j] != (uint8_t)(base[j] + 64u))
             return fail("lru h31 pin updated");
     if (ntx_https_tofu_test_get(30, rhost, rpin, &rseen) != 0)
@@ -396,9 +396,9 @@ static int test_tofu_state(void) {
 /* TOFU — lookup (default on): miss + on → signal 0/npins=0; a host in TOFU
    → pin; TOFU off → miss = -1. Pins are deterministic, from test_leaf.pin.hex. */
 static int test_tofu_lookup(void) {
-    char hex[65];
-    uint8_t pin[32];
-    uint8_t out[4][32];
+    char hex[97];
+    uint8_t pin[48];
+    uint8_t out[4][48];
     int n = -1;
 
     if (!read_hex_vec("test/vectors/tls_spki/test_leaf.pin.hex", hex, pin))
@@ -416,7 +416,7 @@ static int test_tofu_lookup(void) {
     if (ntx_https_pin_lookup("t.example", 0, out, 4, &n) != 0)
         return fail("tofu hit");
     if (n != 1) return fail("tofu hit npins 1");
-    if (memcmp(out[0], pin, 32) != 0) return fail("tofu hit pin");
+    if (memcmp(out[0], pin, 48) != 0) return fail("tofu hit pin");
 
     /* 3. TOFU off + host in TOFU → -1 (TOFU off does not use TOFU) */
     ntx_https_tofu_set_enabled(0);
@@ -445,9 +445,9 @@ static int test_tofu_lookup(void) {
 /* TOFU — note after the handshake: seen = unix time; after note
    lookup returns the pin; a second note with a different pin → MRU update (count 1). */
 static int test_tofu_note(void) {
-    char hex[65];
-    uint8_t pin[32];
-    uint8_t out[4][32];
+    char hex[97];
+    uint8_t pin[48];
+    uint8_t out[4][48];
     int n = -1;
     int j;
 
@@ -460,12 +460,12 @@ static int test_tofu_note(void) {
     if (ntx_https_pin_lookup("note.example", 443, out, 4, &n) != 0)
         return fail("note lookup");
     if (n != 1) return fail("note npins 1");
-    if (memcmp(out[0], pin, 32) != 0) return fail("note pin");
+    if (memcmp(out[0], pin, 48) != 0) return fail("note pin");
 
     /* 2. seen ≈ now */
     {
         char host[128];
-        uint8_t rpin[32];
+        uint8_t rpin[48];
         uint32_t rseen;
         int64_t d;
         if (ntx_https_tofu_test_get(0, host, rpin, &rseen) != 0)
@@ -477,7 +477,7 @@ static int test_tofu_note(void) {
     }
 
     /* 3. second note with a different pin → count 1, lookup returns the NEW pin (MRU) */
-    for (j = 0; j < 32; j++)
+    for (j = 0; j < 48; j++)
         pin[j] = (uint8_t)(pin[j] + 1u);
     if (ntx_https_tofu_note("note.example", pin) != 1)
         return fail("note re-add");
@@ -486,7 +486,7 @@ static int test_tofu_note(void) {
     if (ntx_https_pin_lookup("note.example", 443, out, 4, &n) != 0)
         return fail("note lookup 2");
     if (n != 1) return fail("note npins 1 (2)");
-    if (memcmp(out[0], pin, 32) != 0) return fail("note new pin");
+    if (memcmp(out[0], pin, 48) != 0) return fail("note new pin");
 
     /* 4. cleanup */
     ntx_https_set_tofu_path(NULL);
@@ -499,9 +499,9 @@ static int test_tofu_note(void) {
 /* TOFU events — new-pin exactly once per host; LRU evict when the
    store is full (NTX_TOFU_MAX+1 hosts → victim = min seen) */
 static int test_tofu_events(void) {
-    char hex[65];
-    uint8_t base[32];
-    uint8_t pin[32];
+    char hex[97];
+    uint8_t base[48];
+    uint8_t pin[48];
     char ev[8192];
     int i, j, n;
 
@@ -511,7 +511,7 @@ static int test_tofu_events(void) {
     ntx_https_tofu_test_events_reset();
 
     /* 1. second note for the same host → exactly 1 new event */
-    for (j = 0; j < 32; j++)
+for (j = 0; j < 48; j++)
         pin[j] = (uint8_t)(base[j] + 1u);
     if (ntx_https_tofu_note("ev.example", pin) != 1)
         return fail("events note 1");
@@ -526,7 +526,7 @@ static int test_tofu_events(void) {
        evict LRU = ev00 (seen=2; ev.example ma seen=time(NULL) >> 32) */
     for (i = 0; i < 31; i++) {
         char host[128];
-        for (j = 0; j < 32; j++)
+        for (j = 0; j < 48; j++)
             pin[j] = (uint8_t)(base[j] + (uint8_t)(i + 2));
         snprintf(host, sizeof host, "ev%02d.example", i);
         if (ntx_https_tofu_test_add(host, pin, (uint32_t)(i + 2)) != 1)
@@ -534,7 +534,7 @@ static int test_tofu_events(void) {
     }
     if (ntx_https_tofu_test_count() != 32)
         return fail("events fill count 32");
-    for (j = 0; j < 32; j++)
+    for (j = 0; j < 48; j++)
         pin[j] = (uint8_t)(base[j] + 99u);
     if (ntx_https_tofu_test_add("ev99.example", pin, 33u) != 1)
         return fail("events add 33rd");
@@ -692,9 +692,9 @@ static int test_https_tcp(void) {
    TOFU off + no pins → -1 before tcp; a pin in the test pool → lookup == 0 (direct API). */
 static int test_https_pin_early(void) {
     ntx_tls tls;
-    char hex[65];
-    uint8_t pin[32];
-    uint8_t out[NTX_HTTPS_PIN_MAX][32];
+    char hex[97];
+    uint8_t pin[48];
+    uint8_t out[NTX_HTTPS_PIN_MAX][48];
     int n = -1;
     int lfd;
     uint16_t port;
@@ -748,7 +748,7 @@ static int test_https_pin_early(void) {
     if (ntx_https_pin_lookup("p.example", 443, out, NTX_HTTPS_PIN_MAX, &n) != 0)
         return fail("early pool lookup");
     if (n != 1) return fail("early pool npins 1");
-    if (memcmp(out[0], pin, 32) != 0) return fail("early pool pin");
+    if (memcmp(out[0], pin, 48) != 0) return fail("early pool pin");
     lfd = ntx_sock_tcp4();
     if (lfd < 0) return fail("early pool listen socket");
     port = ntx_sock_bind0(lfd);

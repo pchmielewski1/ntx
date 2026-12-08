@@ -36,7 +36,7 @@ static ssize_t hs_read(ntx_tls *t, void *buf, size_t n) {
 }
 
 int ntx_https_handshake_fd(const char *host, uint16_t port, int fd, ntx_tls *out) {
-    uint8_t pins[NTX_HTTPS_PIN_MAX][32];
+    uint8_t pins[NTX_HTTPS_PIN_MAX][48];
     int npins = 0;
     int rc;
     if (!host || fd < 0 || !out) return -1;
@@ -73,7 +73,7 @@ int ntx_https_connect(const char *host, uint16_t port, ntx_tls *out) {
     int fd;
     if (!host || !port || !out) return -1;
     {
-        uint8_t pins[NTX_HTTPS_PIN_MAX][32];
+        uint8_t pins[NTX_HTTPS_PIN_MAX][48];
         int npins = 0;
         if (ntx_https_pin_lookup(host, port, pins, NTX_HTTPS_PIN_MAX, &npins) == -1)
             return -1; /* no pins + TOFU off → early fail before tcp */

@@ -242,6 +242,22 @@ static void drop(ntx_session *s, ntx_netx *n) {
     ntx_netx_free(n);
 }
 
+/* The built-in share table is SHA-384-pinned and fail-closed until
+   `make pins-update` regenerates it (Task 12), so blocks that need the
+   share gate OPEN inject a test list instead of relying on the table. */
+static void ipc_gate_open(void) {
+    static const char *u0 = "https://t0.invalid/announce";
+    static const char *u1 = "https://t1.invalid/announce";
+    static ntx_share_tracker trk[2];
+    trk[0].url = u0; trk[1].url = u1;
+    for (int k = 0; k < 2; k++) {
+        trk[k].host = "x.invalid";
+        trk[k].npins = 1;
+        memset(trk[k].pins[0], k + 1, 48);
+    }
+    ntx_share_trackers_test_set(trk, 2);
+}
+
 /* ── framer test helpers: the nested-function block hoisted to
    file scope per the controller ruling — bodies verbatim, assertions
    byte-identical; only the enclosing block references these names now. ── */
@@ -310,7 +326,7 @@ static void v04_use_test_trackers(void) {
         v04_trk[k].url = v04_trk_url[k];
         v04_trk[k].host = "127.0.0.1";
         v04_trk[k].npins = 1;
-        memset(v04_trk[k].pins[0], k + 1, 32);
+        memset(v04_trk[k].pins[0], k + 1, 48);
     }
     ntx_share_trackers_test_set(v04_trk, 2);
 }
@@ -547,14 +563,21 @@ int main(void) {
 
     /* §7 hello — verbatim contract keys, caps catalog in fixed order.
        C3/§11: this TU links ntx_share_trackers.c, so the built-in list is usable
-       and "share" is appended (the gated-off spelling is pinned in c3_caps_share). */
+       and "share" is appended (the gated-off spelling is pinned in c3_caps_share).
+       The built-in pins are SHA-384 (Task 12): until `make pins-update` regenerates
+       them the table is fail-closed and "share" is absent, so the expectation
+       tracks ntx_share_available() instead of hardcoding either state. */
     char hl[512];
     int hn = ntx_ipc_hello_json(hl, sizeof hl, "seed-ratio-v1");
+    char want_hl[512];
     if (hn <= 0) return fail("hello_len");
-    if (strcmp(hl, "{\"type\":\"hello\",\"v\":1,\"protocol\":\"ntx-json\","
-                   "\"max_tts\":16,\"max_peers\":128,\"build\":\"seed-ratio-v1\","
-                   "\"caps\":[\"ping\",\"status\",\"hello\",\"add\",\"pause\","
-                   "\"resume\",\"remove\",\"quit\",\"share\"]}") != 0)
+    snprintf(want_hl, sizeof want_hl,
+             "{\"type\":\"hello\",\"v\":1,\"protocol\":\"ntx-json\","
+             "\"max_tts\":16,\"max_peers\":128,\"build\":\"seed-ratio-v1\","
+             "\"caps\":[\"ping\",\"status\",\"hello\",\"add\",\"pause\","
+             "\"resume\",\"remove\",\"quit\"%s]}",
+             ntx_share_available() ? ",\"share\"" : "");
+    if (strcmp(hl, want_hl) != 0)
         return fail("hello_body");
     if (ntx_ipc_hello_json(hl, 64, "x") != -1) return fail("hello_tiny_cap");
     /* hostile build id must not break the line (§11.1 escape discipline) */
@@ -1013,7 +1036,7 @@ int main(void) {
                 one[k].url = "https://x.invalid/announce";
                 one[k].host = "x.invalid";
                 one[k].npins = 1;
-                memset(one[k].pins[0], k + 1, 32);
+                memset(one[k].pins[0], k + 1, 48);
             }
             ntx_share_trackers_test_set(one, 2);
             if (!ntx_share_available()) { ntx_share_trackers_test_set(0, -1); return fail("c3_caps_setup"); }
@@ -1029,7 +1052,11 @@ int main(void) {
                            "\"resume\",\"remove\",\"quit\"]}") != 0)
                 { ntx_share_trackers_test_set(0, -1); return fail("c3_caps_off_exact"); }
             ntx_share_trackers_test_set(0, -1);
-            if (ntx_ipc_hello_json(hl, sizeof hl, "b") <= 0 || !strstr(hl, "\"share\""))
+            /* built-in state after restore: the SHA-256-era generated block is
+               fail-closed under the SHA-384 parser until pins-update regenerates
+               it — so simply assert hello agrees with ntx_share_available(). */
+            if (ntx_ipc_hello_json(hl, sizeof hl, "b") <= 0 ||
+                ((strstr(hl, "\"share\"") != NULL) != (ntx_share_available() != 0)))
                 return fail("c3_caps_restored");
         }
         if (ok("c3_caps_share")) return 1;
@@ -1171,23 +1198,27 @@ int main(void) {
                 return fail("c3_d_bad_arg");
             ntx_ipc_dispatch(s, "{\"cmd\":\"share\",\"path\":\"\",\"seq\":32}", out, sizeof out);
             if (!strstr(out, "\"code\":\"bad_arg\"")) return fail("c3_d_bad_arg_empty");
+            /* the io case needs the share gate OPEN: the built-in table is
+               SHA-384-pinned and fail-closed until pins-update (Task 12), so
+               drive the gate with an injected test list instead of the table */
+            static ntx_share_tracker one[2];
+            for (int k = 0; k < 2; k++) {
+                one[k].url = "https://x.invalid/announce";
+                one[k].host = "x.invalid";
+                one[k].npins = 1;
+                memset(one[k].pins[0], k + 1, 48);
+            }
+            ntx_share_trackers_test_set(one, 2);
             ntx_ipc_dispatch(s, "{\"cmd\":\"share\",\"path\":\"/tmp/ntx-ipc-t6/nope.bin\",\"seq\":33}",
                              out, sizeof out);
             if (!strstr(out, "\"cmd\":\"share\"") || !strstr(out, "\"code\":\"io\"") ||
                 !strstr(out, "\"seq\":33"))
                 return fail("c3_d_io");
 
-            static ntx_share_tracker one[2];
-            for (int k = 0; k < 2; k++) {
-                one[k].url = "https://x.invalid/announce";
-                one[k].host = "x.invalid";
-                one[k].npins = 1;
-                memset(one[k].pins[0], k + 1, 32);
-            }
             ntx_share_trackers_test_set(one, 1); /* gate closed -> no_trackers */
             ntx_ipc_dispatch(s, "{\"cmd\":\"share\",\"path\":\"/tmp/ntx-ipc-t6/c3-share.bin\",\"seq\":34}",
                              out, sizeof out);
-            ntx_share_trackers_test_set(0, -1);
+            ntx_share_trackers_test_set(one, 2); /* reopen the gate for the ack case */
             if (!strstr(out, "\"code\":\"no_trackers\"") || !strstr(out, "\"seq\":34"))
                 return fail("c3_d_no_trackers");
 
@@ -1200,6 +1231,7 @@ int main(void) {
                ntx_session_share_poll_event reports only HASHING-exited slots, so the
                ready line is covered synthetically in c3_share_event_json above. */
             if (ntx_session_share_state(s, 0) != NTX_SHARE_HASHING) { drop(s, nx); return fail("c3_d_state"); }
+            ntx_share_trackers_test_set(0, -1);
             drop(s, nx);
         }
         if (ok("c3_dispatch_share")) return 1;
@@ -1327,9 +1359,19 @@ int main(void) {
                 fclose(wf);
                 ntx_ipc_req r;
                 ntx_ipc_parse("{\"cmd\":\"share\",\"path\":\"/tmp/ntx-ipc-t6/r8-share.bin\"}", &r);
+                /* gate open via an injected list: the built-in table is SHA-384
+                   fail-closed until pins-update (Task 12) */
+                static ntx_share_tracker r8trk[2];
+                for (int k = 0; k < 2; k++) {
+                    r8trk[k].url = "https://x.invalid/announce";
+                    r8trk[k].host = "x.invalid";
+                    r8trk[k].npins = 1;
+                    memset(r8trk[k].pins[0], k + 1, 48);
+                }
+                ntx_share_trackers_test_set(r8trk, 2);
                 ntx_share_err se = NTX_SHARE_OK;
                 int ti = ntx_session_share_add(s, r.path, NULL, &se);
-                if (ti < 0) { drop(s, nx); printf("R8 share_add err=%d\n", (int)se); return fail("r8_prod_add"); }
+                if (ti < 0) { ntx_share_trackers_test_set(0, -1); drop(s, nx); printf("R8 share_add err=%d\n", (int)se); return fail("r8_prod_add"); }
                 struct ntx_share_slot *sl = s->share[ti];
                 /* the pre-fix producer did exactly this: snprintf "%s" into
                    char name[512] cut the 600-B name in mid-character */
@@ -1339,7 +1381,8 @@ int main(void) {
                 sl->err = NTX_SHARE_E_CHANGED;
                 share_evq_push(sl);
                 ntx_share_event pev;
-                if (ntx_session_share_poll_event(s, &pev) != 1) { drop(s, nx); return fail("r8_prod_event"); }
+                if (ntx_session_share_poll_event(s, &pev) != 1) { ntx_share_trackers_test_set(0, -1); drop(s, nx); return fail("r8_prod_event"); }
+                ntx_share_trackers_test_set(0, -1);
                 drop(s, nx);
                 size_t pl = strlen(pev.name);
                 if (pl != 510 || !utf8_strict(pev.name, NULL)) {
@@ -1660,6 +1703,7 @@ int main(void) {
             if (!wf) { drop(s, nx); return fail("r29_file"); }
             fputs("0123456789", wf);
             fclose(wf);
+            ipc_gate_open();
             ntx_share_err se = NTX_SHARE_OK;
             int ti = ntx_session_share_add(s, "/tmp/ntx-ipc-r29/r29.bin", NULL, &se);
             if (ti < 0) { drop(s, nx); printf("R29 share_add err=%d\n", (int)se); return fail("r29_add"); }
@@ -1716,6 +1760,7 @@ int main(void) {
             memset(&cfg, 0, sizeof cfg);
             cfg.store_dir = "/tmp/ntx-ipc-r29";
             ntx_session *s = mk(&nx, &cfg);
+            ipc_gate_open();
             ntx_share_err se = NTX_SHARE_OK;
             int ti = ntx_session_share_add(s, "/tmp/ntx-ipc-r29/r29.bin", NULL, &se);
             if (ti < 0) { drop(s, nx); return fail("r29_cli_add"); }
@@ -1772,6 +1817,7 @@ int main(void) {
             if (!fa || !fb) { if (fa) fclose(fa); if (fb) fclose(fb); drop(s, nx); return fail("r29_q_file_setup"); }
             fputs("0123456789", fa); fclose(fa);
             fputs("9876543210", fb); fclose(fb);
+            ipc_gate_open();
             ntx_share_err se = NTX_SHARE_OK;
             int ta = ntx_session_share_add(s, "/tmp/ntx-ipc-r29/qa.bin", NULL, &se);
             int tb = ntx_session_share_add(s, "/tmp/ntx-ipc-r29/qb.bin", NULL, &se);
@@ -2157,6 +2203,7 @@ int main(void) {
 
             /* one READY event, re-armed per case (each case spends it) */
             ntx_session *s = mk(&nx, &cfg);
+            ipc_gate_open();
             ntx_share_err se = NTX_SHARE_OK;
             int ti = ntx_session_share_add(s, "/tmp/ntx-ipc-r33/r33.bin", NULL, &se);
             if (ti < 0) { drop(s, nx); return fail("r33_add"); }

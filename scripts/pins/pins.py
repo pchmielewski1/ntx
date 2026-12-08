@@ -40,10 +40,14 @@ CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----[^-]*-----END CERTIFICATE-----
 
 
 def pin_from_pem(pem):
-    """leaf certificate -> sha256 of its SPKI DER, the pins.txt recipe."""
+    """leaf certificate -> sha384 of its SPKI DER, the pins.txt recipe.
+
+    SHA-384 is the CNSA 2.0 pin digest (Task 12; the SHA-256 digest of the
+    pre-transition tree is retired — the client compares SHA-384(SPKI) only,
+    so a legacy 64-hex row can never match: fail closed)."""
     der = subprocess.run(["openssl", "x509", "-pubkey", "-noout", "-outform", "DER"],
                          input=pem.encode(), capture_output=True).stdout
-    return hashlib.sha256(der).hexdigest() if der else None
+    return hashlib.sha384(der).hexdigest() if der else None
 
 
 def read_table(path):

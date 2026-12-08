@@ -3085,6 +3085,20 @@ int main(void) {
         char p[256];
         snprintf(p, sizeof p, "%s/q2/share.bin", SCRATCH);
         mk_file(p, 4096, 201);
+        /* the built-in share table is SHA-384 fail-closed until pins-update
+           (Task 12): open the gate with an injected list */
+        {
+            static const char *u0 = "https://t0.invalid/announce";
+            static const char *u1 = "https://t1.invalid/announce";
+            static ntx_share_tracker trk[2];
+            trk[0].url = u0; trk[1].url = u1;
+            for (int k = 0; k < 2; k++) {
+                trk[k].host = "x.invalid";
+                trk[k].npins = 1;
+                memset(trk[k].pins[0], k + 1, 48);
+            }
+            ntx_share_trackers_test_set(trk, 2);
+        }
         ntx_share_err se = NTX_SHARE_OK;
         int ti = ntx_session_share_add(x.s, p, NULL, &se);
         if (ti < 0) {

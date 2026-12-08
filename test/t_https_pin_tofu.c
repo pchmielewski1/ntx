@@ -51,31 +51,31 @@ static int fail(const char *m) {
     return 1;
 }
 
-/* 64 hex chars from the .hex vector -> 32 bytes (no hand-typed bytes) */
-static int read_hex_vec(const char *path, char hex[65], uint8_t bin[32]) {
+/* 96 hex chars from the .hex vector -> 48 bytes (no hand-typed bytes) */
+static int read_hex_vec(const char *path, char hex[97], uint8_t bin[48]) {
     FILE *f;
     int i;
     f = fopen(path, "r");
     if (!f) return 0;
-    for (i = 0; i < 64; i++) {
+    for (i = 0; i < 96; i++) {
         int c = fgetc(f);
         if (c == EOF || c == '\n' || c == '\r') break;
         hex[i] = (char)c;
     }
     hex[i] = '\0';
     fclose(f);
-    if (strlen(hex) != 64u) return 0;
-    if (hex_to_bin(hex, bin, 32) != 0) return 0;
+    if (strlen(hex) != 96u) return 0;
+    if (hex_to_bin(hex, bin, 48) != 0) return 0;
     return 1;
 }
 
-/* The "server" presents this leaf SPKI (SHA-256(SPKI)) in the handshake. */
+/* The "server" presents this leaf SPKI (SHA-384(SPKI)) in the handshake. */
 static const uint8_t *g_leaf;
 
 /* TLS layer mock: pin verification as in ntx_tls_handshake_ex.
    the lookup is the same as in ntx_https_handshake_fd (read-only, deterministic). */
 static int mock_tofu_hs(const char *host, uint16_t port, ntx_tls *out) {
-    uint8_t pins[NTX_HTTPS_PIN_MAX][32];
+    uint8_t pins[NTX_HTTPS_PIN_MAX][48];
     int npins = 0;
     (void)port;
     if (ntx_https_pin_lookup(host, 0, pins, NTX_HTTPS_PIN_MAX, &npins) != 0)
@@ -83,10 +83,10 @@ static int mock_tofu_hs(const char *host, uint16_t port, ntx_tls *out) {
     if (npins > 0) {
         int i;
         for (i = 0; i < npins; i++)
-            if (memcmp(pins[i], g_leaf, 32) == 0) {
+            if (memcmp(pins[i], g_leaf, 48) == 0) {
                 out->ready = 1;
                 out->leaf_pin_valid = 1;
-                memcpy(out->leaf_pin, g_leaf, 32);
+                memcpy(out->leaf_pin, g_leaf, 48);
                 return NTX_TLS_OK;
             }
         return NTX_TLS_PIN_FAIL; /* MITM: leaf != pinned SPKI */
@@ -94,7 +94,7 @@ static int mock_tofu_hs(const char *host, uint16_t port, ntx_tls *out) {
     /* no pin (TOFU signal) -> accept the presented leaf */
     out->ready = 1;
     out->leaf_pin_valid = 1;
-    memcpy(out->leaf_pin, g_leaf, 32);
+    memcpy(out->leaf_pin, g_leaf, 48);
     return NTX_TLS_OK;
 }
 
@@ -120,15 +120,15 @@ static int listen_port(int *out_lfd, uint16_t *out_port) {
 }
 
 /* State 1: first contact = trust (new TOFU pin, accept) */
-static int test_state1_first_contact(const uint8_t pinA[32]) {
+static int test_state1_first_contact(const uint8_t pinA[48]) {
     ntx_tls tls;
     int lfd, c;
     uint16_t port;
     char ev[8192];
     char host[128];
-    uint8_t rpin[32];
+    uint8_t rpin[48];
     uint32_t rseen;
-    uint8_t out[NTX_HTTPS_PIN_MAX][32];
+    uint8_t out[NTX_HTTPS_PIN_MAX][48];
     int n = -1;
 
     g_leaf = pinA;
@@ -147,7 +147,7 @@ static int test_state1_first_contact(const uint8_t pinA[32]) {
     close(lfd);
 
     if (!tls.leaf_pin_valid) return fail("s1 leaf_pin_valid");
-    if (memcmp(tls.leaf_pin, pinA, 32) != 0) return fail("s1 leaf pin A");
+    if (memcmp(tls.leaf_pin, pinA, 48) != 0) return fail("s1 leaf pin A");
 
     /* TOFU note fired: exactly 1 new:H event (the stderr marker
        "ntx: TOFU new pin:" comes from the same tofu_new_pin_marker) */
@@ -160,27 +160,27 @@ static int test_state1_first_contact(const uint8_t pinA[32]) {
     if (ntx_https_tofu_test_get(0, host, rpin, &rseen) != 0)
         return fail("s1 get");
     if (strcmp(host, A1_HOST) != 0) return fail("s1 host");
-    if (memcmp(rpin, pinA, 32) != 0) return fail("s1 pin A");
+    if (memcmp(rpin, pinA, 48) != 0) return fail("s1 pin A");
 
     /* lookup returns the pinned SPKI */
     if (ntx_https_pin_lookup(A1_HOST, 443, out, NTX_HTTPS_PIN_MAX, &n) != 0)
         return fail("s1 lookup");
     if (n != 1) return fail("s1 npins 1");
-    if (memcmp(out[0], pinA, 32) != 0) return fail("s1 lookup pin A");
+    if (memcmp(out[0], pinA, 48) != 0) return fail("s1 lookup pin A");
     printf("PASS state1 first contact = trust (new pin, accepted)\n");
     return 0;
 }
 
 /* State 2: MITM — same host, different leaf SPKI -> pin mismatch -> reject */
-static int test_state2_mitm(const uint8_t pinA[32], const uint8_t pinB[32]) {
+static int test_state2_mitm(const uint8_t pinA[48], const uint8_t pinB[48]) {
     ntx_tls tls;
     int lfd, c;
     uint16_t port;
     char ev[8192];
     char host[128];
-    uint8_t rpin[32];
+    uint8_t rpin[48];
     uint32_t rseen;
-    uint8_t out[NTX_HTTPS_PIN_MAX][32];
+    uint8_t out[NTX_HTTPS_PIN_MAX][48];
     int n = -1;
 
     if (ntx_https_tofu_test_events(ev, sizeof ev) <= 0)
@@ -209,27 +209,27 @@ static int test_state2_mitm(const uint8_t pinA[32], const uint8_t pinB[32]) {
     if (ntx_https_tofu_test_get(0, host, rpin, &rseen) != 0)
         return fail("s2 get");
     if (strcmp(host, A1_HOST) != 0) return fail("s2 host");
-    if (memcmp(rpin, pinA, 32) != 0) return fail("s2 pin still A");
+    if (memcmp(rpin, pinA, 48) != 0) return fail("s2 pin still A");
     if (ntx_https_pin_lookup(A1_HOST, 443, out, NTX_HTTPS_PIN_MAX, &n) != 0)
         return fail("s2 lookup");
     if (n != 1) return fail("s2 npins 1");
-    if (memcmp(out[0], pinA, 32) != 0) return fail("s2 lookup still A");
+    if (memcmp(out[0], pinA, 48) != 0) return fail("s2 lookup still A");
     printf("PASS state2 leaf change = pin mismatch (rejected, store intact)\n");
     return 0;
 }
 
 /* State 3: LRU eviction (33 other hosts) -> a repeat contact = a new pin */
-static int test_state3_lru_evict(const uint8_t pinA[32],
-                                 const uint8_t pinC[32]) {
+static int test_state3_lru_evict(const uint8_t pinA[48],
+                                 const uint8_t pinC[48]) {
     ntx_tls tls;
     int lfd, c;
     uint16_t port;
     char ev[8192];
     char host[128];
-    uint8_t rpin[32];
+    uint8_t rpin[48];
     uint32_t rseen;
-    uint8_t out[NTX_HTTPS_PIN_MAX][32];
-    uint8_t fill[32];
+    uint8_t out[NTX_HTTPS_PIN_MAX][48];
+    uint8_t fill[48];
     uint8_t *fillptr;
     int n = -1, i, k, j;
 
@@ -243,7 +243,7 @@ static int test_state3_lru_evict(const uint8_t pinA[32],
     for (k = 0; k < 31; k++) {
         char h[16];
         int oct = 3 + k;
-        for (j = 0; j < 32; j++)
+        for (j = 0; j < 48; j++)
             fill[j] = (uint8_t)(pinA[j] + (uint8_t)oct);
         fillptr = fill;
         snprintf(h, sizeof h, "127.0.0.%d", oct);
@@ -254,11 +254,11 @@ static int test_state3_lru_evict(const uint8_t pinA[32],
         return fail("s3 pool full 32");
 
     /* the 32nd and 33rd other host (33 in total: .3..35) -> 2 LRU evictions */
-    for (j = 0; j < 32; j++)
+    for (j = 0; j < 48; j++)
         fill[j] = (uint8_t)(pinA[j] + 34u);
     if (ntx_https_tofu_test_add("127.0.0.34", fill, 33u) != 1)
         return fail("s3 add 34"); /* evict min seen = H */
-    for (j = 0; j < 32; j++)
+    for (j = 0; j < 48; j++)
         fill[j] = (uint8_t)(pinA[j] + 35u);
     if (ntx_https_tofu_test_add("127.0.0.35", fill, 34u) != 1)
         return fail("s3 add 35"); /* evict 127.0.0.3 (seen=2) */
@@ -317,7 +317,7 @@ static int test_state3_lru_evict(const uint8_t pinA[32],
     close(lfd);
 
     if (!tls.leaf_pin_valid) return fail("s3 re leaf valid");
-    if (memcmp(tls.leaf_pin, pinC, 32) != 0) return fail("s3 re leaf pin C");
+    if (memcmp(tls.leaf_pin, pinC, 48) != 0) return fail("s3 re leaf pin C");
     if (ntx_https_tofu_test_events(ev, sizeof ev) <= 0)
         return fail("s3 re events nonempty");
     /* pool full: re-adding H evicts min seen (127.0.0.4, seen=3;
@@ -335,7 +335,7 @@ static int test_state3_lru_evict(const uint8_t pinA[32],
                 return fail("s3 re get");
             if (strcmp(host, A1_HOST) == 0) {
                 found = 1;
-                if (memcmp(rpin, pinC, 32) != 0)
+                if (memcmp(rpin, pinC, 48) != 0)
                     return fail("s3 re-pinned C");
                 d = (int64_t)rseen - (int64_t)time(NULL);
                 if (d < 0) d = -d;
@@ -347,25 +347,25 @@ static int test_state3_lru_evict(const uint8_t pinA[32],
     if (ntx_https_pin_lookup(A1_HOST, 443, out, NTX_HTTPS_PIN_MAX, &n) != 0)
         return fail("s3 re lookup");
     if (n != 1) return fail("s3 re npins 1");
-    if (memcmp(out[0], pinC, 32) != 0) return fail("s3 re lookup pin C");
+    if (memcmp(out[0], pinC, 48) != 0) return fail("s3 re lookup pin C");
     printf("PASS state3 LRU evict (33 hosts) -> re-contact = new pin\n");
     return 0;
 }
 
 int main(void) {
-    char hex[65];
-    uint8_t base[32], pinA[32], pinB[32], pinC[32];
+    char hex[97];
+    uint8_t base[48], pinA[48], pinB[48], pinC[48];
     int j;
 
     if (!read_hex_vec("test/vectors/tls_spki/test_leaf.pin.hex", hex, base))
         return fail("read pin vector");
-    for (j = 0; j < 32; j++) {
+    for (j = 0; j < 48; j++) {
         pinA[j] = base[j];
         pinB[j] = (uint8_t)(base[j] + 0x55u);
         pinC[j] = (uint8_t)(base[j] + 0xAAu);
     }
-    if (memcmp(pinA, pinB, 32) == 0 || memcmp(pinA, pinC, 32) == 0 ||
-        memcmp(pinB, pinC, 32) == 0)
+    if (memcmp(pinA, pinB, 48) == 0 || memcmp(pinA, pinC, 48) == 0 ||
+        memcmp(pinB, pinC, 48) == 0)
         return fail("distinct leaf SPKIs");
 
     /* clean initial conditions */

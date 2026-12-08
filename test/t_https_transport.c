@@ -33,21 +33,21 @@ static int fail(const char *m) {
 }
 
 /* no hand-typed bytes — the pin comes from the vector on disk */
-static int read_pin_vec(uint8_t pin[32]) {
+static int read_pin_vec(uint8_t pin[48]) {
     FILE *f = fopen("test/vectors/tls_spki/test_leaf.pin.hex", "r");
-    char hex[65];
+    char hex[97];
     int i;
     if (!f) return 0;
     hex[0] = '\0';
-    for (i = 0; i < 64; i++) {
+    for (i = 0; i < 96; i++) {
         int c = fgetc(f);
         if (c == EOF || c == '\n' || c == '\r') break;
         hex[i] = (char)c;
     }
     hex[i] = '\0';
     fclose(f);
-    if (strlen(hex) != 64u) return 0;
-    for (i = 0; i < 32; i++) {
+    if (strlen(hex) != 96u) return 0;
+    for (i = 0; i < 48; i++) {
         unsigned v;
         if (sscanf(hex + 2 * i, "%2x", &v) != 1) return 0;
         pin[i] = (uint8_t)v;
@@ -68,12 +68,12 @@ static int listen4(uint16_t *port_out) {
 
 /* mock: a ready ntx_tls on a real fd + leaf_pin from the vector (TOFU path) */
 static int mock_hs_to(const char *host, uint16_t port, ntx_tls *out) {
-    uint8_t pin[32];
+    uint8_t pin[48];
     (void)host;
     (void)port;
     out->ready = 1;
     if (read_pin_vec(pin)) {
-        memcpy(out->leaf_pin, pin, 32);
+        memcpy(out->leaf_pin, pin, 48);
         out->leaf_pin_valid = 1;
     }
     return 0;
@@ -97,8 +97,8 @@ static int mock_hs_fail(const char *host, uint16_t port, ntx_tls *out) {
    2. second connect (npins=1 from TOFU) → no new record (count == 1) */
 static int test_handshake_tofu_note(void) {
     const char *binpath = "test/.scratch/tofu_T17b.bin";
-    uint8_t pin[32];
-    uint8_t out_pins[NTX_HTTPS_PIN_MAX][32];
+    uint8_t pin[48];
+    uint8_t out_pins[NTX_HTTPS_PIN_MAX][48];
     int npins = -1;
     ntx_tls tls;
     uint16_t port;
@@ -128,7 +128,7 @@ static int test_handshake_tofu_note(void) {
     if (ntx_https_pin_lookup("127.0.0.2", 0, out_pins, NTX_HTTPS_PIN_MAX, &npins) != 0)
         return fail("tofu lookup after note");
     if (npins != 1) return fail("tofu npins 1 after note");
-    if (memcmp(out_pins[0], pin, 32) != 0) return fail("tofu pin match");
+    if (memcmp(out_pins[0], pin, 48) != 0) return fail("tofu pin match");
 
     lfd = listen4(&port);
     if (lfd < 0) return fail("tofu listen2");
@@ -148,8 +148,8 @@ static int test_handshake_tofu_note(void) {
 
 /* pin fail → -2; a plain handshake fail → -1 (fd closed in the production code) */
 static int test_handshake_fail_map(void) {
-    uint8_t pin[32];
-    uint8_t out_pins[NTX_HTTPS_PIN_MAX][32];
+    uint8_t pin[48];
+    uint8_t out_pins[NTX_HTTPS_PIN_MAX][48];
     int npins = -1;
     ntx_tls tls;
     uint16_t port;

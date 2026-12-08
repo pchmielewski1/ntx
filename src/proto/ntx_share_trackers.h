@@ -13,7 +13,7 @@
 typedef struct {
     const char *url, *host;
     int npins;
-    uint8_t pins[NTX_HTTPS_PIN_MAX][32];
+    uint8_t pins[NTX_HTTPS_PIN_MAX][48]; /* SHA-384(SPKI), CNSA digest (Task 12) */
 } ntx_share_tracker;
 
 int ntx_share_tracker_count(void);

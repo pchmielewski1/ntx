@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""pin_from_der.py FILE.der — SHA-256(DER SubjectPublicKeyInfo) → 64-char hex lower.
+"""pin_from_der.py FILE.der — SHA-384(DER SubjectPublicKeyInfo) → 96-char hex lower.
 
 X.509 (RFC 5280):
   Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }
   SubjectPublicKeyInfo lives in TBSCertificate (the SEQUENCE field after subject).
 If the file is a bare SPKI (SEQUENCE { AlgorithmIdentifier, BIT STRING }),
 the whole file is hashed.
+
+SHA-384 is the CNSA 2.0 pin digest (Task 12; was SHA-256 pre-transition).
 """
 import hashlib
 import sys
@@ -131,7 +133,7 @@ def main() -> int:
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
-    sys.stdout.write(hashlib.sha256(spki).hexdigest() + "\n")
+    sys.stdout.write(hashlib.sha384(spki).hexdigest() + "\n")
     return 0
 
 

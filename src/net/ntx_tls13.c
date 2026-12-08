@@ -599,7 +599,7 @@ int ntx_tls13_cnsa_finished_verify(const uint8_t *msg, size_t len,
  * a server that does not speak the profile is a handshake failure (CNSA
  * profile §5–6: TLS < 1.3 MUST NOT be negotiated). The transcript hash is
  * SHA-384 (RFC 9846 §7.1); records are AES-256-GCM (suite 0x1302). Trust is
- * the SPKI pin (SHA-256(SPKI) pin pool / TOFU — the key fingerprint, not a
+ * the SPKI pin (SHA-384(SPKI) pin pool / TOFU — the key fingerprint, not a
  * handshake primitive); the handshake itself authenticates with ML-DSA-87.
  */
 
@@ -610,17 +610,17 @@ int ntx_tls13_cnsa_finished_verify(const uint8_t *msg, size_t len,
 #define MAX_HS_ACC 65536
 #define MAX_PT 16384
 
-static void pin_fail_alert(const char *ip, const char *sni, const uint8_t got[32],
-                           const uint8_t pins[][32], int npins) {
+static void pin_fail_alert(const char *ip, const char *sni, const uint8_t got[48],
+                           const uint8_t pins[][48], int npins) {
     if (!ntx_tls_pin_stderr) return;
-    char ghex[65];
+    char ghex[97];
     char exp[512];
-    to_hex(ghex, sizeof ghex, got, 32);
+    to_hex(ghex, sizeof ghex, got, 48);
     size_t eo = 0;
     exp[0] = 0;
     for (int i = 0; i < npins; i++) {
-        char h[65];
-        to_hex(h, sizeof h, pins[i], 32);
+        char h[97];
+        to_hex(h, sizeof h, pins[i], 48);
         size_t hl = strlen(h);
         if (eo + hl + 2 >= sizeof exp) break;
         if (i) exp[eo++] = '|';
@@ -633,10 +633,10 @@ static void pin_fail_alert(const char *ip, const char *sni, const uint8_t got[32
              exp[0] ? exp : "(none)");
 }
 
-static int pins_match(const uint8_t got[32], const uint8_t pins[][32], int npins) {
+static int pins_match(const uint8_t got[48], const uint8_t pins[][48], int npins) {
     if (npins < 1 || !pins) return 0;
     for (int i = 0; i < npins; i++)
-        if (memcmp(got, pins[i], 32) == 0) return 1;
+        if (memcmp(got, pins[i], 48) == 0) return 1;
     return 0;
 }
 
@@ -774,7 +774,7 @@ struct hs_buf {
     uint8_t leaf[16384];
 };
 
-int ntx_tls_handshake_ex(ntx_tls *t, int fd, const char *sni, const uint8_t pins[][32], int npins,
+int ntx_tls_handshake_ex(ntx_tls *t, int fd, const char *sni, const uint8_t pins[][48], int npins,
                          int io_timeout_sec, const char *const alpn_list[], int nalpn) {
     if (!t || fd < 0) return NTX_TLS_FAIL;
     ntx_tls_close(t);
@@ -891,8 +891,8 @@ int ntx_tls_handshake_ex(ntx_tls *t, int fd, const char *sni, const uint8_t pins
                 const uint8_t *der;
                 size_t dl;
                 if (ntx_tls13_parse_cert(m, ml, &der, &dl) != 0 || dl > sizeof w->leaf) goto done;
-                uint8_t lp[32];
-                if (ntx_tls_spki_sha256(der, dl, lp) != 0) goto done;
+                uint8_t lp[48];
+                if (ntx_tls_spki_sha384(der, dl, lp) != 0) goto done;
                 /* npins == 0 is the TOFU mode (ntx_https_handshake_fd): no pin to
                    enforce, the caller records t->leaf_pin after a successful handshake. */
                 if (npins >= 1 && !pins_match(lp, pins, npins)) {
@@ -900,7 +900,7 @@ int ntx_tls_handshake_ex(ntx_tls *t, int fd, const char *sni, const uint8_t pins
                     rc = NTX_TLS_PIN_FAIL;
                     goto done;
                 }
-                memcpy(t->leaf_pin, lp, 32);
+                memcpy(t->leaf_pin, lp, 48);
                 t->leaf_pin_valid = 1;
                 memcpy(w->leaf, der, dl);
                 leaf_len = dl;
