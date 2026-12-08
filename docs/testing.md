@@ -109,10 +109,8 @@ All files are in `test/`.
 | `t_hmac.c` | HMAC-SHA1 known answers |
 | `t_hmac_sha256.c` | HMAC-SHA256 known answers |
 | `t_hkdf.c` | HKDF-SHA256: RFC 5869 case 1, empty salt, determinism |
-| `t_mac_kat.c` | HMAC-SHA1/-SHA256 (one-shot and incremental), HKDF-Expand with long outputs, and the TLS 1.2 PRF, against vectors from `test/scripts/mac_vectors.py` |
-| `t_aes.c` | AES-128 CTR known answers |
-| `t_aes_gcm.c` | AES-128-GCM known answers, seal/open |
-| `t_aes_kat.c` | AES-128-GCM/CTR against OpenSSL-made vectors; no plaintext released on a bad tag, in-place operation, every single-bit flip in ciphertext/AAD/tag rejected |
+| `t_mac_kat.c` | HMAC-SHA256 (one-shot and incremental) and HKDF-Expand with long outputs, against vectors from `test/scripts/mac_vectors.py` (the HMAC-SHA1 cases went with the primitive in the Task 12 audit; the file's TLS 1.2 PRF section is no longer read) |
+| `t_aes256_gcm_kat.c` | AES-256-GCM seal/open known answers (the AES-128 CTR/GCM tests were deleted with those modes in the Task 12 primitive audit) |
 | `t_rc4.c` | RC4 and the MSE-style initialisation; zero-length or NULL key is rejected |
 | `t_rng.c` | RNG initialisation, output, short `read()` handling, pool replacement after refill |
 | `t_x25519.c` | X25519 with the RFC 7748 vectors; small-order and non-canonical points are rejected |

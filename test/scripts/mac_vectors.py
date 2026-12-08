@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""mac_vectors.py - HMAC-SHA1/-SHA256, HKDF-Expand and TLS 1.2 PRF vectors.
+"""mac_vectors.py - HMAC-SHA256, HKDF-Expand and TLS 1.2 PRF vectors.
 
 Computed with Python's hmac/hashlib (stdlib), independent of ntx. Output:
 test/vectors/mac/vectors.txt, lines
-    hmac1   <key|-> <msg|-> <mac>
     hmac256 <key|-> <msg|-> <mac>
     hkdf    <prk> <info|-> <L> <okm>          (HKDF-Expand, RFC 5869, up to 255*32 bytes)
     prf     <secret> <label> <seed> <L> <out> (TLS 1.2 PRF, P_SHA256, RFC 5246 sec. 5)
@@ -48,7 +47,6 @@ def main():
     for klen in (0, 1, 20, 32, 63, 64, 65, 100, 200):
         for mlen in (0, 1, 55, 56, 63, 64, 65, 119, 120, 1000):
             key, msg = rnd.randbytes(klen), rnd.randbytes(mlen)
-            lines.append("hmac1 %s %s %s" % (hx(key), hx(msg), hmac.new(key, msg, hashlib.sha1).hexdigest()))
             lines.append("hmac256 %s %s %s" % (hx(key), hx(msg), hmac.new(key, msg, hashlib.sha256).hexdigest()))
     for length in (1, 31, 32, 33, 42, 64, 100, 101, 255, 1000, 4096, 255 * 32):
         for ilen in (0, 1, 10, 100, 300):

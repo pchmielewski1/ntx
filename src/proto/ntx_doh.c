@@ -640,7 +640,8 @@ static int doh_lookup_qt(const char *host, uint16_t qtype, uint8_t *addr_out) {
         return -1;
     }
 
-    uint8_t addr[16];
+    uint8_t addr[16] = {0}; /* filled by doh_try_entry on success; zero-init only to
+                             * keep -Werror builds free of the flow false positive */
     uint32_t ttl = 0;
     size_t n = NTX_DOH_PIN_POOL_LEN;
     size_t start = (doh_last_ok < n) ? doh_last_ok : 0;

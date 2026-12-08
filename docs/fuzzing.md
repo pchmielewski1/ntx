@@ -60,9 +60,9 @@ Files covered, with the suites that exercise them (all suites are listed in [tes
 |------|----------|-------|
 | `src/crypto/ntx_sha1.c` | SHA-1 | `t_sha1.c` |
 | `src/crypto/ntx_sha256.c` | SHA-256 | `t_sha256.c` |
-| `src/crypto/ntx_hmac.c` | HMAC-SHA1 / HMAC-SHA256 | `t_hmac.c`, `t_hmac_sha256.c`, `t_mac_kat.c` |
+| `src/crypto/ntx_hmac.c` | HMAC-SHA256 / HMAC-SHA384 (HMAC-SHA1 deleted in the Task 12 primitive audit) | `t_hmac_sha256.c`, `t_mac_kat.c` |
 | `src/crypto/ntx_hkdf.c` | HKDF-SHA256 | `t_hkdf.c`, `t_mac_kat.c` |
-| `src/crypto/ntx_aes.c` | AES-128, CTR, GCM | `t_aes.c`, `t_aes_gcm.c`, `t_aes_kat.c` |
+| `src/crypto/ntx_aes.c` | AES-256-GCM (the AES-128 CTR/GCM modes were deleted in the Task 12 primitive audit) | `t_aes256_gcm_kat.c` |
 | `src/crypto/ntx_rc4.c` | RC4 (MSE/PE) | `t_rc4.c` |
 | `src/crypto/ntx_rng.c` | RNG (`/dev/urandom`) | `t_rng.c` |
 | `src/crypto/ntx_x25519_fe.c`, `src/crypto/ntx_x25519.c` | X25519 | `t_x25519.c` |

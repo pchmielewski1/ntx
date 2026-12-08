@@ -1,7 +1,8 @@
-/* HMAC-SHA1/-SHA256 (one-shot and incremental) and HKDF-Expand (including outputs well past
+/* HMAC-SHA256 (one-shot and incremental) and HKDF-Expand (including outputs well past
  * 100 bytes and the RFC 5869 limit of 255*32), against Python-made vectors
  * (test/scripts/mac_vectors.py). The TLS 1.2 PRF cases in the vector file are no longer
- * consumed: the PRF was deleted with TLS 1.2 in Task 11. */
+ * consumed: the PRF was deleted with TLS 1.2 in Task 11; the HMAC-SHA1 vectors
+ * were dropped with the primitive in the Task 12 audit. */
 #include "../src/net/ntx_tls_rec.c"
 #define K sha512_K /* file-scope rename dance (pqc_link.inc pattern): ntx_tls_rec.c's
                     * ntx_tls_spki_sha384 links against the SHA-384 oneshot */
@@ -11,7 +12,6 @@
 #include "../src/crypto/ntx_hkdf.c"
 #include "../src/crypto/ntx_hmac.c"
 #include "../src/crypto/ntx_sha256.c"
-#include "../src/crypto/ntx_sha1.c"
 #include "../src/ui/ntx_diag.c"
 #include "util.h"
 
@@ -36,20 +36,17 @@ int main(void) {
     if (!f) { fprintf(stderr, "FAIL open test/vectors/mac/vectors.txt (run from repo root)\n"); return 1; }
     static char line[20000], s[5][17000];
     static uint8_t a[8200], b[8200], c[8200], got[8200];
-    int ln = 0, n1 = 0, n256 = 0, nk = 0;
+    int ln = 0, n256 = 0, nk = 0;
     while (fgets(line, sizeof line, f)) {
         ln++;
         if (line[0] == '#' || line[0] == '\n') continue;
-        if (strncmp(line, "hmac1 ", 6) == 0 || strncmp(line, "hmac256 ", 8) == 0) {
-            int is1 = line[4] == '1';
+        if (strncmp(line, "hmac256 ", 8) == 0) {
             if (sscanf(line, "%*s %16999s %16999s %16999s", s[0], s[1], s[2]) != 3) return fail("parse", ln);
             size_t kl = unhex(s[0], a), ml = unhex(s[1], b);
             unhex(s[2], c);
-            size_t ol = is1 ? 20 : 32;
-            if (is1) ntx_hmac_sha1(kl ? a : NULL, kl, b, ml, got);
-            else ntx_hmac_sha256(kl ? a : NULL, kl, b, ml, got);
-            if (memcmp(got, c, ol) != 0) return fail(is1 ? "hmac-sha1" : "hmac-sha256", ln);
-            if (!is1) { /* incremental, in awkward pieces, must agree with the one-shot result */
+            ntx_hmac_sha256(kl ? a : NULL, kl, b, ml, got);
+            if (memcmp(got, c, 32) != 0) return fail("hmac-sha256", ln);
+            { /* incremental, in awkward pieces, must agree with the one-shot result */
                 ntx_hmac_sha256_ctx h;
                 ntx_hmac_sha256_init(&h, kl ? a : NULL, kl);
                 for (size_t o = 0, step = 1; o < ml; o += step, step = step % 29 + 1) {
@@ -59,7 +56,7 @@ int main(void) {
                 ntx_hmac_sha256_final(&h, got);
                 if (memcmp(got, c, 32) != 0) return fail("hmac-sha256-incremental", ln);
             }
-            if (is1) n1++; else n256++;
+            n256++;
         } else if (strncmp(line, "hkdf ", 5) == 0) {
             int L;
             if (sscanf(line, "hkdf %16999s %16999s %d %16999s", s[0], s[1], &L, s[2]) != 4) return fail("parse", ln);
@@ -85,10 +82,10 @@ int main(void) {
         if (ntx_hkdf_expand(prk, NULL, 5, 32, okm) != -1) return fail("hkdf NULL info with length accepted", 0);
         if (ntx_hkdf_expand(prk, NULL, 0, 32, NULL) != -1) return fail("hkdf NULL okm accepted", 0);
     }
-    if (n1 < 80 || n256 < 80 || nk < 50) {
-        fprintf(stderr, "FAIL too few vectors (%d/%d/%d)\n", n1, n256, nk);
+    if (n256 < 80 || nk < 50) {
+        fprintf(stderr, "FAIL too few vectors (%d/%d)\n", n256, nk);
         return 1;
     }
-    printf("PASS mac-kat (hmac1=%d hmac256=%d hkdf=%d)\n", n1, n256, nk);
+    printf("PASS mac-kat (hmac256=%d hkdf=%d)\n", n256, nk);
     return 0;
 }

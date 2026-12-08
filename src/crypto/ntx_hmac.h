@@ -7,7 +7,6 @@
 #include "ntx_sha512.h"
 
 /* One-shot. key may be NULL only with klen == 0 (HMAC of the empty key). */
-void ntx_hmac_sha1(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[20]);
 void ntx_hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t n, uint8_t out[32]);
 
 /* Incremental HMAC-SHA256. A keyed context can be copied (plain struct assignment) to
