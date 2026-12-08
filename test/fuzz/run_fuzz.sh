@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
-# Smoke fuzz (60s/target) for the 6 parser families.
+# Smoke fuzz (60s/target, nsec slow leg 180s) for the 7 parser targets.
 # Toolchain: gcc lacks -ffuzz-target -> clang -fsanitize=fuzzer,address,undefined (auto-detected).
+# The corpus directory is passed as the POSITIONAL argument — clang's libFuzzer
+# has no -corpus flag (a `-corpus=...` is silently ignored and the run starts
+# from an empty corpus; Task 12 controller defect D1). Every run is gated on
+# "Loaded N files" with N>0 and fails if libFuzzer reports an empty corpus.
 # All outputs go to test/.scratch/ (binaries, logs, crash artifacts). Never touches build/, ./ntx, .test.tmp.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 WORK=test/.scratch
 FUZZ=test/fuzz
-CORPUS=$FUZZ/corpus
+SEED=$FUZZ/corpus
+# libFuzzer WRITES discovered inputs back into the positional corpus dir, so
+# fuzzing runs against a scratch copy and test/fuzz/corpus/ stays seed-only.
+CORPUS=$WORK/corpus
 mkdir -p "$WORK"
+rm -rf "$CORPUS"
+mkdir -p "$CORPUS"/bencode "$CORPUS"/tracker "$CORPUS"/dht "$CORPUS"/http \
+         "$CORPUS"/nsec "$CORPUS"/nsec_slow "$CORPUS"/x509
+cp -R "$SEED"/. "$CORPUS"/ 2>/dev/null || true
 
 # --- toolchain detection ----------------------------------------------------
 PROBE=$WORK/t5_probe.c
@@ -103,27 +114,53 @@ w("x509/seed_mldsa_cert", der_seq(tbs + ALGID + b"\x03\x01\x00"))
 PYEOF
 
 # --- build + smoke fuzz ------------------------------------------------------
-declare -A HARNESS=(
-  [bencode]=fuzz_bencode.c
-  [tracker]=fuzz_tracker.c
-  [dht]=fuzz_dht.c
-  [http]=fuzz_http.c
-  [nsec]=fuzz_nsec.c
-  [x509]=fuzz_x509.c
+# target:harness:corpus-dir:seconds:extra-cflags
+# nsec is split (Task 12 defect D2): the fast leg fuzzes the record layer +
+# pre-verify parse/framing with ML-DSA-87 stubbed out (gate >= 1000 exec/s),
+# the slow leg drives the full sign/verify handshake legs over its own corpus
+# in a longer 180 s window so it still gets real executions.
+TARGETS=(
+  "bencode:fuzz_bencode.c:bencode:60:"
+  "tracker:fuzz_tracker.c:tracker:60:"
+  "dht:fuzz_dht.c:dht:60:"
+  "http:fuzz_http.c:http:60:"
+  "nsec:fuzz_nsec.c:nsec:60:-DNTX_FUZZ_NSEC_FAST"
+  "nsec_slow:fuzz_nsec.c:nsec_slow:180:"
+  "x509:fuzz_x509.c:x509:60:"
 )
 
-for name in bencode tracker dht http nsec x509; do
+mkdir -p "$CORPUS/nsec_slow"
+cp -f "$CORPUS"/nsec/seed_* "$CORPUS/nsec_slow/" 2>/dev/null || true
+
+FAIL=0
+for spec in "${TARGETS[@]}"; do
+  IFS=: read -r name harness corpus secs extra <<<"$spec"
   bin="$WORK/fuzz_$name"
   echo "== [$name] build"
-  "$CC" -O1 -g -std=c11 -Wall -Wextra -D_POSIX_C_SOURCE=200809L $FUZZ_FLAGS \
-    -o "$bin" "$FUZZ/${HARNESS[$name]}" -lm
-  echo "== [$name] fuzz 60s"
+  "$CC" -O1 -g -std=c11 -Wall -Wextra -D_POSIX_C_SOURCE=200809L $FUZZ_FLAGS $extra \
+    -o "$bin" "$FUZZ/$harness" -lm
+  echo "== [$name] fuzz ${secs}s"
   rm -f "$WORK"/fuzz_${name}_crash-* "$WORK"/fuzz_${name}_assertion-* 2>/dev/null || true
   set +e
-  timeout 60 "$bin" -corpus="$CORPUS/$name" -max_len=4096 -timeout=5 \
+  timeout "$secs" "$bin" "$CORPUS/$corpus" -max_len=4096 -timeout=5 \
     -artifact_prefix="$WORK/fuzz_${name}_" 2> "$WORK/fuzz_${name}.log"
   rc=$?
   set -e
+  # D1 gate: libFuzzer must have LOADED the corpus (positional arg), never
+  # started from an empty one.
+  log="$WORK/fuzz_${name}.log"
+  if grep -q "A corpus is not provided" "$log"; then
+    echo "FAIL [$name]: corpus was NOT loaded (libFuzzer started from empty corpus)"
+    FAIL=1
+    continue
+  fi
+  # clang 21 libFuzzer prints "N files found in <dir>" + "seed corpus: files: N".
+  loaded=$(grep -oE '[0-9]+ files found in' "$log" | head -1 | grep -oE '[0-9]+' || true)
+  if [ -z "$loaded" ] || [ "$loaded" -eq 0 ]; then
+    echo "FAIL [$name]: corpus load line missing or zero files"
+    FAIL=1
+    continue
+  fi
   crash_n=0
   for c in "$WORK"/fuzz_${name}_crash-* "$WORK"/fuzz_${name}_assertion-*; do
     if [ -e "$c" ]; then crash_n=$((crash_n + 1)); fi
@@ -136,9 +173,17 @@ for name in bencode tracker dht http nsec x509; do
       od -A d -t x1z "$c" | head -8
     done
   else
-    execs=$(grep -oE 'exec/s: [0-9]+' "$WORK/fuzz_${name}.log" | tail -1 | awk '{print $2}' || true)
-    total=$(grep -oE '^#[0-9]+' "$WORK/fuzz_${name}.log" | tail -1 | tr -d '#' || true)
-    echo "OK [$name]: no crash, ${execs:-?} exec/s (${total:-0} total runs, rc=$rc)"
+    execs=$(grep -oE 'exec/s: [0-9]+' "$log" | tail -1 | awk '{print $2}' || true)
+    total=$(grep -oE '^#[0-9]+' "$log" | tail -1 | tr -d '#' || true)
+    cov=$(grep -oE 'cov: [0-9]+' "$log" | tail -1 | awk '{print $2}' || true)
+    ft=$(grep -oE 'ft: [0-9]+' "$log" | tail -1 | awk '{print $2}' || true)
+    corp=$(grep -oE 'corp: [0-9]+/[0-9]+b' "$log" | tail -1 | awk '{print $2}' || true)
+    echo "OK [$name]: no crash, loaded=$loaded files, ${execs:-?} exec/s, cov=${cov:-?} ft=${ft:-?} corp=${corp:-?} (${total:-0} total runs, rc=$rc)"
+    if [ "$name" = "nsec" ] && [ -n "$execs" ] && [ "$execs" -lt 1000 ]; then
+      echo "FAIL [$name]: fast leg exec/s ${execs} < 1000 gate"
+      FAIL=1
+    fi
   fi
 done
+[ "$FAIL" -eq 0 ] || { echo "== done (FAILURES)"; exit 1; }
 echo "== done"
