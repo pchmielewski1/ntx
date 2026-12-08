@@ -72,6 +72,49 @@ gh release upload "vX.Y.Z" dist/ntx-X.Y.Z-linux-mipsel
 
 Keep `./ntx-mipsel` out of git (gitignored).
 
+## Release signing (ML-DSA-87)
+
+Every release binary is signed with **ML-DSA-87** (FIPS 204, deterministic —
+`rnd = NULL`, so the same key + binary always produce the same 4627-byte
+signature; sizes per FIPS 204 Table 2: pk 2592, sk 4896, sig 4627). This is
+advisory PP-26-4956 Action 4 / CNSA 2.0 code signing. The tool is
+[`tools/ntx_sign.c`](../tools/ntx_sign.c) (`make ntx-sign`); it links only the
+KAT-tested in-tree crypto (`src/crypto/ntx_mldsa.c` + `ntx_sha3.c`), libc and
+libm.
+
+### Key custody
+
+- One long-lived keypair per release line. The **secret key never goes into
+  git** (`ntx-release.key` is gitignored): it is generated once on the release
+  box with `./ntx-sign genkey ntx-release.key` (mode 0600, refuses to
+  overwrite), copied to the offline signing storage, and the on-disk copy is
+  used only by `make sign`.
+- The **public key** (`ntx-release.key.pub`) is published with the release and
+  is the only thing verifiers need. Replacing it is a trust-anchor rotation —
+  announce it, do not swap it silently.
+- Losing the sk means old releases can no longer be re-signed; it does not
+  break verification of what was already published.
+
+### Procedure
+
+```sh
+make ntx NTX_VERSION=X.Y.Z      # build the release binary
+make sign                       # ./ntx-sign sign ntx-release.key ./ntx ntx.sig
+make verify-sig                 # ./ntx-sign verify ntx-release.key.pub ./ntx ntx.sig
+# upload ntx-X.Y.Z-linux-<arch> together with ntx-X.Y.Z-linux-<arch>.sig
+```
+
+Every manual asset (mipsel, hand-built packages) is signed the same way before
+upload. Users verify with:
+
+```sh
+./ntx-sign verify ntx-release.key.pub ntx-X.Y.Z-linux-x86_64 ntx-X.Y.Z-linux-x86_64.sig
+```
+
+Exit 0 = valid, 1 = invalid, 2 = usage/IO error. The roundtrip (genkey → sign
+→ verify) and tamper detection (flipped binary byte, flipped signature byte →
+nonzero) are gated by `test/sign_roundtrip.sh`, run from `make test-cli`.
+
 ## Building packages by hand
 
 ```sh

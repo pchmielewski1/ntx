@@ -18,7 +18,15 @@ VERSION_DEFINE := $(if $(NTX_VERSION),-DNTX_VERSION='"$(NTX_VERSION)"')
 MIPS_CC ?= $(HOME)/toolchains/mipsel-linux-musl/bin/mipsel-linux-musl-gcc
 RISCV_CC ?= riscv64-linux-gnu-gcc
 
-.PHONY: all test test-net test-mipsel native-check test-cli test-interop test-ipc interop_ipc size static clean probe riscv size-riscv test-riscv test-riscv-shell pins-check pins-update test-share
+.PHONY: all test test-net test-mipsel native-check test-cli test-interop test-ipc interop_ipc size static clean probe riscv size-riscv test-riscv test-riscv-shell pins-check pins-update test-share sign verify-sig
+
+# ML-DSA-87 release signing (advisory PP-26-4956 Action 4, FIPS 204 deterministic).
+# The signing key NEVER goes into git (docs/releasing.md, key custody).
+NTX_SIGN_SRCS := src/crypto/ntx_mldsa.c src/crypto/ntx_sha3.c
+ntx-sign: tools/ntx_sign.c $(NTX_SIGN_SRCS) src/crypto/ntx_mldsa.h src/crypto/ntx_sha3.h ; $(CC) $(CFLAGS) $(HARDEN_CFLAGS) -o $@ tools/ntx_sign.c $(NTX_SIGN_SRCS) $(LDFLAGS) $(HARDEN_LDFLAGS) $(LDLIBS)
+NTX_SIGN_KEY ?= ntx-release.key
+sign: ntx ntx-sign ; ./ntx-sign sign $(NTX_SIGN_KEY) ./ntx ntx.sig
+verify-sig: ntx ntx-sign ; ./ntx-sign verify $(NTX_SIGN_KEY).pub ./ntx ntx.sig
 
 # Share-tracker key gate (design §6.2). The only targets allowed to reach the
 # network: `make` and `make test` never call them. pins-update is the sole writer
@@ -59,7 +67,7 @@ test-riscv: ; @CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" LDLIBS="$(LDLIBS)" RISCV_
 test-riscv-shell: ; @RISCV_CC="$(RISCV_CC)" bash scripts/riscv/run-shell-suites.sh
 native-check: ; @bash scripts/mips/native-check.sh
 test-net: ntx ; ./test/net_loopback.sh
-test-cli: ntx ; ./test/cli_errors.sh && ./test/pins_tool.sh
+test-cli: ntx ; ./test/cli_errors.sh && ./test/pins_tool.sh && ./test/sign_roundtrip.sh
 interop_ipc: ntx ; ./test/interop/ipc/interop_ipc.sh
 test-ipc: interop_ipc
 # Private-share end-to-end (Task I1): the script renders trackers.inc from the
@@ -82,4 +90,4 @@ test-interop: ; \
 size: ntx ; size ntx; ls -l ntx; sz=$$(stat -c%s ntx); [ $$sz -lt 1048576 ] || { echo "SIZE FAIL $$sz >= 1048576 (1MiB gate)"; exit 1; }
 size-riscv: ; @test -f ntx-riscv64 || { echo "ntx-riscv64 missing (run make riscv)"; exit 1; }; ls -l ntx-riscv64; sz=$$(stat -c%s ntx-riscv64); [ $$sz -lt 1048576 ] || { echo "SIZE FAIL $$sz >= 1048576 (1MiB gate)"; exit 1; }
 static: ; CC=musl-gcc $(MAKE) ntx LDFLAGS="-static" LDLIBS="-static" HARDEN_LDFLAGS="-Wl,-z,relro,-z,now,-z,noexecstack"
-clean: ; rm -f ntx ntx-mipsel ntx-riscv64 ntx-sharetest trk_http_probe .test.tmp src/*/*.o
+clean: ; rm -f ntx ntx-mipsel ntx-riscv64 ntx-sharetest ntx-sign ntx.sig trk_http_probe .test.tmp src/*/*.o
