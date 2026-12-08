@@ -1,9 +1,11 @@
 /* Rendered by test/interop/share/share_e2e.sh from this template — never
- * compiled as it stands. @PORT@ is the port the ephemeral HTTPS tracker bound,
- * @SPKI@ the 64 lowercase hex digits of SHA-256 over the leaf certificate's
- * SubjectPublicKeyInfo (openssl x509 -pubkey | openssl pkey -pubin -outform
- * DER | openssl dgst -sha256). Rows keep the exact strk_raw shape of
- * scripts/pins/sharetest_trackers.inc (see src/proto/ntx_share_trackers.c).
+ * compiled as it stands. @PORT@ is the port the ephemeral HTTPS tracker
+ * (test/interop/share/share_trk_cnsa.c, CNSA TLS 1.3 / ML-DSA-87) bound,
+ * @SPKI@ the 96 lowercase hex digits of SHA-384 over the served leaf
+ * certificate's SubjectPublicKeyInfo (sha384sum over
+ * test/fixtures/pqc/tls/spki.der — the CNSA pin digest, Task 12; the tracker
+ * serves exactly this fixture identity). Rows keep the exact strk_raw shape
+ * of scripts/pins/sharetest_trackers.inc (see src/proto/ntx_share_trackers.c).
  *
  * Two rows because NTX_SHARE_MIN_TRACKERS is 2, both served by the one tracker
  * process on the same port: the magnet is rebuilt from this whole table

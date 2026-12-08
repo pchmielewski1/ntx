@@ -33,15 +33,16 @@
 # success; a FAIL keeps it and names the assertion that broke. KEEP_EVIDENCE=1
 # keeps it on success too.
 #
-# EXPECTED FAIL (Task 11): the tracker_https.py cell below serves an EC-P-256
-# certificate via python ssl. The CNSA-only client accepts ML-DSA-87 (0x0906)
-# over suite 0x1302 only, so it can never accept that certificate and the seed
-# never gets its magnet past the pinned HTTPS announce. This script fails BY
-# DESIGN until a C-based CNSA share tracker (the test/support/pqc_http_trk.h
-# pattern, built as a standalone helper — test-only, never under src/)
-# replaces tracker_https.py. Recorded in
-# docs/pqc-audit-nsa-pp-26-4956.md (Action 5/6). Not a regression — do not
-# chase it. Same marker style as test/interop/interop.sh.
+# CNSA tracker (Task 12 slice 5): the HTTPS tracker is the C helper
+# test/interop/share/share_trk_cnsa.c — the in-process CNSA server machinery
+# (test/support/pqc_tls_server.c, ML-DSA-87 CertificateVerify, ML-KEM-1024,
+# suite 0x1302) built standalone. It replaces tracker_https.py, whose
+# python-ssl EC-P-256 certificate the CNSA-only client can never accept —
+# the accepted EXPECTED FAIL marker on make test-share (Task 11) is retired
+# with this change. The served certificate is the committed fixture identity
+# (test/fixtures/pqc/tls/mldsa87_seed.bin + spki.der); the pin rendered into
+# trackers.inc is SHA-384(spki.der) — the CNSA pin digest (Task 12) — so pin
+# and served certificate cannot drift apart.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
@@ -52,9 +53,10 @@ BIN=".sharetest_e2e.tmp"
 SRC="$WORK/src"
 A="$WORK/storeA"
 B="$WORK/storeB"
-CERTS="$WORK/certs"
 NAME=share_e2e_payload.bin
-TRK_PY="$ROOT/test/interop/share/tracker_https.py"
+TRK_C="$ROOT/test/interop/share/share_trk_cnsa.c"
+TRK_BIN="$ROOT/test/.scratch/share_trk_cnsa.bin"
+SPKI_DER="$ROOT/test/fixtures/pqc/tls/spki.der"
 TPL="$ROOT/test/interop/share/trackers.inc.in"
 
 SECS_START=$(date +%s)
@@ -62,8 +64,6 @@ PIDS=""
 
 # --------------------------------------------------------------- plumbing ---
 say() { printf 'share_e2e: %s\n' "$*"; }
-
-say "EXPECTED FAIL (until C-based CNSA share tracker; see docs/pqc-audit-nsa-pp-26-4956.md): tracker_https.py serves an EC-P-256 cert the CNSA-only client cannot accept"
 
 # fail <assertion-name> [evidence-file...] — names the assertion, tails the evidence.
 fail() {
@@ -130,10 +130,10 @@ peer_ids() {
 }
 
 # ---------------------------------------------------------------- preflight --
-for f in "$TRK_PY" "$TPL"; do
+for f in "$TRK_C" "$SPKI_DER" "$TPL"; do
     [ -f "$f" ] || fail "missing $f"
 done
-for t in openssl python3 timeout stat find grep sed awk dd; do
+for t in python3 timeout stat find grep sed awk dd; do
     command -v "$t" >/dev/null 2>&1 || fail "missing tool $t"
 done
 [ -d src ] || fail "must run from the repo root (no src/ here)"
@@ -147,7 +147,7 @@ rm -rf "$WORK" 2>/dev/null || true
 # .torrent inside it. $B is created up front because the LEECH only writes a
 # download there; ntx_store creates it too, but the leech is not the subject of
 # this assertion.
-mkdir -p "$SRC" "$B" "$CERTS" || fail "cannot create $WORK"
+mkdir -p "$SRC" "$B" || fail "cannot create $WORK"
 
 # Build flags mirror the ntx-sharetest recipe, so the only difference from
 # `make ntx-sharetest` is the rendered tracker table and the output name.
@@ -175,35 +175,33 @@ dd if=/dev/urandom of="$SRC/$NAME" bs=1048576 count=5 >/dev/null 2>&1 || fail "d
 [ "$(stat -c%s "$SRC/$NAME")" -eq 5242880 ] || fail "payload size is not 5 MiB"
 MT0=$(stat -c '%Y.%y' "$SRC/$NAME")
 
-say "cert: P-256 self-signed (openssl)"
-CERT="$CERTS/tracker-cert.pem"
-KEY="$CERTS/tracker-key.pem"
-timeout 30 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-    -pkeyopt ec_param_enc:named_curve -sha256 -days 2 -nodes \
-    -keyout "$KEY" -out "$CERT" -subj "/CN=$IP_A" \
-    -addext "subjectAltName=IP:$IP_A,IP:$IP_B" >"$WORK/openssl.log" 2>&1 \
-    || fail "openssl req (cert generation)" "$WORK/openssl.log"
-[ -s "$CERT" ] && [ -s "$KEY" ] || fail "certificate or key not written" "$WORK/openssl.log"
-
-# The pin is SHA-256 over the leaf's SubjectPublicKeyInfo, 64 lowercase hex —
-# the exact form strk_raw wants (strk_hex32 in src/proto/ntx_share_trackers.c).
-# The cert generated here is the one handed to the tracker below, so the pin and
-# the served certificate cannot drift apart.
-SPKI=$(timeout 30 sh -c 'openssl x509 -in "$1" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256' _ "$CERT" | awk '{print $NF}')
+# The pin is SHA-384 over the served certificate's SubjectPublicKeyInfo, 96
+# lowercase hex — the exact form strk_raw wants (strk_hex48 in
+# src/proto/ntx_share_trackers.c, CNSA pin digest, Task 12). The tracker
+# serves the committed fixture identity (mldsa87_seed.bin -> the pk whose
+# SPKI is spki.der), so the pin and the served certificate cannot drift apart.
+SPKI=$(timeout 30 sha384sum "$SPKI_DER" | awk '{print $1}')
 case $SPKI in
     *[!0-9a-f]*) fail "SPKI pin is not lowercase hex: '$SPKI'" ;;
 esac
-[ "${#SPKI}" -eq 64 ] || fail "SPKI pin is not 64 hex chars: '$SPKI'"
-say "pin: SPKI $SPKI"
+[ "${#SPKI}" -eq 96 ] || fail "SPKI pin is not 96 hex chars: '$SPKI'"
+say "pin: SPKI(sha384) $SPKI"
 
 # ---------------------------------------------------------------- tracker ----
+say "tracker: build share_trk_cnsa (CNSA TLS 1.3, ML-DSA-87 fixture identity)"
+# shellcheck disable=SC2086
+timeout -k 5 180 "$CC_BIN" $CFLAGS -o "$TRK_BIN" "$TRK_C" \
+    -lpthread $LDLIBS >"$WORK/trk_build.log" 2>&1 \
+    || fail "compiling share_trk_cnsa" "$WORK/trk_build.log"
+[ -x "$TRK_BIN" ] || fail "tracker binary not produced" "$WORK/trk_build.log"
+
 say "tracker: HTTPS on an ephemeral port, $IP_A + $IP_B"
-timeout -k 5 300 python3 "$TRK_PY" "$WORK/tracker.log" "$CERT" "$KEY" "$IP_A,$IP_B" \
+timeout -k 5 300 "$TRK_BIN" "$WORK/tracker.log" "$IP_A,$IP_B" \
     >"$WORK/port.txt" 2>"$WORK/tracker.err" &
 spawn
 poll 20 "$WORK/port.txt" '^PORT=[0-9][0-9]*$' || fail "tracker never bound in 20s" "$WORK/port.txt" "$WORK/tracker.err"
 PORT=$(sed -n 's/^PORT=\([0-9][0-9]*\)$/\1/p' "$WORK/port.txt" | head -n 1)
-[ -n "$PORT" ] || fail "tracker printed no PORT= line" "$WORK/port.txt"
+[ -n "$PORT" ] || fail "tracker printed no PORT= line" "$WORK/port.txt" "$WORK/tracker.err"
 say "tracker: $IP_A:$PORT and $IP_B:$PORT"
 
 # ---------------------------------------------------------------- build -------
@@ -367,6 +365,13 @@ hs = bytes([19]) + MAGIC + b"\x00" * 8 + ih + b"-SE0001-" + os.urandom(12)
 if len(hs) != HANDSHAKE_LEN:
     print("PROBE_ERR bad-handshake-length")
     sys.exit(2)
+# The NTX2 responder reads a full Msg A (NTX_NSEC_A_LEN = 4321 B) before it
+# inspects the magic, so pad the greeting out to that length: the seed then
+# reaches its memcmp("NTXSEC") check and logs the "nsec reject magic" the
+# assertion below counts. The §7.1 promise is unchanged — the seed still
+# answers the plaintext greeting with ZERO bytes and closes.
+A_LEN = 6 + 2 + 2 + 2 + 1568 + 97 + 2592 + 20 + 32
+hs += os.urandom(A_LEN - len(hs))
 s = None
 last = None
 for _ in range(10):  # the listen socket is up for the seed's whole life; a bare
@@ -465,7 +470,12 @@ mkdir -p "$R33B" || fail "cannot create $R33B"
 dd if=/dev/urandom of="$SRC/r33p.bin" bs=65536 count=32 >/dev/null 2>&1 || fail "dd r33p payload"
 FIFO="$WORK/r33.fifo"
 rm -f "$FIFO"
-mkfifo "$FIFO" || fail "cannot create $FIFO"
+if ! mkfifo "$FIFO" 2>/dev/null; then
+    # sshfs mounts can refuse FIFO creation — same environment-gate style as
+    # the /dev/full skip above; the gate is about ntx's EPIPE handling, not
+    # about the filesystem.
+    say "r33: SKIP closed-pipe leg (mkfifo not permitted on this filesystem)"
+else
 # The reader blocks in open() until ntx opens the other end, then reads nothing
 # and exits, so the read end is closed long before the magnet is written.
 head -c0 <"$FIFO" >/dev/null 2>&1 &
@@ -480,6 +490,7 @@ grep -q 'cannot write the magnet' "$WORK/r33p.err" \
 [ "$rc33p" -eq 1 ] || fail "r33: closed pipe exit $rc33p, want 1" "$WORK/r33p.err"
 [ "$rc33p" -ne 141 ] || fail "r33: died on SIGPIPE (141) instead of reporting EPIPE"
 say "r33: EPIPE on stdout reported and exit 1 (no SIGPIPE death)"
+fi
 
 say "r4: JSON share -> ready -> file changed -> one ok:0 event"
 R4B="$WORK/storeR4B"

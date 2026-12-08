@@ -73,11 +73,10 @@ test-ipc: interop_ipc
 # Private-share end-to-end (Task I1): the script renders trackers.inc from the
 # ephemeral HTTPS tracker's port + SPKI and compiles its own pinned .sharetest_e2e.tmp,
 # so this target stays thin; ntx-sharetest keeps the share-test build in the gate.
-# EXPECTED FAIL (Task 11): share_e2e.sh's tracker_https.py serves an EC-P-256 cert
-# the CNSA-only client can never accept — this target fails by design until a
-# C-based CNSA share tracker (test-only, never under src/) replaces it.
-# See docs/pqc-audit-nsa-pp-26-4956.md (Action 5/6). Not a regression.
-test-share: ntx-sharetest ; ./test/interop/share/share_e2e.sh
+# Task 12 slice 5: the tracker is the C helper test/interop/share/share_trk_cnsa.c
+# (CNSA TLS 1.3 / ML-DSA-87 via test/support/pqc_tls_server.c — test-only, never
+# under src/), retiring the Task 11 EXPECTED FAIL marker on the python EC cert.
+test-share: ntx-sharetest ; @test -z "$$(find src -name '*pqc_tls*')" || { echo "GATE FAIL: PQC server code under src/"; exit 1; }; ./test/interop/share/share_e2e.sh
 test-interop: ; \
   mkdir -p test/.scratch && \
   CTX=$$(mktemp -d test/.scratch/interop-ctx.XXXXXX) && \
