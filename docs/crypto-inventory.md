@@ -1,6 +1,10 @@
 # ntx cryptographic inventory (advisory action 1)
 
-Derived by grep of `src/` on 2026-12-03 (branch `feat/pqc-cnsa2`). Every row cites the file
+Derived by grep of `src/` on 2026-12-03 (branch `feat/pqc-cnsa2`), **re-checked for completeness at
+Task 13 (2026-12-09, HEAD `a5e9ccf`)**: every row below now carries a verdict and one of
+REPLACED / DELETED / RESIDUAL-with-mitigation, the deleted-file ledger was verified absent from the
+tree, and four orphan rows (this file's §1/§6/§10/§11, which still described the pre-Task-10/11
+state) were corrected. Every row cites the file
 that uses the algorithm. Authority: [`nsa-pqc-advisory-pp-26-4956.md`](nsa-pqc-advisory-pp-26-4956.md)
 (NSA CSA advisory PP-26-4956, Dec 2026) and the normative values in
 [`superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md`](superpowers/plans/2026-12-03-ntx-pqc-cnsa2.md).
@@ -11,7 +15,7 @@ Legend — **Verdict**: ✅ CNSA 2.0 approved · ❌ not approved · ⚪ out of 
 **Action**: REPLACED (new PQC implementation, Task #) · DELETED (file removal, Task #) ·
 RESIDUAL (cannot be remediated now; mitigation stated).
 
-## 1. TLS 1.3 client — `src/net/ntx_tls13.c` (driven by `src/net/ntx_tls.c`)
+## 1. TLS 1.3 client — `src/net/ntx_tls13.c` (record layer `src/net/ntx_tls_rec.c`; driven by `src/proto/ntx_https.c` / `ntx_h2.c` / `ntx_doh.c` / `src/core/ntx_session_trk.c`. The former driver `src/net/ntx_tls.c` is DELETED — Task 11; see §2)
 
 | Algorithm | Role | Where | Verdict | Action |
 |---|---|---|---|---|
@@ -22,7 +26,7 @@ RESIDUAL (cannot be remediated now; mitigation stated).
 | AES-128-GCM record layer | AEAD | `ntx_tls13_dir_seal/open` (`ntx_tls13.c:148,174`) over `src/crypto/ntx_aes.c` | ❌ (128-bit key) | REPLACED: AES-256-GCM (`ntx_aes256_gcm_*`, Task 6) wired in Task 8 |
 | SHA-256 SPKI pin digest | certificate pinning | `ntx_tls.c:136` `ntx_tls_spki_sha256` | ❌ (SHA-256) | REPLACED: SHA-384 over SPKI DER — Task 8 (pins tooling Task 12) |
 
-## 2. TLS 1.2 fallback — `src/net/ntx_tls.c`
+## 2. TLS 1.2 fallback — `src/net/ntx_tls.c` *(whole file deleted — Task 11; rows kept as the deletion ledger)*
 
 | Algorithm | Role | Where | Verdict | Action |
 |---|---|---|---|---|
@@ -54,7 +58,7 @@ RESIDUAL (cannot be remediated now; mitigation stated).
 | TLS via `ntx_https` | all TLS roles | generated table + `ntx_https` | ❌ | REPLACED — Task 8 |
 | SHA-256 SPKI pins: tracker.pmman.tech, tracker.7471.top, tracker.zhuqiy.com, 1337.abcvg.info, tracker.yume-hatsuyuki.moe | trust anchor | `ntx_share_trackers.c:23–36` (generated block, `make pins-update`) | ❌ (SHA-256; third-party trackers will not serve ML-DSA certs on our timeline) | **RESIDUAL**: pins cannot be replaced until providers serve ML-DSA-87 certs → digest SHA-384 (Task 12); handshake failure = tracker dropped, never downgraded to http |
 
-## 6. Peer channel — MSE/PE today → NSEC after Task 10
+## 6. Peer channel — NSEC (landed Task 10; MSE/PE + RC4 + classic DH deleted)
 
 | Algorithm | Role | Where | Verdict | Action |
 |---|---|---|---|---|
@@ -64,7 +68,7 @@ RESIDUAL (cannot be remediated now; mitigation stated).
 | Plaintext peer fallback (`--compat-peers`) | no crypto | `src/core/ntx_config.h:16`, `ntx_session_pe.c:69–94`, `ntx_pe.c:51` | ❌ | DELETED — Task 10 (flag becomes an error) |
 | NSEC (new): fixed group `0x11ED` + fixed suite `0x1302`; ML-KEM-1024 + P-384, ML-DSA-87 ephemeral (pk 2592 B, sk 4896 B, sig 4627 B), HKDF-SHA384, AES-256-GCM | KE / signature / KDF / AEAD | `src/proto/ntx_nsec.c` (Task 10) | ✅ | REPLACED (target state). **RESIDUAL note**: BitTorrent has no PKI — peers are unauthenticated-by-PKI; per-connection binding is via ephemeral ML-DSA-87 keys (same trust level as MSE, now quantum-safe). Listed in the mitigation table (audit doc, action 6) |
 
-## 7. uTP — `src/net/ntx_utp.c`, `ntx_utp_hdr.c`, `ntx_utp_cc.c`, `ntx_utp_sm.c`
+## 7. uTP — `src/net/ntx_utp.c`, `ntx_utp_hdr.c`, `ntx_utp_cc.c`, `ntx_utp_sm.c` *(all deleted — Task 11; ledger)*
 
 | Algorithm | Role | Where | Verdict | Action |
 |---|---|---|---|---|
@@ -101,7 +105,8 @@ tag bitflip, replay, seq jump, coalesced-handshake guard).
 ## 10. PEX (BEP 11) — `src/proto/ntx_pex.c`, `src/core/ntx_pex_tx.c`
 
 No algorithms of its own (pure bencode parse, `ntx_pex.h:10–19`). ⚪ Transport protection is
-inherited from the peer channel: MSE/RC4 today → **NSEC after Task 10**.
+inherited from the peer channel: **NSEC** (landed Task 10 — MSE/RC4 deleted, so no PEX byte
+travels unsealed).
 
 ## 11. Piece hashing, infohash, resume, BEP 52 — disk & data path
 
@@ -110,7 +115,7 @@ inherited from the peer channel: MSE/RC4 today → **NSEC after Task 10**.
 | SHA-1 piece hashes | data-hash (integrity of torrent data) | `src/core/ntx_store.c:233`, `ntx_torrent.c:98,103` | 🟡 carve-out | KEPT — see carve-out rationale below |
 | SHA-1 infohash (v1) | data-hash (torrent identity from torrent file) | `ntx_torrent.c:174,657`, `ntx_session.c:286` | 🟡 carve-out | KEPT |
 | SHA-256 leaves/merkle root (v2 / BEP 52) | data-hash | `ntx_torrent.c:653`, `ntx_merkle.c:33–211`, `ntx_session_peer.c:461–479`, `ntx_share_meta.c:94–157`, `test/t_bep52_*.c` | 🟡 carve-out | KEPT |
-| AES-128-GCM (if any consumer survives Task 11) | AEAD | `src/crypto/ntx_aes.c` | ❌ | DELETED pending Task 12 deletion audit (grep-prove zero consumers) |
+| AES-128-GCM | AEAD | was `src/crypto/ntx_aes.c` | ❌ | DELETED — Task 12 dead-primitive audit (`f6aba82`): zero consumers under `src/` proved by grep, primitive and its KAT cases removed together. Task 13 re-check: `rg aes128 src/` → zero hits |
 
 ### SHA-1 / SHA-256 data-hash carve-out (rationale)
 
@@ -123,16 +128,25 @@ security (an attacker who can forge a piece SHA-1 already controls the torrent s
 Hard invariant (plan Review Focus): **SHA-1/SHA-256 must not appear in any handshake, KDF,
 signature, or AEAD path.** Enforced by the Task 11 grep gate and Task 13 inventory re-check.
 After Task 10 (MSE SHA-1 gone) and Task 11b (tunnel SHA-1 KDF/MAC gone), the **only** surviving
-SHA-1 consumers are the torrent *data-hash* files — `ntx_store.c`, `ntx_torrent*.c`,
-`ntx_merkle.c`, `ntx_share_meta.c`, `ntx_session*.c` (data path) — plus `ntx_dht_token.c`
-(⚪ above, outside advisory scope). The Task 11 grep gate must match this list exactly; any
-other SHA-1 hit (including a lingering `ntx_tunnel.c` SHA-1) is a gate failure.
+SHA-1 consumers are the torrent *data-hash* files, listed exactly as the Task 13 `rg -l 'sha1' src/`
+sweep returned them: `src/core/ntx_store.c`, `src/core/ntx_torrent.{c,h}`,
+`src/core/ntx_torrent_meta.c`, `src/core/ntx_share.c`, `src/core/ntx_share_meta.{c,h}`,
+`src/core/ntx_share_out.{c,h}`, `src/core/ntx_session.c`, `src/core/ntx_session_bt_hs.c`,
+`src/core/ntx_session_meta.c` (data path), over the primitive itself `src/crypto/ntx_sha1.{c,h}`,
+plus `src/proto/ntx_dht_token.c` (⚪ above, outside advisory scope). SHA-256 likewise survives only
+in `ntx_merkle.c` / the BEP 52 paths and the SHA-256 pin-compat-free data paths. Every call site
+was read at Task 13: each is an infohash (`ntx_session.c:301`, `ntx_torrent.c:174,657`,
+`ntx_torrent_meta.c:48`, `ntx_share.c:543,775`), a piece hash (`ntx_store.c:233`,
+`ntx_torrent.c:98,103`, `ntx_share_meta.c:74–156`, `ntx_share_out.c:140`) or the DHT token
+(`ntx_dht_token.c:30`) — none in a handshake, KDF, signature or AEAD path.
+The Task 11 grep gate must match this list exactly; any other SHA-1 hit (including a lingering
+`ntx_tunnel.c` SHA-1) is a gate failure.
 
 ## 12. Release signing
 
 | Algorithm | Role | Where | Verdict | Action |
 |---|---|---|---|---|
-| none — no signing exists today (`Makefile` has no `sign` target; no `tools/ntx_sign.c`) | code signing | `Makefile`, `docs/releasing.md` | ❌ (unsigned distribution) | REPLACED/NEW: `tools/ntx_sign.c` with `mldsa87_sign` (deterministic, `rnd=NULL`), Makefile `ntx-sign`/`sign`/`verify-sig` — Task 12 |
+| ML-DSA-87 (FIPS 204, deterministic `rnd=NULL`; pk 2592 / sk 4896 / sig 4627) | code signing | `tools/ntx_sign.c`, Makefile `ntx-sign`/`sign`/`verify-sig`, `test/sign_roundtrip.sh` (via `make test-cli`) | ✅ | REPLACED/NEW — Task 12 (before it, **nothing**: no `sign` target, no `tools/ntx_sign.c`, unsigned distribution). Task 13: `make test-cli` → `sign_genkey` / `sign_verify_roundtrip` / `sign_tamper_detection` PASS |
 
 ## 13. Entropy — `src/crypto/ntx_rng.c`
 
