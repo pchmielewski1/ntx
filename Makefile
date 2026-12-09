@@ -66,7 +66,7 @@ test-mipsel: ; @CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" LDLIBS="$(LDLIBS)" MIPS_
 test-riscv: ; @CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" LDLIBS="$(LDLIBS)" RISCV_CC="$(RISCV_CC)" bash scripts/riscv/run-suite.sh
 test-riscv-shell: ; @RISCV_CC="$(RISCV_CC)" bash scripts/riscv/run-shell-suites.sh
 native-check: ; @bash scripts/mips/native-check.sh
-test-net: ntx ; ./test/net_loopback.sh
+test-net: ntx ntx-sharetest ; ./test/net_loopback.sh
 test-cli: ntx ; ./test/cli_errors.sh && ./test/pins_tool.sh && ./test/sign_roundtrip.sh
 interop_ipc: ntx ; ./test/interop/ipc/interop_ipc.sh
 test-ipc: interop_ipc

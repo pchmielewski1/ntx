@@ -9,6 +9,12 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 test -x ./ntx
+# Share needs a pinned HTTPS share-tracker table to pass the availability gate, and
+# the release table is UNPINNABLE (no tracker serves an ML-DSA-87 cert — inventory
+# §5), so the seed legs run on the test build, exactly like make test-share. The
+# release ./ntx is still the binary under test for the smoke stage below.
+NTX=${NTX:-./ntx-sharetest}
+test -x "$NTX" || { echo "test-net: $NTX missing (run make ntx-sharetest)" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "test-net: python3 required" >&2; exit 1; }
 
 WORK=$(mktemp -d)
@@ -47,7 +53,7 @@ read -r BOOT_PORT <<EOF
 $(python3 -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 EOF
-timeout 60 ./ntx --share="$WORK/data.bin" --store-dir="$WORK/bootstrap" \
+timeout 60 "$NTX" --share="$WORK/data.bin" --store-dir="$WORK/bootstrap" \
     --allow-local-peers --port-lo="$BOOT_PORT" --port-hi="$BOOT_PORT" \
     >"$WORK/boot.out" 2>"$WORK/boot.err" || true
 TORRENT=$(find "$WORK/bootstrap" -name '*.torrent' | head -n 1)
@@ -149,14 +155,14 @@ if [ "$port" -lt 6881 ] || [ "$port" -gt 6891 ]; then
 fi
 
 # ---------- seeder ----------
-./ntx --share-from="$WORK/seed.torrent" --share="$WORK/data.bin" \
+"$NTX" --share-from="$WORK/seed.torrent" --share="$WORK/data.bin" \
     --allow-local-peers --port-lo="$SEED_PORT" --port-hi="$SEED_PORT" \
     --store-dir="$WORK/seedstore" --verbose --log="$WORK/seed.log" --stats-json \
     >"$WORK/seed.out" 2>"$WORK/seed.err" &
 PIDS="$PIDS $!"
 
 # ---------- leecher ----------
-timeout 90 ./ntx "$WORK/seed.torrent" --allow-local-peers \
+timeout 90 "$NTX" "$WORK/seed.torrent" --allow-local-peers \
     --store-dir="$WORK/leechstore" --verbose --log="$WORK/leech.log" --stats-json \
     >"$WORK/leech.out" 2>"$WORK/leech.err" || true
 
