@@ -1,5 +1,6 @@
 /* BEP 27 (design §4): a torrent whose info dict carries a non-zero `private`
- * never touches DHT, PEX or ut_holepunch, is only dialled by tracker-sourced
+ * never touches DHT or PEX (ut_holepunch went with the legacy UDP transport
+ * in Task 11), is only dialled by tracker-sourced
  * addresses, and a magnet that turns out to be private closes the outbound
  * connections dialled before the info dict was known.
  *

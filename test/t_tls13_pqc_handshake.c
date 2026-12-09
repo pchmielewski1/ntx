@@ -145,7 +145,7 @@ static int load_file(const char *name, uint8_t *buf, size_t cap, size_t *out) {
     return 0;
 }
 
-/* same shape ntx_tls.c's find_spki walks / t_tls13_cnsa.c's build_cert */
+/* same shape ntx_tls_rec.c's find_spki walks / t_tls13_cnsa.c's build_cert */
 static const uint8_t ALGID_MLDSA87[13] = {0x30, 0x0B, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
                                           0x03, 0x04, 0x03, 0x13};
 static size_t build_cert(uint8_t *out, size_t cap, const uint8_t *pk, size_t pk_len) {

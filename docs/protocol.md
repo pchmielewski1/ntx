@@ -3,7 +3,7 @@
 This document describes the BitTorrent wire protocol as `ntx` implements it today: which
 messages and extensions are spoken, which limits and timeouts apply, and where the
 implementation deliberately differs from the specifications. Transport details (sockets,
-proxy, tunnel, DNS, TLS, uTP) are in [`network.md`](network.md); command-line options are in
+proxy, tunnel, DNS, TLS) are in [`network.md`](network.md); command-line options are in
 [`cli.md`](cli.md).
 
 The code is the source of truth. Sources: `src/proto/` (codecs and protocol helpers) and
@@ -13,39 +13,39 @@ The code is the source of truth. Sources: `src/proto/` (codecs and protocol help
 |------|---------------|--------|
 | Peer wire | BEP 3 | implemented |
 | Fast extension | BEP 6 | `have-all`, `have-none`, `reject` handled; `suggest` and `allowed-fast` ignored |
-| Extension protocol | BEP 10 | implemented (`ut_metadata`, `ut_pex`, `ut_holepunch`) |
+| Extension protocol | BEP 10 | implemented (`ut_metadata`, `ut_pex`) |
 | Metadata exchange | BEP 9 | implemented, both directions |
 | Peer exchange | BEP 11 | implemented; received `dropped` entries are ignored |
 | Trackers | BEP 3, 12, 15, 23, 32 | HTTP(S) and UDP |
 | Web seeds | BEP 19 | magnet `ws=` / `as=` only |
 | DHT | BEP 5, 32 | iterative subset, only with `--dht` |
-| uTP | BEP 29 | only with `--utp` (see `network.md`) |
 | Padding files | BEP 47 | recognised when validating hybrid torrents |
 | v2 / hybrid torrents | BEP 52 | implemented; TX side of the mid-connection upgrade is not |
-| Holepunch | BEP 55 | acts as a connect target only (see `network.md`) |
 | Private torrents | BEP 27 | `private` is honoured (see [Private torrents (BEP 27)](#private-torrents-bep-27)) |
-| Encryption | MSE/PE | RC4 only; plaintext fallback by default, refused for a share |
+| Peer encryption + authentication | NSEC (see `network.md`) | mandatory: ML-KEM-1024 + P-384, HKDF-SHA384, AES-256-GCM, ML-DSA-87 peer identity; no plaintext path |
 
-## MSE / PE (Message Stream Encryption)
+## NSEC: the peer channel (`NTXSEC`)
 
-- Every peer connection starts in phase `PH_PE` (`ntx_pe.c`, `ntx_pe_vc.c`, `ntx_dh.c`):
-  768-bit Diffie-Hellman, RC4 with the first 1024 bytes of keystream discarded in each
-  direction, the verification constant (VC), and `crypto_provide` / `crypto_select`.
-- Only the RC4 method (`crypto_provide` bit `0x02`) is offered and accepted. After a
-  successful exchange the connection moves to `PH_BTHS` (the 68-byte BitTorrent handshake,
-  usually carried inside the encrypted stream) and then to `PH_OK`. The whole wire
-  (length, type, payload) stays RC4-encrypted from then on.
-- **Plaintext fallback.** If the remote side begins with a plain `\x13BitTorrent protocol`
-  handshake (inbound peers, or an outbound peer that answers our PE start in clear), the
-  connection is handled as plaintext when `cfg.compat_peers` is set (`sp_plaintext_fallback`);
-  otherwise it is dropped (`plaintext_strict`). The command-line client sets `compat_peers = 1`
-  and the `--compat-peers` flag only repeats that default: there is no switch to turn the
-  fallback off from the command line. Two cases never fall back: a slot marked strict (a share,
-  see [Strict message-stream encryption for shares](#strict-message-stream-encryption-for-shares))
-  and — for an inbound peer — the reply to the plaintext handshake is withheld until the
-  initiator's own hash has matched a slot (§7.1, same section).
-- MSE/PE obfuscates traffic. It does not authenticate the remote peer and is not strong
-  confidentiality (see the limitations in the top-level `README.md`).
+Sources: `src/proto/ntx_nsec.c` (handshake + record layer), `src/core/ntx_session_pe.c` and
+`src/core/ntx_session_bt_hs.c` (session policy). NSEC replaced the MSE/PE stack (768-bit DH,
+RC4, the verification constant and `crypto_provide`/`crypto_select`), which was deleted in the
+PQC/CNSA-2.0 transition — not disabled, deleted.
+
+- **Handshake.** Three messages, `A`, `B`, `C`, under the `NTXSEC` magic with version, group
+  and suite. Key establishment is ML-KEM-1024 (`mlkem1024_check_ek` on every inbound `ek`,
+  FIPS 203 §7.2) combined with a P-384 ECDH; the transcript feeds an HKDF-SHA384 key schedule;
+  each side proves itself with an ML-DSA-87 signature over the transcript, and the `info_hash`
+  is bound into it, so a peer holding one share's hash cannot replay it on another share.
+  Handshake key material is allocated per handshake and wiped + freed at `ESTAB`.
+- **Records.** Every peer byte after `ESTAB` — including the 68-byte BitTorrent handshake — is
+  an AES-256-GCM record `[len][ciphertext][tag]`, keyed per direction with a sequence number,
+  so a tampered tag, a replay or a sequence jump closes the connection.
+- **No plaintext, no fallback.** There is no plaintext handshake and no compatibility option:
+  a peer that starts with the `\x13BitTorrent protocol` handshake is dropped, and the session
+  logs `nsec reject <reason>` (`ntx_nsec_reject_reason`, counted by `ntx_nsec_reject_count`).
+- **No PKI.** The peer's ML-DSA-87 key is identity material carried in the handshake; there is
+  no certificate authority and no third-party assertion of who the peer is. See `SECURITY.md`.
+
 
 ## BitTorrent handshake (68 bytes)
 
@@ -97,8 +97,7 @@ Message IDs handled by `sp_process_msgs`:
 
 ## Extension protocol (BEP 10) and metadata exchange (BEP 9)
 
-- Our extended handshake advertises `ut_metadata` = 1, `ut_pex` = 2 and, only when `--utp` is
-  on, `ut_holepunch` = 3 (`ntx_ext.h`). It also carries our listen port, a version string
+- Our extended handshake advertises `ut_metadata` = 1 and `ut_pex` = 2 (`ntx_ext.h`). It also carries our listen port, a version string
   (`ntx/<version>`) and, once we have it, `metadata_size`.
 - **Sending** to a peer uses the IDs from *that peer's* extended handshake; **receiving**
   uses our own IDs (`NTX_EXT_LOCAL_*`), as BEP 10 specifies.
@@ -202,16 +201,10 @@ most advertised addresses are dead.
   `NTX_PEER_CONN_TIMEOUT_S` (5 s) is dropped. While fewer than `NTX_MIN_OK_PEERS` (3) peers
   are established the limit is `NTX_PEER_CONN_TIMEOUT_FAST_MS` (2.5 s), because a SYN that is
   unanswered for 2.5 s rarely gets through and the slot is better spent on another address.
-  With `--utp`, the limit for a uTP dial is `NTX_UTP_DIAL_MS` (1.5 s); see below.
 - **Redial back-off** (`ntx_dial_bo.h`). An outbound attempt that fails blocks the same
   `address:port` for 30 s (`NTX_DIAL_BO_BASE_MS`), doubling with every further failure up to
   10 min (`NTX_DIAL_BO_MAX_MS`). The table holds 512 entries (`NTX_DIAL_BO_N`). A connection
-  that reaches the established state clears the entry. Dials caused by a BEP 55 `connect`
-  message bypass the back-off, because the remote side is dialling us at the same time
-  (`ntx_session_add_peer_dial_ex_src` with `force = 1` and `src = NTX_PSRC_HOLEPUNCH`). The
-  message is peer-supplied, so it is only allowed to skip the block, never to erase the
-  entry: a forced attempt that fails re-arms it and the penalty keeps growing.
-- **Pipelining.** See the request pipeline above: 32 requests in flight at first, growing
+  that reaches the established state clears the entry. - **Pipelining.** See the request pipeline above: 32 requests in flight at first, growing
   with measured throughput.
 - **Endgame.** When at most `NTX_ENDGAME_MAX_PIECES` (32) pieces are missing and every missing
   block is already requested from some peer, an otherwise idle peer also requests the oldest
@@ -219,14 +212,9 @@ most advertised addresses are dead.
   two requests exist for the same block. The first copy to arrive sends `cancel` to the other
   peers; a late second copy is discarded without overwriting data or being counted twice
   (`piece_blk_have`).
-- **`--utp`.** Outbound peers are dialled over uTP first. A uTP dial that has not connected
-  after `NTX_UTP_DIAL_MS` (1.5 s) is repeated over TCP, and a uTP miss does not enter the
-  redial back-off (only the TCP attempt can). After `NTX_UTP_GIVEUP_MISSES` (40) uTP misses in a
-  session without a single uTP peer ever becoming established, new dials go straight to TCP.
-  Details are in [`network.md`](network.md#utp-bep-29).
 
 Tests for these paths: `t_session_trk_pump.c`, `t_session_conn_timeout.c`, `t_dial_backoff.c`,
-`t_peer_pipe_depth.c`, `t_session_endgame_dup.c`, `t_session_utp_fallback.c`,
+`t_peer_pipe_depth.c`, `t_session_endgame_dup.c`,
 `t_session_trk_udp.c`, `t_session_trk_http_peers.c`.
 
 ## Peer exchange (BEP 11)
@@ -243,12 +231,12 @@ Sources: `ntx_pex.c` (codec), `ntx_pex_tx.c` (outbound event queue) and `ntx_ses
   path. `dropped` and `dropped6` are parsed but **ignored**: they describe the sender's
   connections, and honouring them would let a hostile peer evict good peers.
 
-## BEP 55 holepunch (`ut_holepunch`)
+## BEP 55 holepunch — removed
 
-`ut_holepunch` is advertised only with `--utp`. On receiving a `connect` message the session
-dials the given endpoint over uTP. It never sends `rendezvous` messages and does not act as a
-relay. Codec, relay and target policy, tie-break and counters are described in
-[`network.md`](network.md#holepunch-bep-55).
+`ut_holepunch` and `src/proto/ntx_holepunch.c` were deleted in the PQC/CNSA-2.0 transition:
+the relay dialled a peer-supplied endpoint over an unauthenticated UDP transport. Inbound peers
+are reached by the listener and the NAT-PMP/PCP mappings (see `network.md`).
+
 
 ## Private torrents (BEP 27)
 
@@ -261,10 +249,10 @@ private.
 A torrent whose info dictionary is private:
 
 - **No DHT** (`sp_dht_allowed`): no `get_peers`, no `announce_peer`, even with `--dht`.
-- **No `ut_pex` and no `ut_holepunch`** (`sp_ext_allowed`): neither offered nor honoured.
+- **No `ut_pex`** (`sp_ext_allowed`): neither offered nor honoured.
   Every other extension, `ut_metadata` above all, stays available.
 - **No non-tracker dials** (`sp_dial_allowed`): outbound connections go only to addresses
-  whose source is a tracker (`NTX_PSRC_TRACKER`). Addresses from PEX, the DHT or holepunch are
+  whose source is a tracker (`NTX_PSRC_TRACKER`). Addresses from PEX or the DHT are
   never dialled. A peer that already dialed before the flag was known stays; see below.
 - Inbound connections are not restricted — BEP 27 limits initiation, not acceptance.
 
@@ -272,7 +260,7 @@ A torrent whose info dictionary is private:
 may already have dialled DHT or PEX addresses when the info dictionary arrives.
 `meta_assemble` reads the flag *before* applying the metainfo and then drops every
 **outbound** peer that was not tracker-sourced. It does not use the normal drop path, which
-would record a redial and retry a uTP miss over TCP and put the same address back on the wire.
+would record a redial and put the same address back on the wire.
 Inbound peers and tracker-sourced peers are kept.
 
 `--share` builds a torrent with `private = 1` and is the main user of this path; the same
@@ -284,41 +272,32 @@ Design §7, §7.1. A torrent slot can be marked **strict** (`s->tts_enc_strict[t
 the JSON field `enc_strict` and the status tag `enc!`). `--share` sets it for its own slot.
 The policy functions live in `src/core/ntx_session_pe.c` and `src/core/ntx_session_bt_hs.c`.
 
-- **Outbound.** If a peer we dialled answers our PE start in plaintext, the plaintext
-  fallback is refused for a strict slot: `sp_drop(..., "plaintext_strict_share")`. There is no
-  compatibility path to plaintext for a share.
-- **Inbound.** If a peer we accepted completes MSE and then the inner handshake names a strict
-  slot, fine — that peer is counted in `in_ok` (`tts_in_ok`, status tag `inN`, the "we are
-  actually reachable" signal for a share). A peer that begins with a **plaintext** handshake is
-  dropped without a byte in return once its hash matches a strict slot.
+- **Every slot is encrypted.** NSEC is mandatory for every peer, so what distinguishes a
+  strict slot is not "encrypted" but the two gates below: it never answers a peer whose
+  `info_hash` does not resolve to a matchable slot, and it has no fallback to negotiate.
+- **Inbound and `in_ok`.** A peer we accepted that completes NSEC and whose inner handshake
+  names a strict slot is counted in `in_ok` (`tts_in_ok`, status tag `inN`) — the "we are
+  actually reachable" signal for a share. A peer that begins with a plaintext BitTorrent
+  handshake gets no byte back (`sp_bths_try`, reject reason `bths_bad_magic`).
 - **The plaintext hold (§7.1).** For any torrent, an inbound peer that starts in plaintext no
-  longer gets our handshake at fallback time. `sp_plaintext_fallback` sends nothing on an
-  inbound connection; `sp_bths_try` sends the reply only after the full 68-byte handshake
-  arrived **and** its `info_hash` matched a slot. Before that, a port scanner that connects and
-  sends nothing gets no response at all, so it cannot read the info hash of a live torrent out
-  of us. Handshakes for unknown hashes are dropped with no reply (`sp_build_bt_handshake`
-  zeroes the buffer when no slot is chosen).
-- **The MSE answer names the matched slot.** The responder builds its own handshake inside
-  `ntx_pe` in state `RECV_HS`, i.e. only after `pe_verify_skey` proved one of our hashes and
-  `pe->infohash` became that slot; the session supplies the bytes through the `ntx_pe` reply
-  hook (`ntx_pe_set_reply_hs`, wired in `ntx_session_peer_on_accept` to `sp_pe_reply_hs` in
-  `ntx_session_bt_hs.c`). The hook also checks that the initiator's own handshake resolves to
-  the **same** slot and refuses otherwise, so a peer that holds one share's info hash can never
-  read a second share's hash out of our reply, and a refusal costs it zero bytes (nothing is
-  sent before the decision). The plaintext path is unaffected: it still answers from
-  `sp_bths_try`.
+  longer gets our handshake at reply time. `sp_bths_try` sends the reply only after the full
+  68-byte handshake arrived **and** its `info_hash` matched a slot (`sp_match_tts`). Before
+  that, a port scanner that connects and sends nothing gets no response at all, so it cannot
+  read the info hash of a live torrent out of us. Handshakes for unknown hashes are dropped
+  with no reply (`sp_build_bt_handshake` zeroes the buffer when no slot is chosen).
 - **A slot has to be matchable before it can answer (`sp_slot_matchable`, R6).** Both the
-  handshake matcher (`sp_match_tts`, including its v2 upgrade loop) and the MSE SKEY candidate
-  list (`sp_pe_set_infohash`) skip a slot that is `NTX_TTS_DEAD`, whose `info_hash` is all
-  zeros, or that is owned by a share which does not serve (`ntx_session_share_serving` == 0 —
-  still hashing, or failed). While `--share` hashes its file the slot carries 40 zero bytes as
-  its info hash (§5.3) and the zero hash is public knowledge, so without this gate a peer could
-  complete a plaintext handshake or MSE against bytes we have not verified. Plain download
-  torrents are unaffected: `ntx_session_share_serving` answers 1 for them, so only the
-  all-zero rule can ever hide one.
-- MSE itself is unchanged: RC4 only, 768-bit DH, no authentication. Strict mode raises the
-  bar against passive off-path observation and against an on-path peer that simply refuses to
-  encrypt; it does not authenticate the peer.
+  handshake matcher (`sp_match_tts`, including its v2 upgrade loop) and the NSEC candidate
+  list (`ntx_nsec_set_infohash` / `ntx_nsec_add_infohash_candidate`) skip a slot that is
+  `NTX_TTS_DEAD`, whose `info_hash` is all zeros, or that is owned by a share which does not
+  serve (`ntx_session_share_serving` == 0 — still hashing, or failed). While `--share` hashes
+  its file the slot carries 40 zero bytes as its info hash (§5.3) and the zero hash is public
+  knowledge, so without this gate a peer could complete a handshake against bytes we have not
+  verified. Plain download torrents are unaffected: `ntx_session_share_serving` answers 1 for
+  them, so only the all-zero rule can ever hide one.
+- **What strictness does not buy.** NSEC proves the peer holds the ML-DSA-87 identity key it
+  presented in this session's transcript; there is no PKI and no name behind that key. See
+  `SECURITY.md`.
+
 
 ## DHT (BEP 5, BEP 32)
 
@@ -373,7 +352,7 @@ Modules: `ntx_torrent.c` (v1 / v2 / hybrid dispatch, hash gate, piece layers),
 `ntx_torrent_meta.c` (version and info hash), `ntx_torrent_v2.c` and `ntx_torrent_v2_layers.c`
 (file tree and piece layers), `ntx_merkle.c` (SHA-256 merkle tree and proof verification),
 `ntx_magnet.c` (`btmh`), `ntx_hash_msg.c` (codec for messages 21-23). The peer transport,
-including uTP, is shared between v1 and v2.
+is shared between v1 and v2.
 
 ### What the metainfo parser accepts
 
@@ -625,5 +604,5 @@ Tests: `t_hash_msg.c`, `t_hash_exchange.c`, `t_merkle.c`, `t_bep52_meta.c`, `t_b
 
 ## Transport, TLS, tunnel
 
-HTTPS pinning and TLS, the NTX2 tunnel, SOCKS5 and uTP are described in
+HTTPS pinning and TLS, the NTX2 tunnel and SOCKS5 are described in
 [`network.md`](network.md).

@@ -4,9 +4,9 @@
 #
 # Usage (from anywhere): scripts/mips/native-check.sh
 #
-# Proves the mipsel portability changes (32-bit x25519 fallback in
-# src/crypto/ntx_x25519_fe.c, pointer-size-guarded GCM checks in
-# src/crypto/ntx_aes.c) did not disturb the native 64-bit build:
+# Proves the mipsel portability changes (pointer-size-guarded GCM checks in
+# src/crypto/ntx_aes.c; the old 32-bit x25519 fallback went with X25519 in
+# Task 11) did not disturb the native 64-bit build:
 #
 #   1. Compiles ALL src/*.c as ONE program -> test/.agent-work/native-check/ntx-native
 #      with the same flags `make ntx` uses, minus only the PIE/RELRO link-time

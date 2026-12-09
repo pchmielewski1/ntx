@@ -1,14 +1,23 @@
 # ntx community pin file — for `./ntx --https-pin-file=pins.txt`
 #
-# Format:  <host> <64-hex SPKI pin>   (SHA-256 of the leaf SubjectPublicKeyInfo DER)
+# Format:  <host> <96-hex SPKI pin>   (SHA-384 of the leaf SubjectPublicKeyInfo DER)
 # Rules:   exact hosts only — NO wildcards (subdomain takeover stays out of the pin).
 # Scope:   HTTPS trackers/webseed. The DoH pool pins live in the binary
 #          (src/proto/ntx_doh_pins.h); these entries double as an audit reference
 #          for that pool and as pins if a DoH host is ever fetched as plain HTTPS.
 #
-# These pins were captured on 2026-09-02 (openssl s_client -> leaf SPKI -> sha256). Servers rotate
-# keys: the pins compiled into the binary are authoritative for DoH, and an entry here that no longer
-# matches simply fails closed.
+# ⚠ UNPINNABLE SINCE THE SHA-384 MIGRATION (Task 12, CNSA 2.0). The digest rows below are
+# the SHA-256-era values captured on 2026-09-02. `pin_file_load` (src/proto/ntx_https_pin.c:244)
+# now accepts exactly 96 hex chars, so every row here is rejected on length and parses to ZERO
+# usable pins: a build pointed at this file fails closed on every HTTPS host rather than
+# accepting a weaker digest. Nothing silently falls back to SHA-256.
+#
+# Regenerating this file is a trust decision, not a build step: `make pins-update` fetches each
+# server's current leaf over the network, so it re-pins to whatever key is served at that moment
+# — and at least four hosts in the survey have genuinely rotated since capture (tracker.zhuqiy.com,
+# tracker.7471.top, 1337.abcvg.info, tracker.yume-hatsuyuki.moe read NEW-KEY). Run it deliberately,
+# from a channel you trust, and diff the result. Until then these rows stay as an audit reference.
+#
 #
 # Extend it (VERIFY before pinning — §6.2 forbids pinning an unverified key; the
 # -verify_return_error/-verify_hostname flags make openssl abort on a bad chain or

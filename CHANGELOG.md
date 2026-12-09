@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased — PQC / CNSA 2.0 transition (breaking)
+
+Implements NSA/CSS advisory `pp-26-4956`. Hand-written in-tree crypto; KAT/ACVP-tested
+against published vectors; **no third-party audit** — see `SECURITY.md`.
+
+### Removed (deleted, not disabled)
+
+- **MSE/PE**: 768-bit Diffie-Hellman, RC4, the verification constant, `crypto_provide` /
+  `crypto_select`, and the plaintext-handshake compatibility path (`--compat-peers`).
+- **TLS 1.2** and every classical suite it needed; the TLS 1.3 fallback and
+  `-DNTX_TLS13_LIVE=0`. The client now speaks TLS 1.3 in the CNSA profile only.
+- **uTP (BEP 29)** and **BEP 55 holepunch (`ut_holepunch`)** — an unauthenticated UDP
+  transport and a peer-supplied dial. `--utp` no longer exists.
+- Unapproved primitives: HMAC-SHA1, AES-128-CTR, AES-128-GCM, RSA, P-256, X25519, SHA-1 KDF
+  (with their KAT cases), and the NTX1 tunnel.
+
+### Added
+
+- **NSEC** peer channel (`NTXSEC`): ML-KEM-1024 + P-384 key establishment, HKDF-SHA384,
+  AES-256-GCM records with per-direction sequence numbers, ML-DSA-87 peer identity, the
+  `info_hash` bound into the transcript. Mandatory for every peer; no plaintext path.
+- **NTX2 tunnel**: ML-KEM-1024 ephemeral forward secrecy + HKDF-SHA384 + AES-256-GCM. NTX1
+  servers are refused fail-closed.
+- **TLS 1.3 CNSA profile**: suite `0x1302`, groups `MLKEM1024` (`0x0202`) and
+  `SecP384r1MLKEM1024` (`0x11ED`), `id-ml-dsa-87` `CertificateVerify`.
+- **SHA-384 SPKI pins** everywhere (TLS, HTTPS, share trackers, DoH, TOFU store) replacing the
+  SHA-256 digests; `scripts/pins/pins.py` and `make pins-check` follow.
+- **ML-DSA-87 release signing** (FIPS 204, deterministic): `tools/ntx_sign.c` with
+  `make ntx-sign` / `make sign` / `make verify-sig`, roundtrip + tamper detection in
+  `make test-cli`, key custody in `docs/releasing.md`.
+- **Fuzz coverage** for the new attack surfaces: `fuzz_nsec` (fast record/framing target plus a
+  full-primitive slow target) and the restored CNSA `fuzz_x509` DER/SPKI walk, with corpora.
+- A C-based CNSA share tracker for the share end-to-end test, so `make test-share` passes
+  again instead of carrying an expected-fail marker.
+
+### Known blocked on third parties
+
+- The DoH pool and the built-in HTTPS share-tracker pins are **UNPINNABLE**: those providers
+  serve RSA/ECDSA certificates, so no digest can match an ML-DSA-87-only client. Both stay
+  **fail-closed** — DoH never falls back to plaintext DNS, and `--share` refuses to start
+  until `make pins-update` repopulates the table from providers that serve ML-DSA-87.
+
 ## 0.1.6 - 2026-11-19
 
 ### Features

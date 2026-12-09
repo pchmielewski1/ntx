@@ -5,7 +5,7 @@
 
 /* `make probe` and the mock-handshake suites link this file without the
    generated share-tracker table; the weak refs let them link and skip the
-   share pool (same pattern as the weak refs in ntx_tls.c). */
+   share pool (the weak-ref pattern the deleted ntx_tls.c also used). */
 __attribute__((weak)) extern int ntx_share_tracker_count(void);
 __attribute__((weak)) extern const ntx_share_tracker *ntx_share_tracker_get(int);
 

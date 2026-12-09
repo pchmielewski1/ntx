@@ -2,10 +2,14 @@
 
 ## Status of this project
 
-`ntx` is a **hobby / learning project**. It contains hand-written implementations of
-SHA-1/256, HMAC, HKDF, AES-GCM, RC4, X25519, P-256 ECDSA, RSA PKCS#1 v1.5 / PSS verification,
-768-bit DH (BitTorrent MSE/PE) and a TLS 1.3 / 1.2 client. None of this has been reviewed by an
-independent cryptographer, and none of it has the years of scrutiny that OpenSSL,
+`ntx` is a **hobby / learning project**. It contains hand-written, in-tree implementations of
+the CNSA 2.0 / PQC stack — ML-KEM-1024, ML-DSA-87, SHA-3/SHAKE, SHA-256/384/512, HMAC, HKDF,
+AES-256-GCM, P-384 (ECDSA/ECDH) and a TLS 1.3 client restricted to the CNSA profile — plus the
+NTX2 tunnel and NSEC peer channel built on them. The legacy classical stack (RC4, X25519,
+P-256 ECDSA, RSA, 768-bit DH, TLS 1.2, uTP) was deleted in the PQC transition, not disabled.
+Every primitive is KAT/ACVP-tested against published vectors (NIST CAVP/FIPS, pinned provenance
+under `test/fixtures/pqc/`), but **the code has had no third-party audit**: none of it has been
+reviewed by an independent cryptographer, and none of it has the years of scrutiny that OpenSSL,
 BoringSSL or libsodium have. **Do not use `ntx` to protect anything you could not afford to
 lose**, and do not copy its crypto into other projects.
 

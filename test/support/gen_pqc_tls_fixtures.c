@@ -50,7 +50,7 @@ static const uint8_t ALGID_MLDSA87[13] = {0x30, 0x0B, 0x06, 0x09, 0x60, 0x86, 0x
                                           0x03, 0x04, 0x03, 0x13};
 
 /* SPKI DER exactly as the handshake Certificate leaf embeds it (same shape as
- * test/t_tls13_cnsa.c build_cert and ntx_tls.c's find_spki walk). */
+ * test/t_tls13_cnsa.c build_cert and ntx_tls_rec.c's find_spki walk). */
 static size_t build_spki(uint8_t *out, size_t cap, const uint8_t *pk, size_t pk_len) {
     size_t o = 0;
     memcpy(out + o, ALGID_MLDSA87, sizeof ALGID_MLDSA87);

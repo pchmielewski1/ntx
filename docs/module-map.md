@@ -2,7 +2,7 @@
 
 Every file under `src/`, grouped by directory, with its responsibility. Layering and data flow are described in [architecture.md](architecture.md).
 
-The build compiles every `src/**/*.c` into one binary (`make ntx`). Most unit tests `#include` the `.c` files they need instead of linking against the tree (see [testing.md](testing.md)); that is why a few modules use weak stubs for optional neighbours (for example the DoH stubs in `ntx_sock.c` and the uTP entry points in `ntx_netx.c`).
+The build compiles every `src/**/*.c` into one binary (`make ntx`). Most unit tests `#include` the `.c` files they need instead of linking against the tree (see [testing.md](testing.md)); that is why a few modules use weak stubs for optional neighbours (for example the DoH stubs in `ntx_sock.c` and the DHT entry point in `ntx_netx.c`).
 
 ## `src/`
 
@@ -20,9 +20,9 @@ The build compiles every `src/**/*.c` into one binary (`make ntx`). Most unit te
 | `ntx_session_internal.h` | `struct ntx_session`, the peer-phase and message-id enums, tuning constants and the declarations shared between the `ntx_session_*.c` files |
 | `ntx_session.c` | Session lifecycle, 100 ms tick, torrent slots (add/remove/pause), peer slot allocation, outbound dial policy, accept path, metainfo-ready hook |
 | `ntx_session_peer.c` | Per-peer socket I/O, outbound buffering, BitTorrent message parsing and dispatch, connection/handshake/idle timeouts, BEP52 hash exchange (serving requests, the request pump for pure-v2 piece layers, receiving `hashes`) |
-| `ntx_session_pe.c` | Glue between a peer slot and the MSE/PE state machine, plaintext fallback, `have` map setup |
+| `ntx_session_pe.c` | NSEC (PQC peer channel) session glue (`sp_nsec_*`, `sp_setup_phave`, ...): every peer byte enters via `sp_nsec_pump` and leaves via `ntx_nsec_seal`; there is no plaintext peer path |
 | `ntx_session_bt_hs.c` | BitTorrent handshake build/verify, promotion of a peer to the OK phase, per-peer polling of OK peers |
-| `ntx_session_data.c` | Download and upload logic: request scheduling (rarest-first, endgame), block receive and piece verification queue, serving requests, rate limiting, choke/unchoke, seed-ratio, resume verification, BEP55 hole-punch handling |
+| `ntx_session_data.c` | Download and upload logic: request scheduling (rarest-first, endgame), block receive and piece verification queue, serving requests, rate limiting, choke/unchoke, seed-ratio, resume verification |
 | `ntx_session_meta.c` | `ut_metadata` (BEP9) state per torrent: request pump, piece assembly and info-hash check when fetching, serving the info dict to other peers |
 | `ntx_session_pex.c` | `ut_pex` (BEP11) receive and periodic send |
 | `ntx_session_trk.c` | Tracker scheduling: UDP (BEP15) and HTTP(S) announces, retries, dead-tracker accounting, `event=stopped` on exit, peer boosting |
@@ -40,7 +40,7 @@ The build compiles every `src/**/*.c` into one binary (`make ntx`). Most unit te
 | `ntx_merkle.h`, `ntx_merkle.c` | BEP52 SHA-256 Merkle trees: piece/file roots and proof ingestion |
 | `ntx_hash_msg.h`, `ntx_hash_msg.c` | Codec for the BEP52 hash-exchange messages (`hash request` 21, `hashes` 22, `hash reject` 23) |
 | `ntx_store.h`, `ntx_store.c` | On-disk storage: single- and multi-file layout, piece map, piece read/write/verify, resume detection |
-| `ntx_session_priv.c` | BEP 27 dial and extension-handshake policy (design §4): private torrents dial tracker-sourced addresses only and refuse PEX/DHT/holepunch. Inbound accepts never pass through it — BEP 27 restricts initiation only |
+| `ntx_session_priv.c` | BEP 27 dial and extension-handshake policy (design §4): private torrents dial tracker-sourced addresses only and refuse PEX/DHT. Inbound accepts never pass through it — BEP 27 restricts initiation only |
 | `ntx_session_portmap.h`, `ntx_session_portmap.c` | NAT-PMP/PCP port-mapping driver for shares (design §8): default-gateway discovery from the route files, PCP-then-NAT-PMP per family, nonce and retransmission clock, source-address checks, lifetime and renewal, CGNAT detection. Enum values are the JSON `port_map` numbers verbatim |
 | `ntx_share.h`, `ntx_share.c` | Public contract of `--share` (design §5): synchronous pre-flight checks (open, `S_ISREG`, size, name, tracker table, free slot, store dir created and proven writable), hashing loop, slot lifecycle, change detection, failure reasons |
 | `ntx_share_meta.h`, `ntx_share_meta.c` | Incremental hasher and private hybrid v1 + v2 metainfo builder (design §5.2, §5.3): piece-length choice in 16 KiB–64 MiB under `NTX_SHARE_MAX_PIECES`, `private = 1`, random salt key |
@@ -51,19 +51,13 @@ The build compiles every `src/**/*.c` into one binary (`make ntx`). Most unit te
 
 | File | Responsibility |
 |------|----------------|
-| `ntx_netx.h`, `ntx_netx.c` | epoll event loop and timer heap; TCP/UDP listeners (v4 and v6); shared UDP socket demultiplexed between DHT and uTP; connection routing (tunnel → uTP / SOCKS5 → raw TCP) |
+| `ntx_netx.h`, `ntx_netx.c` | epoll event loop and timer heap; TCP/UDP listeners (v4 and v6); shared UDP socket classified to DHT; connection routing (tunnel → SOCKS5 → raw TCP) |
 | `ntx_addr.h`, `ntx_addr.c` | `ntx_addr` (IPv4/IPv6), comparison, formatting, and the "special address" predicate used to refuse loopback/link-local/multicast peers |
 | `ntx_sock.h`, `ntx_sock.c` | Socket helpers: create/bind/listen/connect for TCP and UDP (v4/v6), port-range bind, host resolution through DoH (no system resolver) |
 | `ntx_proxy.h`, `ntx_proxy.c` | SOCKS5 client state machine (CONNECT and UDP ASSOCIATE) and `--proxy=` parsing |
 | `ntx_tunnel.h`, `ntx_tunnel.c` | Client for the NTX2 tunnel: an encrypted (ML-KEM-1024 ephemeral FS + HKDF-SHA384 + AES-256-GCM), multiplexed connection that carries peer TCP connections as virtual fds; unauthenticated as peer identity, NTX1 refused fail-closed |
-| `ntx_tls.h`, `ntx_tls.c` | TLS client handshake driver (TLS 1.3 first, fresh-connection fallback to TLS 1.2), SPKI pin / TOFU check, application data I/O |
-| `ntx_tls13.h`, `ntx_tls13.c` | Pure TLS 1.3 building blocks (RFC 8446): key schedule, record protection, handshake message builders and parsers |
-| `ntx_tls_rec.c` | TLS 1.2 record layer and PRF |
-| `ntx_utp.h`, `ntx_utp.c` | uTP (BEP29) glue: virtual fds, per-connection slots demultiplexed by peer address and connection id, UDP I/O (direct or through SOCKS5 UDP ASSOCIATE), timers |
-| `ntx_utp_sm.c` | uTP connection state machine (handshake, windows, SACK, retransmit, close) |
-| `ntx_utp_sm_int.h` | Test-only view of uTP state-machine internals |
-| `ntx_utp_cc.c` | LEDBAT-style delay-based congestion control for uTP |
-| `ntx_utp_hdr.c` | uTP 20-byte header, SACK and extension chain pack/parse |
+| `ntx_tls13.h`, `ntx_tls13.c` | CNSA 2.0 TLS 1.3 client (the only profile, Task 8/11): suite `0x1302` only, groups `MLKEM1024`/`SecP384r1MLKEM1024`, `ML-DSA-87` sigalgs only, SHA-384 key schedule (RFC 9846/RFC 10024), AES-256-GCM record layer, ML-DSA SPKI certverify + pin/TOFU check, application data I/O |
+| `ntx_tls_rec.h`, `ntx_tls_rec.c` | Shared socket I/O, fetch budget and SPKI helpers for the CNSA client (DER/SPKI walk: `find_spki` / `ntx_tls_spki_from_cert`) — split out of `ntx_tls.c`, which Task 11 deleted with the TLS 1.2 record layer and PRF |
 
 ## `src/proto/` — wire formats and protocol logic
 
@@ -76,9 +70,7 @@ The build compiles every `src/**/*.c` into one binary (`make ntx`). Most unit te
 | `ntx_ext.h`, `ntx_ext.c` | BEP10 extension framing and extension handshake |
 | `ntx_utmeta.h`, `ntx_utmeta.c` | `ut_metadata` (BEP9) message encode/decode |
 | `ntx_pex.h`, `ntx_pex.c` | `ut_pex` (BEP11) payload parse and build, IPv4 and IPv6 |
-| `ntx_holepunch.h`, `ntx_holepunch.c` | `ut_holepunch` (BEP55) payload codec and relay/target/race policy |
-| `ntx_pe.h`, `ntx_pe.c` | MSE/PE handshake state machine |
-| `ntx_pe_vc.c` | MSE/PE crypto layer: DH public values, `SKEY` obfuscation, RC4 key derivation, verification constant |
+| `ntx_nsec.h`, `ntx_nsec.c` | NSEC: the PQC peer channel — NTXSEC Msg A/B/C handshake (ephemeral ML-KEM-1024 + P-384 ECDH + per-connection ML-DSA-87, FIPS 204 deterministic sign) and the AES-256-GCM record layer (`ntx_nsec_seal`/`open`, seq-replay/tag protection); every peer byte, MSE-era plaintext included, is refused fail-closed |
 | `ntx_tracker.h`, `ntx_tracker.c` | UDP tracker (BEP15) packet build/parse, compact peer lists (v4 and v6), HTTP announce URL builder and response parser |
 | `ntx_http.h`, `ntx_http.c` | Blocking HTTP/1.1 GET and Range GET (also dispatches `https://`), proxy-aware connect, tracker-reply dictionary parsing |
 | `ntx_http_url.h`, `ntx_http_url.c` | `http://` / `https://` URL parser (rejects control bytes) |
@@ -102,18 +94,18 @@ The build compiles every `src/**/*.c` into one binary (`make ntx`). Most unit te
 
 | File | Responsibility |
 |------|----------------|
-| `ntx_sha1.h`, `ntx_sha1.c` | SHA-1 |
-| `ntx_sha256.h`, `ntx_sha256.c` | SHA-256 |
-| `ntx_hmac.h`, `ntx_hmac.c` | HMAC-SHA1 and HMAC-SHA256 (one-shot and incremental) |
-| `ntx_hkdf.h`, `ntx_hkdf.c` | HKDF-SHA256 (RFC 5869) |
-| `ntx_aes.h`, `ntx_aes.c` | AES-128 with CTR and GCM |
-| `ntx_rc4.h`, `ntx_rc4.c` | RC4 (MSE/PE only) |
+| `ntx_sha1.h`, `ntx_sha1.c` | SHA-1 (BitTorrent v1 info-hashes only — carve-out, inventory §11) |
+| `ntx_sha256.h`, `ntx_sha256.c` | SHA-256 (BEP52 v2 hashes; not a protection digest) |
+| `ntx_sha3.h`, `ntx_sha3.c` | SHA3-256/384 and SHAKE128/256 (FIPS 202) — the PQC hashing core |
+| `ntx_sha512.h`, `ntx_sha512.c` | SHA-512 and SHA-384 (the CNSA protection digests; SHA-384 = truncated SHA-512) |
+| `ntx_hmac.h`, `ntx_hmac.c` | HMAC-SHA256 and HMAC-SHA384 (one-shot and incremental; the SHA-384 sections are gated behind `NTX_WITH_SHA384`, Task 8 macro contract) |
+| `ntx_hkdf.h`, `ntx_hkdf.c` | HKDF-SHA256 and HKDF-SHA384 (RFC 5869; `NTX_WITH_SHA384` gate as above) |
+| `ntx_aes.h`, `ntx_aes.c` | AES-256 key schedule + AES-256-GCM (the sole AEAD; shared GHASH/CTR core). AES-128 CTR/GCM were dead after the CNSA cutover and deleted in the Task 12 primitive audit |
+| `ntx_mlkem.h`, `ntx_mlkem.c` | ML-KEM-1024 (FIPS 203): keypair/encap/decap + `mlkem1024_check_ek` (§7.2 modulus check) |
+| `ntx_mldsa.h`, `ntx_mldsa.c` | ML-DSA-87 (FIPS 204): deterministic sign (`rnd=NULL`), verify, keypair, SPKI pk parse (RFC 9881) |
+| `ntx_p384.h`, `ntx_p384.c` | P-384 ECDH / ECDSA verify and public-key validation (SP 800-56A checks; RFC 10024 hybrid group) |
 | `ntx_rng.h`, `ntx_rng.c` | Random bytes from `/dev/urandom` through a refilled pool |
 | `ntx_bignum.h`, `ntx_bignum.c` | Big-endian big integers and the Montgomery core (variable-time modexp for public values, constant-time ladder for secret exponents) |
-| `ntx_dh.h`, `ntx_dh.c` | 768-bit Diffie-Hellman for MSE/PE |
-| `ntx_x25519.h`, `ntx_x25519.c`, `ntx_x25519_fe.h`, `ntx_x25519_fe.c` | X25519 and its field arithmetic |
-| `ntx_p256.h`, `ntx_p256.c` | P-256 ECDSA signature verification and SPKI parsing |
-| `ntx_rsa_pkcs1.h`, `ntx_rsa_pkcs1.c` | RSA signature verification: PKCS#1 v1.5 and PSS, both with SHA-256 |
 | `ntx_ct.h` | Constant-time helpers and a non-elidable `ntx_wipe` (header-only) |
 
 ## `src/ui/` — status line, JSON, diagnostics
@@ -129,5 +121,6 @@ The build compiles every `src/**/*.c` into one binary (`make ntx`). Most unit te
 ## Notes
 
 - The DHT is a simplified BEP5 implementation: fixed 16-bucket routing table, K = 8, no dynamic bucket splitting.
-- The TLS client supports only the suites needed for DoH and HTTPS trackers/webseeds: TLS 1.3 with `TLS_AES_128_GCM_SHA256`, and TLS 1.2 ECDHE with AES-128-GCM. There is no TLS server and peer connections never use TLS.
-- Peer connections use MSE/PE, with a plaintext handshake fallback when `compat_peers` is set.
+- The TLS client speaks only the CNSA 2.0 profile (Task 8/11): TLS 1.3, `TLS_AES_256_GCM_SHA384` (`0x1302`) first and only, groups `MLKEM1024`/`SecP384r1MLKEM1024`, `ML-DSA-87` signature algorithms only, SHA-384 trust anchors. TLS 1.2, X25519, P-256 ECDSA, RSA and RC4 were deleted, not disabled. There is no TLS server and peer connections never use TLS.
+- Peer connections use NSEC (NTXSEC): ephemeral ML-KEM-1024 + P-384 + per-connection ML-DSA-87, AES-256-GCM record layer. MSE/PE and the plaintext handshake fallback were deleted in Task 10/11; `--compat-peers` is a hard error.
+- The release binary is signed with ML-DSA-87 via `tools/ntx_sign.c` (`make sign` / `make verify-sig`; key custody in [releasing.md](releasing.md)).

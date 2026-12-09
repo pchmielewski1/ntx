@@ -88,7 +88,7 @@ static int g_fail;
 
 
 /* Build a self-signed-shaped cert DER carrying the given SPKI AlgorithmIdentifier
- * and public key (same shape ntx_tls.c's find_spki walks). */
+ * and public key (same shape ntx_tls_rec.c's find_spki walks). */
 static const uint8_t ALGID_MLDSA87[13] = {0x30, 0x0B, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
                                           0x03, 0x04, 0x03, 0x13};
 static size_t build_cert(uint8_t *out, size_t cap, const uint8_t *algid, size_t algid_len,
