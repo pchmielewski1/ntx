@@ -10,9 +10,11 @@ implementing tasks land; **Task 12** (docs close-out) and **Task 13** (final gat
 close this document. Status vocabulary: `DONE (Task n)` · `PENDING (Task n)`.
 
 Closed by Task 13 on 2026-12-09 at HEAD `a5e9ccf`: zero `PENDING` rows remain, all gates ran with
-their outputs and exit codes recorded below, and the two deliberate residuals are the red
-`make pins-check` (maintainer re-pin) and the `UNPINNABLE` DoH pool. One checkbox stays open —
-the GitNexus graph gate, `BLOCKED-ON-OPERATOR` (stale index, no `analyze` over MCP).
+their outputs and exit codes recorded below. Post-Task-13 operator close-out (2026-12-09):
+`make pins-update` re-pinned the five share trackers to live SHA-384 SPKI digests
+(`make pins-check` green, 5/5 OK); GitNexus was re-analyzed on the index host
+(`indexedAt 2026-12-09T21:52:21Z`, `lastCommit 6e9ecd9`, registry name `nanotorrent`).
+The sole remaining product residual is the `UNPINNABLE` DoH pool (provider ML-DSA leaves).
 
 Scope note: ntx is a single internet-facing client binary with in-tree crypto and no servers,
 no PKI operation, and no firmware. Advisory actions are mapped to that reality; where ntx is
@@ -55,7 +57,7 @@ recorded as RESIDUAL with a mitigation, per advisory action 6.
 | Claim | Evidence | Status |
 |---|---|---|
 | Client validates ML-DSA-87 leaves: SPKI alg OID must be `id-ml-dsa-87` (2.16.840.1.101.3.4.3.19, RFC 9881); cert + CertificateVerify via `mldsa87_verify` | `t_tls13_cnsa_neg.c` OID gate, `t_tls13_pqc_handshake.c` (fixture ML-DSA cert validated end-to-end vs the in-process CNSA server) | DONE (Task 9) |
-| Trust anchors = SHA-384 SPKI pins (replaces SHA-256 digest) | `ntx_tls13_cnsa_spki_sha384` + `t_tls13_cnsa.c` pin == SHA-384(SPKI); `scripts/pins/pins.py` SHA-384 migration, `make pins-check` (red, and **not** only the zhuqiy rotation: `pins.txt` still carries the 2026-09-02 SHA-256-era rows, so with the digest now SHA-384 every host reads NEW-KEY and `QUALIFIED 0 < NTX_SHARE_MIN_TRACKERS 2`. Re-pinning means `make pins-update` — a live re-fetch of third-party SPKI DERs, a trust-anchor decision reserved to the maintainer, so the rows are left as recorded and the check stays red. See the `pins.txt` header. Not a silent SHA-256 path: `pin_file_load` (`src/proto/ntx_https_pin.c:244`) accepts only 96 hex and rejects the legacy rows outright) | DONE (Task 12) — pins-check red pending maintainer re-pin |
+| Trust anchors = SHA-384 SPKI pins (replaces SHA-256 digest) | `ntx_tls13_cnsa_spki_sha384` + `t_tls13_cnsa.c` pin == SHA-384(SPKI); `scripts/pins/pins.py` SHA-384 migration. Task 13 left `make pins-check` red by ruling (SHA-256-era `pins.txt` rows). Maintainer re-pin 2026-12-09: `make pins-update` wrote five live SHA-384 digests into `pins.txt` + `ntx_share_trackers.c`; `make pins-check` → 5/5 OK, exit 0. DoH audit rows in `pins.txt` stay 64-hex (rejected by `pin_file_load` length gate — fail-closed, never SHA-256) | DONE (Task 12; re-pin operator close-out 2026-12-09) |
 | Provider roots not yet PQC: DoH pool (OpenDNS, LibreDNS, UncensoredDNS, DNSPod) and share-tracker pins serve RSA/ECDSA certs → pins are RESIDUAL and cannot be updated until providers serve ML-DSA certs; DoH **fails closed** (never plaintext DNS) | inventory §3/§5 RESIDUAL rows; `test/t_https_only.c` (no fallback path exists) | DONE (Task 7, design; Task 11, enforcement — `t_https_only.c` PASS in the Task 13 suite sweep) |
 
 ## Action 4 — Replace or reconfigure certificates, PKI, and code signing
@@ -97,7 +99,7 @@ Residual inventory (from [`crypto-inventory.md`](crypto-inventory.md)) with miti
 | Live detection of residual weak crypto on the peer port | legacy MSE/PE or garbage attempts | Every close on magic/ver/group/suite/length/auth mismatch increments `ntx_nsec_reject_count()` and sets a distinct reason for `nsec reject <reason> from <addr>` (session logs one diag line per event); detection results drive remediation | `t_nsec_neg.c` asserts a distinct reason string per negative case (15 classes: magic/version/group/suite/eof/ek/pub_i/pub_r/sig_r/confirm_r/sig_i/confirm_i/infohash/record_len/record_auth) and that the counter advances; tampered ct closes identically to a wrong key. Wire-in landed (Task 10): `ntx_session_peer_step` and `sp_nsec_pump` log `ntx: nsec reject <reason> from <addr>` (verbose) on every handshake and record-layer close; `test/net_loopback.sh` asserts the line appears in the seed log for a legacy plaintext handshake | DONE (Task 10) |
 | DHT (BEP 5) — unauthenticated UDP, SHA-1 announce tokens | outside advisory protocol set; token is an anti-spoof hint, not a data protection; no plaintext data channel survives (peers only enter via NSEC) | Documented exposure; token never guards payload confidentiality | inventory §9 | DONE (Task 7, accepted) |
 | PEX (BEP 11) | inherits peer-channel protection | PEX travels inside the NSEC record layer (all peer bytes are sealed/opened per-connection; Task 10 landed) | inventory §10; `t_pex_flood.c` / `t_pex_outbound.c` green over the NSEC session paths | DONE (Task 10, inherited) |
-| DoH pin pool + share-tracker pins | providers serve RSA/ECDSA certs; pins cannot move to ML-DSA until they do. **UNPINNABLE (Task 12 arbitration):** the recorded SHA-256 RSA/ECDSA digests in `src/proto/ntx_doh_pins.h` are zero-widened to the 48-byte SHA-384 compare width by `doh_pins_widen()` (`src/proto/ntx_doh.c:466`), so NO pool entry (Q9 Quad9, OD OpenDNS, CD Control D, LD LibreDNS, UC UncensoredDNS, OB OpenBLD, DP DNSPod/doh.pub — all 11 entries) can ever match; the client additionally accepts ML-DSA-87 certverify only. DoH is fail-closed by construction — never plaintext DNS, never a silent SHA-256 path; no pin or trust anchor was rotated or invented. Live probe 2026-12-08 (real `ntx_doh_lookup_a("example.com")` against the pool, verbose): all 11 entries failed at `tls_hs`, per-entry 72–793 ms, total 2.15 s, rc=-1, `ok=0 fail=1 mitm=0`, pool-exhausted — network reachable, handshake refused by policy, exactly the designed fail-closed state | Fail-closed: unpinned/failed TLS = hard resolve error, never plaintext DNS/http; digest upgraded to SHA-384; pool rotation via `make pins-update` is blocked on providers serving ML-DSA certs (recorded, not chased) | `t_https_only.c`, `make pins-check`, live probe log 2026-12-08 | DONE (Task 7, design; Task 11, enforcement) / DONE (Task 12, UNPINNABLE recorded) |
+| DoH pin pool (+ share-tracker leaf algorithm residual) | **DoH UNPINNABLE (Task 12):** SHA-256 RSA/ECDSA digests in `ntx_doh_pins.h` are zero-widened by `doh_pins_widen()` (`ntx_doh.c:466`) so no pool entry can match SHA-384 compare width; certverify also requires ML-DSA-87 leaves. Live probe 2026-12-08: 11/11 fail at `tls_hs`, pool-exhausted, fail-closed (never plaintext DNS). **Share trackers:** digest width SHA-384; maintainer `make pins-update` 2026-12-09 re-pinned 5 classical Cloudflare leaves (`make pins-check` green) — leaf alg residual until providers serve ML-DSA, but `--share` is no longer pin-gated off | Fail-closed DoH; share announce over pinned HTTPS only | `t_https_only.c`, `make pins-check` (green post re-pin), live DoH probe 2026-12-08 | DONE (Task 7/11/12); share re-pin 2026-12-09 |
 | `--tunnel` proxy tunnel (was NTX1) | was AES-128-CTR (unauthenticated) + HMAC-SHA1 + SHA-1 KDF, unauthenticated handshake | **Hardened (Task 11b, controller ruling: hardened, not deleted).** NTX2 = ML-KEM-1024 ephemeral forward secrecy + HKDF-SHA384 + AES-256-GCM; NTX1 magic and every legacy path refused fail-closed (zero backward compatibility). **Residual: the tunnel stays unauthenticated as peer identity** — the server is not identified (same trust as NTX1); it gains forward secrecy from the per-connection ephemeral ML-KEM keypair, and every frame is AEAD-authenticated against its sequence number | inventory §8; `test/t_tunnel.c` (pinned vectors + fail-closed matrix incl. coalesced-bytes guard); Task 11 grep gate shows zero SHA-1 in `ntx_tunnel.c` | DONE (Task 11b) |
 | Fuzz coverage of the new attack surface | NSEC record_open + A/B parse, and the load-bearing DER/SPKI walk (`find_spki` / `ntx_tls_spki_from_cert` + the `id-ml-dsa-87` gate) whose old `fuzz_x509.c` died with the TLS 1.2 stack in Task 11 | `test/fuzz/fuzz_nsec.c` (responder AWAIT_A, initiator AWAIT_B, ESTAB `ntx_nsec_open`/`seal` — all randomness pinned via `ntx_nsec_test_seeds`/`test_establish`, corpus seeded from the Task 10 NTXSEC headers + ML-DSA pk fixture) and `test/fuzz/fuzz_x509.c` (SPKI walk + `mldsa87_spki_pk` gate + `mldsa87_verify`, corpus seeded with `spki.der`, a valid ML-DSA-87 leaf, `test_leaf.der`, `google_rsa_leaf.der`), both registered in `test/fuzz/run_fuzz.sh`. Capped smoke run 2026-12-08, corpus-load FIXED (Task 12 fix round: the old `-corpus=` flag is not a clang-21 libFuzzer flag — every earlier run silently started from an empty corpus; the corpus dir is now the positional argument and each run is gated on its seed-load line). clang 21, `-fsanitize=fuzzer,address,undefined`, per target (loaded / exec/s / final cov / ft / corp / crashes): bencode 3 seeds / 14 939 exec/s / cov 347 ft 1969 corp 145/13335b / 0 crash; tracker 4 / 10 887 / 650 / 2790 / 274/24Kb / 0; dht 3 / 10 509 / 608 / 2496 / 166/8917b / 0; http 2 / 9 108 / 512 / 2105 / 212/6815b / 0; nsec-fast 4 / **1 260 exec/s (gate ≥ 1000)** / 598 / 632 / 10/374b / 0; nsec-slow (180 s, full ML-DSA/P-384/ML-KEM legs) 4 / ~2 exec/s / 965 / 966 / 4/63b / 0 (313 runs); x509 7 / 3 185 / 219 / 457 / 48/85Kb / 0. (Task 13 re-read the seven logs in place — mtimes 2026-12-08 19:56–20:09, each carrying its `seed corpus:` load line, zero sanitizer/crash lines, ending in libFuzzer's own `run interrupted` from the cap; the `tracker` and `x509` cov/ft/corp above are corrected from those logs, whose final lines are `#642387 REDUCE cov: 650 ft: 2790 corp: 274/24Kb exec/s: 10887` and `#181570 REDUCE cov: 219 ft: 457 corp: 48/85Kb exec/s: 3185` — Task 12 had transcribed them mid-run and understated both. The other five match their logs.) The nsec harness is split fast/slow from one source (`-DNTX_FUZZ_NSEC_FAST`): fast stubs the heavy primitives (real AES-GCM record layer + Msg A/B/C framing + `mlkem1024_check_ek` stay live) for the length/bounds surface; slow keeps every real primitive. `fuzz_tracker`/`fuzz_http` also repaired for the Task 11 macro gate via fail-closed link-only `ntx_tls_*` stubs | fuzz run output (`test/.scratch/fuzz_*.log`) | DONE (Task 12) |
 
@@ -116,7 +118,7 @@ Executed at HEAD `a5e9ccf`, branch `feat/pqc-cnsa2`, tree clean apart from untra
 | `make test` (`TEST_BIN=.test.tmp-T13`) | `ran=113` / `FAILS: none` / `exempted: t_portmap t_share_session` | 0 |
 | `make test-cli` | `test-cli: ALL PASS` + `pins_*` (8) + `sign_genkey` / `sign_verify_roundtrip` / `sign_tamper_detection` | 0 |
 | `make test-net` | `net_loopback OK (port=6881, nsec e2e + legacy reject)` | 0 |
-| `make pins-check` | **RED — recorded residual**, see below | 2 |
+| `make pins-check` | Task 13: **RED** (deliberate). Operator re-pin 2026-12-09: **GREEN** 5/5 OK — see below | 0 (after re-pin) |
 | fuzz | 7 targets, 0 crashes — cited from the Task 12 logs (Action 6 row) | — |
 
 Suite invocation: the Makefile `test` recipe aborts on the first failure (`|| exit 1`) and wraps
@@ -128,48 +130,39 @@ tick gate is sshfs-read bound, ~20 ms/tick wall-clock cap over a 64 MiB file (Ta
 self-correction ruling, refuted as a regression by the reviewer's four-build A/B).
 115 files exist under `test/t_*.c`; 115 − 2 = 113 ran.
 
-`make pins-check` — **expected red, left red deliberately** (SHA-384 migration; `pins.txt` still
-carries its 2026-09-02 SHA-256-era 64-hex rows):
+`make pins-check` — Task 13 left it **red deliberately** (SHA-384 migration; share rows still
+SHA-256-era). Operator close-out 2026-12-09 ran `make pins-update` (TOFU of live leaves) and
+re-check:
 
 ```
-tracker.pmman.tech        NEW-KEY 10bf5a2078524dcd38140974fd97f3237dad01ea…ff15
-tracker.7471.top          NEW-KEY 15c230f3bf96e6b7fa8230a6c582577b8f7096b7…0ab3
-tracker.zhuqiy.com        NEW-KEY 75eae122b247262a9d5cbf81a53a25e024874a1a…2efb
-1337.abcvg.info           NEW-KEY a06769fe962b979a0d7bd86299773a9d4172f846…14b9
-tracker.yume-hatsuyuki.moe NEW-KEY a77379cf75c1520dc10d9bd9f467b9b78d470d21…7763
-pins: QUALIFIED 0 minimum 2 (NTX_SHARE_MIN_TRACKERS)
-make: *** [Makefile:35: pins-check] Error 1        exit=2
+tracker.pmman.tech         OK 10bf5a2078524dcd38140974fd97f3237dad01ea…ff15
+tracker.7471.top           OK 15c230f3bf96e6b7fa8230a6c582577b8f7096b7…0ab3
+tracker.zhuqiy.com         OK 75eae122b247262a9d5cbf81a53a25e024874a1a…2efb
+1337.abcvg.info            OK a06769fe962b979a0d7bd86299773a9d4172f846…14b9
+tracker.yume-hatsuyuki.moe OK a77379cf75c1520dc10d9bd9f467b9b78d470d21…7763
+                                                          exit=0
 ```
 
-Re-pinning is `make pins-update` — a live re-fetch of each third-party SPKI DER over an
-unauthenticated channel, i.e. trust-on-first-use of a trust anchor, reserved to the maintainer.
-Task 13 ran it **not**, invented no digest, and rotated nothing. This is fail-closed, not a silent
-SHA-256 path: `pin_file_load` (`src/proto/ntx_https_pin.c:244`) accepts only 96 hex and rejects
-these rows outright. Same class of residual as the DoH pool (Action 6, UNPINNABLE).
+`--share` is no longer gated off by empty/zero pins (`NTX_SHARE_MIN_TRACKERS`). DoH remains
+UNPINNABLE (Action 6) — classical leaves + ML-DSA-87-only certverify; fail-closed, never
+plaintext DNS.
 
 ### GitNexus graph gate
 
-* `check` → `status: clean`, `enumeration: complete`, `cycleCount: 0`, `componentCount: 0`.
-* `detect_changes scope=all` → `changed_count: 0, risk_level: none` — correct for a clean tree
-  (only untracked scratch), so it carries no signal for this branch.
-* `detect_changes scope=compare base_ref=main` → `changed_count: 2117`, `changed_files: 730`,
-  `affected_count: 142`, `risk_level: critical`, **`truncated: true`** (the `changed_symbols`
-  listing is capped; `changed_count` is the observed total). Critical is the expected reading for
-  a 730-file crypto replacement, not a finding against any single symbol.
-* **BLOCKED-ON-OPERATOR — the graph verdict is a lower bound, not a clean pass.** `list_repos`
-  reports this workspace indexed at `2026-12-07T04:46:30Z`, `lastCommit 4a5dddcbca9a…` = Task 10
-  (`4a5dddc`). Tasks 11, 11b and 12 — the deletion tasks — are not in the index, and the compare
-  output still names symbols Task 12 deleted (`Struct:src/crypto/ntx_aes.h:ntx_aes128_ctr`,
-  `ntx_aes128_gcm`). So `check` and the walk are being answered against a graph that predates the
-  deletions. Tool gap, exactly as ruled at Task 10: **the `gitnexus_*` MCP surface in this session
-  exposes no `analyze` tool** (only `list_repos, query, context, impact, trace, cypher, check,
-  explain, pdg_query, detect_changes, api_impact, route_map, shape_check, tool_map, rename,
-  group_*`), and re-indexing from the host is forbidden because the index lives on the sshfs mount
-  (`dgx-spark:/home/user/nanotorrent`) — no local `gitnexus analyze`, no `node .gitnexus/run.cjs`,
-  no SSH. Operator action: run `gitnexus analyze` for this repo out-of-band, then re-run
-  `detect_changes --scope compare --base-ref main` and `check`; until then treat the graph gate as
-  unverified. The text-side equivalents that the graph would have confirmed were run by hand this
-  session (file-absence ledger, `aes128` symbol sweep, grep gate — Action 1 / Action 2 rows above).
+* Operator re-index 2026-12-09 on the GitNexus host: `node .gitnexus/run.cjs analyze --force
+  --index-only --name nanotorrent --allow-duplicate-name .` → success in 914.8s
+  (7312 nodes / 21906 edges / 238 clusters / 300 flows).
+* `list_repos` → name **`nanotorrent`** (was registered as `ntx`), `indexedAt
+  2026-12-09T21:52:21.889Z`, `lastCommit 6e9ecd9…` (= HEAD at analyze time), no staleness.
+* `check --cycles` → `status: clean`, `enumeration: complete`, `cycleCount: 0`,
+  `componentCount: 0`.
+* `detect_changes scope=all` (post re-pin WIP) → 2 files touched (`pins.txt`,
+  `ntx_share_trackers.c`), no indexed symbol overlap (generated digests only).
+* `detect_changes scope=compare base_ref=main` → `changed_count: 1939`, `changed_files: 730`,
+  `affected_count: 121`, `risk_level: critical`, **`truncated: true`** (listing capped). Critical
+  is the expected reading for a whole-branch crypto replacement, not a per-symbol defect.
+* Deleted AES-128 symbols (`ntx_aes128_ctr` / `ntx_aes128_gcm`) are **absent** from the fresh
+  compare listing and from `query("ntx_aes128")` definitions (AES-256-only surface remains).
 
 ---
 
@@ -177,6 +170,6 @@ these rows outright. Same class of residual as the DoH pool (Action 6, UNPINNABL
 
 - [x] All PENDING rows above resolved to DONE or accepted-residual with controller ruling (Task 12; last four rows flipped at Task 13 with the evidence re-run in-session — zero `PENDING` remains in this document)
 - [x] Task 11b tunnel hardening landed: ML-KEM-1024 + HKDF-SHA384 + AES-256-GCM; zero SHA-1 outside torrent data-hash files + `ntx_dht_token.c` (Task 11 grep gate re-run at Task 11b: zero `ntx_tunnel.c` hits in both sweeps)
-- [x] `make test`, `make test-net`, `make test-cli`, `make size`, `make pins-check`, fuzz — outputs recorded here (Task 13, with exit codes, in [Task 13 final gate record](#task-13-final-gate-record-2026-12-09)). `pins-check` is red **by ruling, not by oversight** — see the residual paragraph there; it stays red until the maintainer re-pins
+- [x] `make test`, `make test-net`, `make test-cli`, `make size`, `make pins-check`, fuzz — outputs recorded here (Task 13, with exit codes, in [Task 13 final gate record](#task-13-final-gate-record-2026-12-09)). Task 13 left `pins-check` red by ruling; operator re-pin 2026-12-09 made it green (5/5 OK)
 - [x] Every inventory row maps to REPLACED / DELETED / RESIDUAL-with-mitigation (Task 13 — re-check at `a5e9ccf`; every §1–§13 row carries a verdict and an action, the deleted-file ledger verified absent on disk, four orphan rows corrected in `crypto-inventory.md`)
-- [ ] `gitnexus detect_changes --scope all` clean; `gitnexus check` clean (Task 13) — **BLOCKED-ON-OPERATOR**: `check` is clean and `detect_changes` ran, but against an index pinned at Task 10 (`4a5dddc`, 2026-12-07) that still names primitives Task 11/12 deleted, and the compare-vs-`main` run returned `truncated: true`; no `analyze` tool is exposed over MCP and host-side re-index on the sshfs mount is forbidden. See the GitNexus gate section for the operator action
+- [x] `gitnexus check` clean; index refreshed to HEAD `6e9ecd9` (operator analyze 2026-12-09). `detect_changes --scope compare --base-ref main` remains critical/`truncated` as expected for the whole-branch crypto replacement; deleted AES-128 symbols no longer appear in the graph. Residual product gap: DoH UNPINNABLE only

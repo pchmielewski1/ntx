@@ -56,7 +56,7 @@ RESIDUAL (cannot be remediated now; mitigation stated).
 | Algorithm | Role | Where | Verdict | Action |
 |---|---|---|---|---|
 | TLS via `ntx_https` | all TLS roles | generated table + `ntx_https` | ❌ | REPLACED — Task 8 |
-| SHA-256 SPKI pins: tracker.pmman.tech, tracker.7471.top, tracker.zhuqiy.com, 1337.abcvg.info, tracker.yume-hatsuyuki.moe | trust anchor | `ntx_share_trackers.c:23–36` (generated block, `make pins-update`) | ❌ (SHA-256; third-party trackers will not serve ML-DSA certs on our timeline) | **RESIDUAL**: pins cannot be replaced until providers serve ML-DSA-87 certs → digest SHA-384 (Task 12); handshake failure = tracker dropped, never downgraded to http |
+| SHA-384 SPKI pins: tracker.pmman.tech, tracker.7471.top, tracker.zhuqiy.com, 1337.abcvg.info, tracker.yume-hatsuyuki.moe | trust anchor | `ntx_share_trackers.c` GENERATED block (`make pins-update`, re-pin 2026-12-09; `make pins-check` 5/5 OK) | ❌ (providers still serve classical leaves, not ML-DSA) | **RESIDUAL** on leaf algorithm; digest width is SHA-384. `--share` gated on ≥`NTX_SHARE_MIN_TRACKERS` qualified hosts. Handshake failure = tracker dropped, never http |
 
 ## 6. Peer channel — NSEC (landed Task 10; MSE/PE + RC4 + classic DH deleted)
 

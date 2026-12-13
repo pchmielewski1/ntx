@@ -20,17 +20,17 @@ typedef struct {
 #include NTX_SHARE_TRACKERS_INC
 #else
 /* BEGIN GENERATED (make pins-update) — survey 2026-11-08, docs/network.md
- * Pins are UNPINNABLE since the SHA-384 migration (Task 12): these trackers'
- * SPKI DER cannot be recomputed offline, so the SHA-256-era hex was removed
- * rather than widened into a digest it can never satisfy. Every row is
- * rejected (npins 0), the count falls below NTX_SHARE_MIN_TRACKERS and
- * --share stays gated off until `make pins-update` repopulates this block. */
 static const strk_raw strk_raw_tab[] = {
-    {"https://tracker.pmman.tech:443/announce", "tracker.pmman.tech", {0, 0, 0, 0}},
-    {"https://tracker.7471.top:443/announce", "tracker.7471.top", {0, 0, 0, 0}},
-    {"https://tracker.zhuqiy.com:443/announce", "tracker.zhuqiy.com", {0, 0, 0, 0}},
-    {"https://1337.abcvg.info:443/announce", "1337.abcvg.info", {0, 0, 0, 0}},
-    {"https://tracker.yume-hatsuyuki.moe:443/announce", "tracker.yume-hatsuyuki.moe", {0, 0, 0, 0}},
+    {"https://tracker.pmman.tech:443/announce", "tracker.pmman.tech",
+     {"10bf5a2078524dcd38140974fd97f3237dad01ea303cbbd5e32f0ba00cefc1b90114034d79dddecff09f739fcdb1ff15", 0, 0, 0}},
+    {"https://tracker.7471.top:443/announce", "tracker.7471.top",
+     {"15c230f3bf96e6b7fa8230a6c582577b8f7096b7ceda9778e1527fd681c26d77015dc020e768cce4f8ba895728430ab3", 0, 0, 0}},
+    {"https://tracker.zhuqiy.com:443/announce", "tracker.zhuqiy.com",
+     {"75eae122b247262a9d5cbf81a53a25e024874a1ab6702a1f85d560b587099436851ecf133373621f2001e4fe43042efb", 0, 0, 0}},
+    {"https://1337.abcvg.info:443/announce", "1337.abcvg.info",
+     {"a06769fe962b979a0d7bd86299773a9d4172f8467f960ff737958da545231263c63e7d271abe908c457129ee99c114b9", 0, 0, 0}},
+    {"https://tracker.yume-hatsuyuki.moe:443/announce", "tracker.yume-hatsuyuki.moe",
+     {"a77379cf75c1520dc10d9bd9f467b9b78d470d215d06d8f0dcc6441192a5ac1c60385a0be5a02487780debbc0cb67763", 0, 0, 0}},
 };
 /* END GENERATED */
 #endif
