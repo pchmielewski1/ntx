@@ -83,3 +83,11 @@ CLAUDE.md
 .tls_probe.tmp
 # Generated project landing page (site/ is rendered from the tree, not published)
 site/
+
+# Rattle/FEX scratch (rattle-rewrite branch)
+.fex-tools/
+.watch/
+bazel-*
+.test.tmp-*
+.test.err
+*.bak.*
