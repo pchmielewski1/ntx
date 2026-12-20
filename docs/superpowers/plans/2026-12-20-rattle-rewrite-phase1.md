@@ -1,0 +1,446 @@
+# ntx → Rattle, Phase 0–1 (toolchain + pure codecs) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Build a second Bazel module at `rattle/` that compiles and proves the pure half of `ntx` (byte maths, hashes, every wire codec) on this arm64 box through FEX, with the existing C vectors as the oracle.
+
+**Architecture:** One Rattle crate per protocol area, each with `src/` (code + contracts), `specs/` (AnTT spec definitions), `proofs/` (invariants + answers). Nothing here touches a socket or a file: every crate is total, pure, fully proved, so a green `bazel build` is the whole correctness claim. The C tree stays untouched and is used only as a vector source.
+
+**Tech Stack:** Rattle (`.rt`) + AnTT (`.antt`), Bazel 9.3.1 under FEX-Emu x86-64, Python 3 for the vector extractor. Rattle checkout `/home/user/Projects/rattle`, already bootstrapped.
+
+**Spec:** `docs/superpowers/specs/2026-12-20-rattle-rewrite-design.md`
+
+## Global Constraints
+
+- Every crate root starts with `#![targets("x86_64-linux")]`.
+- Every Rattle/Bazel invocation goes through `rattle/fex.sh`. Never call `bazel` directly on the host, never with a sandbox: `--spawn_strategy=local` is required or FEX cannot reach `/tmp/1000.FEXServer.Socket`.
+- Never install bazel, rust, node or rattle on the host. Never `npx`/`pnpm dlx`. Never SSH to .108 for this.
+- Never `proved = False`, `unproved`, `unproved_tests` or `axioms = [...]` in any crate in this phase. `make prove` fails if the verdict names an axiom.
+- Never weaken an `ensures` or strengthen a `requires` to close a goal. If a goal will not close, report its name and why.
+- Write the loop invariant in `proofs/Invariants.antt` before writing the loop.
+- Copy goal names, fact names and field names out of the compiler output. Never guess them.
+- AnTT files import nothing by themselves: paste the full import block from `~/.cursor/skills/rattle/SKILL.md` (the block after "An AnTT file imports nothing") at the top of every `.antt` file. Unused imports are harmless.
+- Keep any single crate under ~1 kloc of `src/`; split at that line. A build reproves the whole edited crate.
+- Specs cite their source: `-- BEP n §x` above each spec definition.
+- The C tree `src/` is read-only. Never edit a `.c` or `.h`.
+- Commit per task; the message states the sabotage result for that crate.
+
+## Review Focus
+
+Inputs most likely to break a codec that still proves — each line gets a test in the task owning the code, and each is a case where a plausible-but-wrong contract would still build:
+
+1. **Truncated input at the exact byte boundary** — a `4:abc` length claiming more bytes than remain must be `None`, never a partial value, and `Some` must never consume past the buffer.
+2. **Overflow in a length computation** — a `usize` length from the wire times a stride, or `offset + len`, near `usize::MAX`, must not wrap into a successful parse.
+3. **A refusal that is not a refusal** — the `None` arm carries `¬ ∃ parse`; a decoder returning `None` while a valid parse exists passes a weak contract and fails review.
+4. **Unbounded recursion / nesting** — deeply nested bencode dicts and BEP 52 layers must terminate within the C tree's `max_depth`/`max_size` limits rather than abort.
+5. **Hash and MAC against published vectors on non-aligned lengths** — 0, 1, 55/56/63/64/119/120/127/128-byte messages and the million-`a` case; padding and length-field edges are where a self-consistent-but-wrong SHA passes its own tests.
+6. **Byte order and signedness in integer fields** — BEP 52 `pieces`, tracker `interval`, DHT negative ints, and bencode's rejection of `-0`, leading zeros, `00`.
+7. **Unsorted / duplicate dictionary keys** — BEP 3 ordering is validation, not parsing; the two must not be conflated.
+
+---
+
+### Task 1: FEX harness and module scaffold
+
+**Files:**
+- Create: `rattle/fex.sh`, `rattle/MODULE.bazel`, `rattle/.bazelrc`, `rattle/.bazelversion`, `rattle/Makefile`
+- Create: `rattle/crates/spike/BUILD.bazel`, `src/lib.rt`, `specs/Lib.antt`, `proofs/Lib.antt`
+- Create: `rattle/crates/spike_bin/BUILD.bazel`, `src/main.rt`
+- Create: `rattle/.size-baseline` (written and committed by this task)
+- Modify: `.gitignore` (add `rattle/bazel-*`, `rattle/.fex-*`)
+
+**Interfaces:**
+- Consumes: nothing.
+- Produces: `rattle/fex.sh <bazel args…>` used by every later task; `make -C rattle prove|one|dev|run|size|katest|sabotage`; target naming `//crates/<name>:<name>`, `//crates/<name>:<name>.dev`, `//crates/<name>:<name>.tests`.
+
+- [ ] **Step 1: copy module files** from `/home/user/Projects/rattle/rattle/tests/outside/{MODULE.bazel,.bazelrc,.bazelversion}`, then set `local_path_override(path = "/home/user/Projects/rattle/rattle")`.
+- [ ] **Step 2: write `rattle/fex.sh`** mirroring `prelude()`/`guest()` in `/home/user/Projects/rattle/fex-build.sh`: export `PATH` with `/home/user/Projects/rattle/.fex-tools` and `$CARGO_HOME/bin`, set `CARGO_HOME`/`RUSTUP_HOME` under `.fex-tools`, `USE_BAZEL_VERSION=9.3.1`, `cd` to `rattle/`, run the args under `FEXBash -c` through a temp bash file (dash has no `pipefail`). Add `--spawn_strategy=local` to every bazel call.
+- [ ] **Step 3: write `rattle/Makefile`** — `prove`, `one CRATE=x ONLY=pfx`, `dev ARGS=…`, `run ARGS=…`, `size`, `katest`, `sabotage CRATE=x`. `prove` = `bazel build //crates/...` and fails if output matches `grep -i axiom`.
+- [ ] **Step 4: spike crate.** `#[total] pub fn checksum(bytes: &[u8]) -> u32` whose `ensures` names a recursive `specs.fold` in `specs/Lib.antt`, an invariant for its loop, `proofs/Lib.antt` with `pub ruleset default_tactic` plus the answer. `#[unconfined] fn main` printing it.
+- [ ] **Step 5: `make -C rattle prove`** — verify exit 0 and no axiom line. Record cold time.
+- [ ] **Step 6: `make -C rattle one CRATE=spike ONLY=checksum`**, edit the invariant, measure warm recheck. Record warm time in the commit message.
+- [ ] **Step 7: sabotage.** Make `specs.fold` drop the last byte; `make prove` must FAIL. Revert.
+- [ ] **Step 8: measure the link.** `make -C rattle dev`, `make -C rattle run`, write bytes into `rattle/.size-baseline`. This answers spec open call 1 — put the number in the commit message.
+- [ ] **Step 9: Commit** `chore(rattle): FEX+Bazel module scaffold with proved spike crate`
+
+The spike is throwaway; it stays only while it costs nothing to keep proved. `ntx_bin` in a later phase replaces it.
+
+---
+
+### Task 2: Vector extractor `tools/gen_vectors.py`
+
+Every hash task consumes this, so it lands first. Reads the C drivers and `test/vectors/**`, writes Rattle literal files.
+
+**Files:**
+- Create: `rattle/tools/gen_vectors.py`
+- Create: `rattle/testdata/sha1.rt` (first output, proves the tool)
+
+**Interfaces:**
+- Consumes (read-only, phase 1 families only): `test/vectors/sha1/*.bin`, `test/t_sha1.c`, `t_sha256.c`, `t_sha512_kat.c`, `t_sha3_kat.c`, `t_hmac_sha256.c`, `t_mac_kat.c`, `t_hkdf384.c`, `t_bep52_hash.c`, `t_bep52_tree.c`, `t_bep52_layers.c`, `t_magnet.c`, `t_torrent.c`, `t_torrent_validate.c`, `t_meta.c`, and every file in `test/vectors/bencode/`.
+  The phase-2 families (`t_aes256_gcm_kat.c`, `t_p384_kat.c`, `t_mlkem_kat.c`, `t_mldsa_kat.c`, `t_nsec_kat.c`, `t_nsec_neg.c`, `t_tls13_cnsa.c`, `t_tls13_pqc_handshake.c`) are extracted by that phase's own tasks — do not extract them here, and note that `test/vectors/tls13/` is empty so their vectors are inline arrays in those drivers.
+- Produces: `rattle/testdata/<alg>.rt`, each plain Rattle:
+  ```rust
+  #[derive(Copy, Drop, Clone)]
+  pub struct Kat { pub msg: &'static [u8], pub want: &'static [u8] }
+  pub const KATS: &[Kat] = &[ .. ];
+  ```
+  KDF families add `pub const HKDF_KATS: &[HkdfKat]` with `salt`/`ikm`/`info`/`okm`.
+
+- [ ] **Step 1: write the extractor**, one subcommand per family, so `gen_vectors.py sha1` writes `testdata/sha1.rt`. Byte strings emit as `&[0x61u8, 0x62u8, ..]` literals (no `include_bytes!`), 16 bytes per line.
+- [ ] **Step 2: `python3 rattle/tools/gen_vectors.py sha1`** — verify `testdata/sha1.rt` pairs the four `test/vectors/sha1/*.bin` messages with the digests in `t_sha1.c`.
+- [ ] **Step 3: add `--check`** re-deriving each digest by `cc`-compiling `src/crypto/ntx_sha1.c` into a throwaway driver, so bad extraction cannot pass review silently. Verify `--check` fails after hand-editing one digest byte.
+- [ ] **Step 4: Commit** `feat(rattle): C-to-Rattle KAT vector extractor`
+
+---
+
+### Task 3: `ntx_bits` — byte readers and bit helpers
+
+Base every codec uses; proves the overflow/index obligations once instead of in twenty crates.
+
+**Files:**
+- Create: `rattle/crates/ntx_bits/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+
+**Interfaces:**
+- Consumes: `@rattle//library/std`.
+- Produces (`Rattle.ntx_bits.crate.*`), used by every later crate:
+  - `pub fn be16(b: &[u8], at: usize) -> Option<u16>`, `be32 -> Option<u32>`, `be64 -> Option<u64>`
+  - `pub fn be_at(b: &[u8], at: usize, n: usize) -> Option<u64>` (1..=8 bytes, big-endian)
+  - `pub fn read_at(b: &[u8], at: usize, n: usize) -> Option<Vec<u8>>`
+  - `pub fn uadd(a: usize, b: usize) -> Option<usize>` — the checked-add overflow gate
+  - `pub fn count_byte(b: &[u8], from: usize, needle: u8) -> Option<usize>`
+  - specs: `specs.be_of : List ℕ → ℕ`, `specs.fold_bits`
+
+- [ ] **Step 1: `specs/Lib.antt`** — `be_of [] = 0`, `be_of (x ∷ xs) = x * 2 ^ (8 * length xs) + be_of xs`.
+- [ ] **Step 2: contracts** — each `be*`: `result ≡ Some v → at + n ≤ length b.now × v ≡ specs.be_of (take n (drop at b.now))` and `result ≡ None → at + n > length b.now`.
+- [ ] **Step 3: invariants** in `proofs/Invariants.antt` for the `count_byte` and `be_of` loops, with `loop-*-measure` for each `while`.
+- [ ] **Step 4: `make -C rattle one CRATE=ntx_bits`**, close goals until `.dev` is silent. Arithmetic goals want `with_powers`; list goals want `elements`, `lengths`, `at_take`, `take_next`, `append_assoc`.
+- [ ] **Step 5: `src/tests.rt`** — `be32` at offsets 0/1/end, a truncation case per width, `uadd` at `usize::MAX`. Review Focus 2 lives here.
+- [ ] **Step 6: `make -C rattle prove && make -C rattle katest`** both exit 0.
+- [ ] **Step 7: sabotage** — swap `be_of`'s `*` for `+`, or drop the bounds test in `be_at`; `make prove` must fail. Revert.
+- [ ] **Step 8: Commit** `feat(rattle): proved byte readers (ntx_bits)`
+
+---
+
+### Task 4: `ntx_sha1`, `ntx_sha256`
+
+**Files:**
+- Create: `rattle/crates/ntx_sha1/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+- Create: `rattle/crates/ntx_sha256/` (same file set)
+- Modify: `rattle/tools/gen_vectors.py` (add `sha256`)
+- Create: `rattle/testdata/sha1.rt`, `rattle/testdata/sha256.rt`
+
+**Interfaces:**
+- Consumes: `//crates/ntx_bits`.
+- Produces: `pub fn digest(data: &[u8]) -> [u8; 20]` (`ntx_sha1`), `-> [u8; 32]` (`ntx_sha256`), both `#[total]`; plus `pub fn compress(state: &mut [u32; 5|8], block: &[u8; 64])` for `ntx_merkle` and `ntx_tls13`.
+  `ensures` is the round-function equation, not an equality to the implementation: `digest data ≡ specs.final_bits (specs.pad (u32len data))`, where `specs` give Merkle–Damgård over `specs.compress` from the FIPS text.
+
+- [ ] **Step 1: add `sha256`** to `gen_vectors.py` from `test/t_sha256.c` inline arrays, reusing the `test/vectors/sha1/*.bin` message set. Force the 55/56/63/64/119/120/127/128-byte and million-`a` cases into the output (Review Focus 5).
+- [ ] **Step 2: `specs/Lib.antt`** — `rotr`, `ch`, `maj`, `Σ0`, `Σ1`, `σ0`, `σ1` as `abbrev pub`, then `rounds`, `pad`, `final_bits`, `compress` from FIPS 180-4 §3.1/§3.2. Bit ops on `u32` read `bit_and a b`, `x * 2 ^ k % 2 ^ 32`, `x / 2 ^ k`, `2 ^ 32 - 1 - x`.
+- [ ] **Step 3: code + contracts**, then invariants for the round loop and the padding loop (each `while` needs a measure; `for i in 0..len` gives `now.i`/`now.i-end`).
+- [ ] **Step 4: `make -C rattle one CRATE=ntx_sha256 -- --only compress`**, close goals. `with_powers` for `2 ^ k`; `bit_laws`/`digit_laws` from `native.Bits`.
+- [ ] **Step 5: `src/tests.rt`** runs `testdata/sha256.rt::KATS` and `testdata/sha1.rt::KATS`; `make -C rattle prove && make -C rattle katest` exit 0.
+- [ ] **Step 6: sabotage** — flip one round constant and one `pad` length field; both must fail the build. If a mutant still builds, the contract is too weak: strengthen it, and say so in the commit.
+- [ ] **Step 7: Commit** `feat(rattle): proved SHA-1 and SHA-256`
+
+---
+
+### Task 5: `ntx_sha512` (SHA-384), `ntx_sha3`
+
+**Files:**
+- Create: `rattle/crates/ntx_sha512/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}` — `digest_512: &[u8] -> [u8; 64]`, `digest_384: &[u8] -> [u8; 48]`
+- Create: `rattle/crates/ntx_sha3/` (same) — `sha3_256(&[u8]) -> [u8; 32]`, `sha3_384(&[u8]) -> [u8; 48]`, `shake256(&[u8], usize) -> Vec<u8>`
+- Modify: `rattle/tools/gen_vectors.py` (add `sha512`, `sha3`)
+- Create: `rattle/testdata/sha512.rt`, `rattle/testdata/sha3.rt`
+
+**Interfaces:**
+- Consumes: `//crates/ntx_bits`.
+- Produces: as above; `ntx_sha512::digest_384` is what `ntx_https_pin`, `ntx_nsec`, `ntx_tls13` hash with.
+
+- [ ] **Step 1: add `sha512` and `sha3` subcommands** from `test/t_sha512_kat.c`, `test/t_sha3_kat.c`.
+- [ ] **Step 2: SHA-512** — Task 4's shape on `u64`. Keep `digest_384` as `take 48 (digest_512_with_iv IV_384 data)` so the IV is the only difference and one spec covers both.
+- [ ] **Step 3: SHA-3** — state `[u64; 25]` (flat), not `[[u64; 5]; 5]`, so the tactic does not walk two indices. `theta`, `rho`, `pi`, `chi`, `ιota` as separate `#[total]` functions with per-step `ensures` (small functions named after their clauses, `large.md` step 6).
+- [ ] **Step 4: invariants** for the 24-round and absorb loops, `loop-*-measure` on both.
+- [ ] **Step 5: KATs** incl. rate boundaries 135/136 (SHA3-256) and 104/105 (SHA3-384) — the `0x06`/`0x80` domain-byte edge is Review Focus 5 here.
+- [ ] **Step 6: `make prove`, `make katest`, then sabotage** — drop the domain-separation byte; must fail.
+- [ ] **Step 7: Commit** `feat(rattle): proved SHA-512/384 and SHA-3/SHAKE`
+
+---
+
+### Task 6: `ntx_hmac`, `ntx_hkdf`, `ntx_rng`
+
+**Files:**
+- Create: `rattle/crates/ntx_hmac/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+- Create: `rattle/crates/ntx_hkdf/`, `rattle/crates/ntx_rng/` (same)
+- Modify: `rattle/tools/gen_vectors.py` (add `hmac`, `hkdf`)
+- Create: `rattle/testdata/hmac.rt`, `rattle/testdata/hkdf.rt`
+
+**Interfaces:**
+- Consumes: `//crates/ntx_sha256`, `//crates/ntx_sha512`, `//crates/ntx_bits`.
+- Produces:
+  - `ntx_hmac::sha256(key: &[u8], msg: &[u8]) -> [u8; 32]`, `sha512(...) -> [u8; 64]`
+  - `ntx_hkdf::extract(salt: &[u8], ikm: &[u8]) -> [u8; 32|64]`, `expand(prk: &[u8], info: &[u8], len: usize) -> Option<Vec<u8>>` — `None` when `len > 255 · HashLen`
+  - `ntx_rng::fill(&mut [u8]) -> Option<()>` — two-line `#[unconfined]` over `std::os::linux::getrandom`, kept a stub-thin wrapper so the crate stays provable.
+
+- [ ] **Step 1: add `hmac`, `hkdf`** to `gen_vectors.py` from `test/t_hmac_sha256.c`, `t_mac_kat.c`, `t_hkdf384.c`.
+- [ ] **Step 2: `ntx_hmac`** — `ensures { result ≡ specs.hmac hash block_len key msg }`, `hmac` defined in AnTT from RFC 2104 over `specs.compress`, covering key shorter and longer than the block.
+- [ ] **Step 3: `ntx_hkdf`** — `expand`'s `ensures` fixes `T(1) ++ T(2) ++ …` truncated to `len`; returns `None` past 255 blocks (Review Focus 2).
+- [ ] **Step 4: invariants + goals.** The `T(i)` chain is the only loop; give it a measure.
+- [ ] **Step 5: KATs green, `make prove` green, sabotage** — swap `opad`/`ipad`, drop the `T(i-1)` prefix; both must fail.
+- [ ] **Step 6: Commit** `feat(rattle): proved HMAC, HKDF and RNG wrapper`
+
+---
+
+### Task 7: `ntx_bencode`
+
+The flagship proof. Every torrent and DHT message flows through it, and the C's 457 lines already needed `test/t_torrent_hostile.c`.
+
+**Files:**
+- Create: `rattle/crates/ntx_bencode/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+- Modify: `rattle/tools/gen_vectors.py` (add `bencode`)
+- Create: `rattle/testdata/bencode.rt`
+
+**Interfaces:**
+- Consumes: `//crates/ntx_bits`.
+- Produces:
+  - `#[derive(Drop)] pub enum Value { Int(i64), Bytes(Vec<u8>), List(Vec<Value>), Dict(Vec<(Vec<u8>, Value)>) }`
+  - `#[total] pub fn decode(bytes: &[u8], max_depth: usize, max_nodes: usize) -> Option<(Value, usize)>`
+  - `#[total] pub fn encode(v: &Value) -> Vec<u8>`
+  - `#[total] pub fn dict_get<'a>(v: &'a Value, key: &[u8]) -> Option<&'a Value>`
+  - `#[total] pub fn dict_sorted(v: &Value) -> bool` — BEP 3 ordering is validation, kept separate (Review Focus 7)
+  - specs: `specs.decodes : List ℕ → Value → ℕ → Type 0`, `specs.encodes`, `specs.sorted_keys`.
+
+- [ ] **Step 1: add `bencode`** to `gen_vectors.py`. Every file in `test/vectors/bencode/` becomes one entry `{ input, expect: Ok(Value) | Err }`, keeping the names `badkey`, `bad_len`, `neg_len`, `negint`, `depth`, `empty_dict`, `nested`, `spam`, `trailing`, `unclosed`, `unsorted`, `torrent`, `list`.
+- [ ] **Step 2: `specs/Lib.antt`** — `decodes` for all four forms, `encodes`, `sorted_keys`, each with `-- BEP 3 §…`. This is the only place the wire format is defined; do not read the C to write it.
+- [ ] **Step 3: `decode`'s contract, both halves** — `Some (v, n) → specs.decodes b.now v n × n ≤ length b.now` and `None → ¬ (∃ (v : Value) (n : ℕ). specs.decodes b.now v n)`.
+- [ ] **Step 4: implement `decode`/`encode`** — recursive descent with an explicit `depth`/`nodes` budget matching the C's `ntx_be_parse(buf, n, out, consumed, max_depth, max_size)`. Every recursive call needs `abbrev pub decode-size` in `Invariants.antt`.
+- [ ] **Step 5: invariants** for the dict/list accumulation loops and the integer digit-scan loop.
+- [ ] **Step 6: `make -C rattle one CRATE=ntx_bencode`**, iterate. Round-trip needs an induction lemma, `pub`, in `proofs/Lib.antt`: `encode-decodes : (v : Value) → specs.decodes (encodes v) v (length (encodes v))`, by structural cases.
+- [ ] **Step 7: tests** — the vector table; `decode ∘ encode ≡ id` on a literal value list; reject `-0`, `007`, `i` with no terminator, a short `4:abc`, trailing bytes at `max_nodes = 1`, depth past `max_depth`. Review Focus 1, 2, 3, 4, 6, 7 land here.
+- [ ] **Step 8: sabotage** — three mutants, each must fail: accept `-0`; return `Some` on a truncated string; drop the `n ≤ length` bound. Record any mutant that forced a contract strengthening.
+- [ ] **Step 9: Commit** `feat(rattle): proved bencode codec (BEP 3)`
+
+---
+
+### Task 8: `ntx_magnet`
+
+**Files:**
+- Create: `rattle/crates/ntx_magnet/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+- Create: `rattle/testdata/magnet.rt` (from `test/t_magnet.c` inline cases and `test/run_magnet.sh` URIs)
+
+**Interfaces:**
+- Consumes: `//crates/ntx_bits`.
+- Produces:
+  - `#[derive(Drop, Clone)] pub struct Magnet { pub info_hash_v1: Option<[u8; 20]>, pub info_hash_v2: Option<[u8; 32]>, pub display: Option<Vec<u8>>, pub trackers: Vec<Vec<Vec<u8>>>, pub webseeds: Vec<Vec<u8>> }`
+  - `#[total] pub fn parse(uri: &[u8]) -> Option<Magnet>`
+  - `#[total] pub fn hex40(s: &[u8]) -> Option<[u8; 20]>`, `base32_32(s: &[u8]) -> Option<[u8; 20]>`, `btmh_1220(s: &[u8]) -> Option<[u8; 32]>`
+  - `#[total] pub fn percent_decode(s: &[u8]) -> Option<Vec<u8>>`
+  - specs: `specs.is_hex40`, `specs.decodes_to` tying each field to its query substring.
+
+- [ ] **Step 1: specs** — `xt=urn:btih:` accepts exactly 40 hex or 32 base32 (RFC 4648, case-insensitive); `xt=urn:btmh:` accepts exactly `1220` + 64 hex (BEP 52 multihash, `docs/protocol.md` §magnet). Repeated `tr=` groups; `ws=`/`as=` webseeds.
+- [ ] **Step 2: contracts** — `parse uri ≡ Some m →` each field equals the decoded value of its parameter **and** no parameter is unaccounted for; `≡ None →` no valid magnet exists per spec.
+- [ ] **Step 3: implement + invariants** for the `&`-splitting loop (index loop: spec via `take`/`get_or`).
+- [ ] **Step 4: close goals**, then tests — both `xt` forms, wrong length, non-hex, bad escape `%zz`, `+` as space vs literal, empty `dn=`, duplicate `xt`, an `xt` that is neither form.
+- [ ] **Step 5: sabotage** — accept 39 hex; treat `%zz` as literal. Both must fail.
+- [ ] **Step 6: Commit** `feat(rattle): proved magnet URI parser`
+
+---
+
+### Task 9: `ntx_torrent_meta` — v1/v2/hybrid info-dict validation
+
+**Files:**
+- Create: `rattle/crates/ntx_torrent_meta/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+- Create: `rattle/testdata/torrent.rt` (from `test/vectors/bencode/torrent.encoded`, `test/t_torrent.c`, `t_torrent_validate.c`, `t_meta.c`)
+
+**Interfaces:**
+- Consumes: `//crates/ntx_bencode`, `//crates/ntx_bits`.
+- Produces:
+  - `#[derive(Drop)] pub struct FileMeta { pub path: Vec<Vec<u8>>, pub length: u64, pub pieces_root: Option<[u8; 32]> }`
+  - `#[derive(Drop)] pub struct TorrentMeta { pub name: Vec<u8>, pub piece_length: u32, pub v1_pieces: Option<Vec<u8>>, pub v2_file_tree_root: Option<[u8; 32]>, pub files: Vec<FileMeta>, pub private: bool, pub announce: Option<Vec<u8>>, pub webseeds: Vec<Vec<u8>> }`
+  - `#[total] pub fn validate(info: &Value, whole: &Value) -> Option<TorrentMeta>`
+  - `#[total] pub fn total_length(m: &TorrentMeta) -> Option<u64>` (checked — Review Focus 2)
+  - `#[total] pub fn num_pieces(m: &TorrentMeta) -> Option<u64>`
+  - spec: `specs.valid_meta : TorrentMeta → Type 0` — `piece_length > 0`, v1 `pieces.len() % 20 ≡ 0`, v2 roots present per file, path components non-empty and free of `/` and `..`, BEP 47 padding recognised.
+
+- [ ] **Step 1: write `specs.valid_meta`** from `docs/protocol.md` §BEP 52 + §v1, BEP 3, BEP 27 (`private`), BEP 47 (padding recognised, not served).
+- [ ] **Step 2: contract** — `Some m → specs.valid_meta m` and fields equal the info dict's values; `None → ¬ ∃ m. specs.valid_meta m × fields-match info`.
+- [ ] **Step 3: `total_length`/`num_pieces` are `Option`** with `ensures` giving the exact product/quotient and `None` when `Σ length` would overflow or `piece_length ≡ 0`.
+- [ ] **Step 4: implement + invariants + goals.** `num_pieces` needs a ceiling-division lemma, `pub`, in `proofs/Lib.antt`, added to `default_tactic`.
+- [ ] **Step 5: tests** — v1-only, v2-only, hybrid, `piece_length = 0`, `pieces` not a multiple of 20, empty name, path component `""`/`".."`/containing `/`, negative length, huge length × count overflow, padding file, `private` present/absent, unsorted dict keys (validation rejects, parsing does not).
+- [ ] **Step 6: sabotage** — accept `pieces` of length 21; allow `piece_length = 0`. Both must fail.
+- [ ] **Step 7: Commit** `feat(rattle): proved torrent metadata validation (BEP 3/27/47/52)`
+
+---
+
+### Task 10: `ntx_merkle` + `ntx_hash_msg` (BEP 52)
+
+**Files:**
+- Create: `rattle/crates/ntx_merkle/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+- Create: `rattle/crates/ntx_hash_msg/` (same file set)
+
+**Interfaces:**
+- Consumes: `//crates/ntx_sha256`, `//crates/ntx_bits`, `//crates/ntx_torrent_meta`.
+- Produces:
+  - `ntx_merkle::leaf(block: &[u8]) -> [u8; 32]` — SHA-256 of ≤16 KiB; past-EOF leaf is 32 zero bytes (`src/core/ntx_merkle.h`)
+  - `parent(l: &[u8; 32], r: &[u8; 32]) -> [u8; 32]`
+  - `merkle_root(leaves: &[[u8; 32]]) -> [u8; 32]` — branching factor 2, odd node duplicates its right child
+  - `verify(root: &[u8; 32], index: usize, leaves: &[[u8; 32]], proof: &[[u8; 32]]) -> bool`
+  - `ntx_hash_msg::{HashesReq, HashesResp}` + `decode_req`/`decode_resp`/`encode_*`
+  - spec: `specs.tree_of : List (List ℕ) → List ℕ → Type 0`, `specs.path_ok`.
+
+- [ ] **Step 1: write `specs.tree_of`** recursively over the leaf list from BEP 52 §File hashes (16 KiB block, zero-pad past EOF, odd duplication), each rule `-- BEP 52 §…` cited.
+- [ ] **Step 2: contracts.** `merkle_root` ensures equality to `specs.tree_of`. `verify` ensures `result ≡ true → root ≡ merkle_root` of the reconstructed leaf set — soundness in the contract, completeness in a test.
+- [ ] **Step 3: implement** with `for` loops over `leaves` (specs recurse on the list, so these are the cheap ones); label any index loop and give it an entry in `Invariants.antt`.
+- [ ] **Step 4: invariants** incl. `loop-*-measure` on the halving loop; prove `length halves ≡ (length leaves + 1) / 2` once as a `pub` lemma and add it to `default_tactic`.
+- [ ] **Step 5: `ntx_hash_msg`** — ids 21/22/23 per `src/core/ntx_hash_msg.h`, Task 7's decode-contract shape, `ensures` fixing `(offset, index, count)` and the hashes list.
+- [ ] **Step 6: tests** — 0/1/2/3/5/16/17 leaves, last leaf short and empty, out-of-range index ⇒ `false`, one flipped hash byte ⇒ `false`, req/resp truncations. Vectors via `gen_vectors.py bep52` from `test/t_bep52_tree.c`, `t_bep52_hash.c`, `t_bep52_layers.c`.
+- [ ] **Step 7: sabotage** — don't duplicate the odd node; hash 32 zero bytes as a short last leaf instead of hashing the data. Both must fail.
+- [ ] **Step 8: Commit** `feat(rattle): proved BEP 52 merkle tree and hash-exchange codec`
+
+---
+
+### Task 11: `ntx_btmsg` — BEP 3 peer wire messages
+
+**Files:**
+- Create: `rattle/crates/ntx_btmsg/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+
+**Interfaces:**
+- Consumes: `//crates/ntx_bits`, `//crates/ntx_bencode`.
+- Produces:
+  - `#[derive(Drop, Clone)] pub enum Msg { Choke, Unchoke, Interested, NotInterested, Have(u32), Bitfield(Vec<u8>), Request{index: u32, begin: u32, length: u32}, Piece{index: u32, begin: u32, data: Vec<u8>}, Cancel{..}, Handshake{reserved: [u8; 8], info_hash: [u8; 20], peer_id: [u8; 20]}, HaveAll, HaveNone, Reject{..}, AllowedFast{..}, Suggest{..}, Extended{ext: u8, payload: Vec<u8>}, KeepAlive }`
+  - `#[total] pub fn decode_handshake(&[u8]) -> Option<(Msg, usize)>` — the `Msg::Handshake` variant; 68 bytes, `19 "BitTorrent protocol"`
+  - `#[total] pub fn decode_msg(&[u8]) -> Option<(Msg, usize)>` — `length == 0 → KeepAlive`
+  - `#[total] pub fn encode(m: &Msg) -> Vec<u8>`
+  - `#[total] pub fn bitfield_set(bf: &mut Vec<u8>, i: u32, on: bool) -> bool`, `bitfield_get(bf: &[u8], i: u32) -> bool`
+  - specs: `specs.well_formed : Msg → Type 0` (`Piece` length matches `data`, `Request.length ≤ 16 KiB`, `Extended.ext > 0`), `specs.parse_of`.
+
+- [ ] **Step 1: specs** from the `docs/protocol.md` message table, each id cited, including fast-extension 6/13/14 with `suggest`/`allowed-fast` ignored per the doc.
+- [ ] **Step 2: contracts** — `decode_msg` is `None` iff no well-formed message starts at 0 and fits; `Some (m, n) → specs.parse_of bytes m n × n ≤ length bytes`. Round-trip lemma in `proofs/Lib.antt`.
+- [ ] **Step 3: bitfield indexing proved once here** — `bitfield_get` reads `get_or bf (i / 8) 0` shifted `7 - i % 8`; `bitfield_set`'s `ensures` says the list is `set`-updated at `i`, identical elsewhere, and returns `false` unchanged when `i ≥ length bf * 8`. Later crates reuse this.
+- [ ] **Step 4: invariants + goals**, then tests — keep-alive, `length = 2^32-1`, `piece` whose declared length disagrees with `data`, `request.length > 16 KiB`, `extended` with `ext = 0`, bitfield get/set at 0/7/8/255/256 and past the end, handshake with wrong pstr. From `test/t_wire_msgs.c`, `t_wire_full.c`, `t_session_msgs.c`.
+- [ ] **Step 5: sabotage** — index the bitfield LSB-first; accept a `piece` with `begin` past the torrent. Both must fail.
+- [ ] **Step 6: Commit** `feat(rattle): proved BEP 3 peer wire codec`
+
+---
+
+### Task 12: `ntx_dht_wire` + `ntx_dht_rt` (BEP 5/32)
+
+**Files:**
+- Create: `rattle/crates/ntx_dht_wire/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+- Create: `rattle/crates/ntx_dht_rt/` (same file set)
+
+**Interfaces:**
+- Consumes: `//crates/ntx_bencode`, `//crates/ntx_bits`, `//crates/ntx_sha1`.
+- Produces:
+  - `pub struct NodeId(pub [u8; 20])` with `#[derive(Copy, Clone, PartialEq, Ord)]`, `xor(a, b)`, `distance(a, b)` over `ℕ`
+  - `#[derive(Copy, Clone, Drop, PartialEq)] pub struct Addr { pub ip: [u8; 16], pub port: u16, pub v6: bool }` (the `v4` form uses the first four bytes)
+  - `#[total] pub fn token(secret: &[u8], addr: &Addr) -> [u8; 8]` (SHA-1 based, per `src/proto/ntx_dht_token.c`)
+  - `#[total] pub fn tid_next(prev: u16) -> u16` (per `ntx_dht_tid.c`)
+  - `#[total] pub fn decode_query(&[u8]) -> Option<Query>` / `decode_response` / `encode_*` for `ping`/`find_node`/`get_peers`/`announce_peer`, with compact4 (`20n`) and compact6 (`18n`)
+  - `pub struct RoutingTable` with `#[total] insert`, `closest(target: NodeId, k: usize) -> Vec<Node>`, `bucket_of(self_id: NodeId, n: NodeId) -> usize`; invariant: bucket size ≤ K, no self entry
+  - specs: `specs.compact_peers`, `specs.token_of`, `specs.is_closest`.
+
+- [ ] **Step 1: specs** — `docs/protocol.md` §DHT, BEP 5, BEP 32 (`nodes` 26-byte, `nodes6` 38-byte records). `specs.compact_peers bs` recurses 6 (or 18) bytes at a time; `length ≢ 0 mod stride → None` is exactly what the contract must force.
+- [ ] **Step 2: prove `NodeId`'s `Ord` lawful** — `specs/Impls.antt` + `proofs/Impls.antt` trait laws. Do not skip: an unlawful `Ord` silently corrupts `closest`.
+- [ ] **Step 3: `token`** — mirror `ntx_dht_token.c` (what is hashed, how many bytes kept); spec = SHA-1 of secret++address, truncated.
+- [ ] **Step 4: `closest`** — `ensures`: result is a subset of the table, sorted by `distance`, `length ≤ k`, and every excluded node is at least as distant as every included one. Needs a `pub` lemma about inserting into a sorted list, in `proofs/Lib.antt`.
+- [ ] **Step 5: `bucket_of`** = index of the highest differing bit, `ensures { result ≡ 160 - 1 - specs.highest_set_bit (xor a b) }`, with the `xor ≡ 0` case pinned.
+- [ ] **Step 6: invariants, goals**, then tests from `test/t_dht_xor.c`, `t_dht_token.c`, `t_dht_tid.c`, `t_dht_msg.c`, `t_dht_rt.c`, `t_dht_state.c`: `nodes` length ≡ 5 mod 6, odd `nodes6` length, k > table size, target equalling a node, `tid_next` wrap at `u16::MAX`.
+- [ ] **Step 7: sabotage** — compare distances by first byte only; accept `nodes` of length 23. Both must fail.
+- [ ] **Step 8: Commit** `feat(rattle): proved DHT wire format and routing table (BEP 5/32)`
+
+---
+
+### Task 13: `ntx_http_url`, `ntx_http`, `ntx_h2` framing
+
+**Files:**
+- Create: `rattle/crates/ntx_http_url/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+- Create: `rattle/crates/ntx_http/` (same) — request/response head + chunked transfer
+- Create: `rattle/crates/ntx_h2/` (same) — frame codec + the HPACK subset the DoH path needs
+
+**Interfaces:**
+- Consumes: `//crates/ntx_bits`.
+- Produces:
+  - `ntx_http_url::#[derive(Drop)] pub struct Url { pub scheme: Scheme, pub host: Vec<u8>, pub port: u16, pub path: Vec<u8>, pub query: Option<Vec<u8>> }`, `#[total] pub fn parse(&[u8]) -> Option<Url>`
+  - `ntx_http::{Request, Response}`, `encode_request`, `decode_head`, `decode_chunked`, `content_length` — all `#[total]`
+  - `ntx_h2::decode_frame(&[u8]) -> Option<(Frame, usize)>`, `encode_frame`, `decode_headers(&[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>>`
+  - specs: `specs.is_valid_url`, `specs.head_of`, `specs.chunks_of`, `specs.frame_of`.
+
+- [ ] **Step 1: specs** — RFC 9110 request/status-line grammar, chunked framing per RFC 9112 §7.1.1 (`size CRLF data CRLF`, `0 CRLF` terminator; pick and cite one policy for extensions), RFC 9113 §6 frame layout (`length 3, type 1, flags 1, R + stream id 4`).
+- [ ] **Step 2: `decode_chunked` is the security-relevant contract** — `Some (body, n) → body ≡ specs.chunks_of input × n ≤ length input`; `None →` no complete chunked body exists. A chunk size running past the buffer is `None`, never a truncated `Some` (Review Focus 1 + 2).
+- [ ] **Step 3: `decode_frame` bounds** — `ensures` fixes `length`, `kind`, `flags`, `stream_id`, requires `3 + length ≤ length input`, and `stream_id` is masked to `0x7f_ff_ff_ff` with the high bit a protocol error rather than a wrapped id.
+- [ ] **Step 4: URL parse** — `http`/`https` only, ports 80/443 default, no userinfo, no fragment, host ≤ 253, percent-decoded path. Separately `specs.is_pinned_https_url` for the DoH pool, so an `http` downgrade is a Review Focus 3 case that cannot slip through.
+- [ ] **Step 5: implement, invariants, goals** — the chunk-size loop needs a measure plus an `omega` split on `size ≡ 0`.
+- [ ] **Step 6: tests** from `test/t_http_url.c`, `t_http_chunked.c`, `t_https_http.c`, `t_http_proxy_slow.c`, `test/vectors/doh/`, `test/vectors/https/`: `0x`-prefixed chunk sizes, chunk header with no CRLF, `Transfer-Encoding` with `Content-Length` (reject), 204 with a declared length, frame `length = 2^24-1`, HPACK dynamic index past the table, `:status` after other fields, uppercase header name.
+- [ ] **Step 7: sabotage** — ignore the chunk terminator; accept a frame whose declared length exceeds the buffer. Both must fail.
+- [ ] **Step 8: Commit** `feat(rattle): proved URL, HTTP/1.1 and HTTP/2 framing`
+
+---
+
+### Task 14: `ntx_ext`, `ntx_utmeta`, `ntx_pex` (BEP 10/9/11)
+
+**Files:**
+- Create: `rattle/crates/ntx_ext/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+- Create: `rattle/crates/ntx_utmeta/`, `rattle/crates/ntx_pex/` (same)
+
+**Interfaces:**
+- Consumes: `//crates/ntx_bencode`, `//crates/ntx_btmsg`, `//crates/ntx_bits`, `//crates/ntx_dht_wire` (for `Addr`).
+- Produces:
+  - `ntx_ext::pub struct HandshakeDict { pub m: Vec<(Vec<u8>, u8)>, pub your_ids: Vec<(Vec<u8>, u8)>, pub v: Option<Vec<u8>>, pub req: Option<u32>, pub keepalive: Option<u32> }` + `decode`/`encode`
+  - `ntx_utmeta::pub enum Utmeta { Request{piece: u32}, Data{piece: u32, total_size: u32, begin: u32, data: Vec<u8>}, Reject{piece: u32} }`, `decode`, `#[total] pub fn accepts(m: &Utmeta, metadata_size: u32, piece_length: u32) -> bool`
+  - `ntx_pex::#[derive(Drop)] pub struct Pex { pub added: Vec<(Addr, u16)>, pub added6: Vec<(Addr, u16)>, pub dropped: Vec<(Addr, u16)>, pub dropped6: Vec<(Addr, u16)>, pub added_f: Vec<u8>, pub dropped_f: Vec<u8> }`, `decode`, `encode` (`Addr` comes from `//crates/ntx_dht_wire`)
+  - specs: `specs.data_in_range(m, total, piece_len)`, `specs.pex_consistent` (stride ratios per BEP 11).
+
+- [ ] **Step 1: specs** — BEP 10 (`m` dict, `p` payload), BEP 9 (`msg_type` 0/1/2, `piece`, `total_size`, `begin`), BEP 11 (`added`/`added6`/`dropped`/`dropped6`/`added_f`/`dropped_f`). `docs/protocol.md` says received `dropped` entries are **ignored** — encode that as a cited spec decision and still parse the field, for parity.
+- [ ] **Step 2: `accepts` is the DoS gate** — contract: `accepts m total piece_len ≡ true → begin + data.len() ≤ total` (proved via `uadd`) and `piece_length ≡ 0 → false`. A `Data` claiming `begin` past `total_size`, or `data` longer than `piece_length`, must be refused. This is the exact bug class the rewrite exists to kill.
+- [ ] **Step 3: PeX ratio contracts** — `decode` is `None` unless every list length is a multiple of its stride and each flags list is no longer than its address list.
+- [ ] **Step 4: implement, invariants, goals.**
+- [ ] **Step 5: tests** from `test/t_ext.c`, `t_ext_tx_id.c`, `t_pex.c`, `t_pex_flood.c`, `t_pex_outbound.c`, `t_pex_tx.c`, `t_meta.c`, plus: `total_size = 0`, `begin = u32::MAX`, `data.len() > piece_length`, `added` with 5 bytes, `added_f` longer than `added`, negative `m` value, unknown `msg_type`.
+- [ ] **Step 6: sabotage** — drop the `begin + len ≤ total` check; allow `added_f` longer than `added`. Both must fail.
+- [ ] **Step 7: Commit** `feat(rattle): proved BEP 9/10/11 extensions`
+
+---
+
+### Task 15: `ntx_piece` — piece/block bookkeeping
+
+**Files:**
+- Create: `rattle/crates/ntx_piece/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
+
+**Interfaces:**
+- Consumes: `//crates/ntx_btmsg`, `//crates/ntx_torrent_meta`, `//crates/ntx_bits`.
+- Produces (all `#[total]`, pure state, no IO):
+  - `#[derive(Drop)] pub struct Bitfield { bytes: Vec<u8>, num_pieces: u32 }` with invariant `length bytes * 8 ≥ num_pieces` and unused high bits clear; `Model` = `List Bool`
+  - `pub struct Request { index: u32, begin: u32, length: u32 }`, `blocks_of(piece: u32, piece_length: u32, block: u32) -> Vec<Request>`
+  - `pub struct PieceState` with `mark_done(&mut self, r: &Request) -> bool`, `is_complete(&self) -> bool`, `pending(&self, cap: usize) -> Vec<Request>`
+  - `piece_range(index: u32, piece_length: u32, total: u64) -> Option<(u64, usize)>`
+  - spec: `specs.coverage : List Request → usize → Type 0` (the union of `[begin, begin+length)` is exactly `[0, size)`, no two overlap), `specs.no_overlap`.
+
+- [ ] **Step 1: write `specs.coverage`** — this spec, not the code, defines "piece complete".
+- [ ] **Step 2: contracts.** `blocks_of` ensures `specs.coverage (blocks_of …) size` and every `length ≤ block`. `piece_range` ensures the last piece is short and `start + len ≡ total` — the off-by-one a weak contract happily allows (Review Focus 1 + 2).
+- [ ] **Step 3: `mark_done`** ensures either unchanged-and-`false` or gained-exactly-that-block-and-`true`, never both.
+- [ ] **Step 4: invariants + goals.** `blocks_of`'s block-offset loop needs `loop-b-…-measure`. Put shared ceiling-division lemmas in `rattle/crates/ntx_bits/lemmas/Arith.antt` with `pub mod Arith` in `ntx_bits/proofs/Lib.antt`, imported as `from Rattle.ntx_bits.crate.lemmas.Arith use …`, and reuse them from Task 9.
+- [ ] **Step 5: tests** from `test/t_session_bitfield.c`, `t_session_piece_guard.c`, `t_session_endgame.c`, `t_session_endgame_dup.c`: last piece short by 1, `piece_length` exact multiple and non-multiple of 16 KiB, `num_pieces` not a multiple of 8, duplicate `mark_done`, a request past the piece end, `cap = 0`, `total = 0`.
+- [ ] **Step 6: sabotage** — let the last piece claim a full `piece_length`; allow overlapping requests yet report complete. Both must fail.
+- [ ] **Step 7: Commit** `feat(rattle): proved piece and block bookkeeping`
+
+---
+
+### Task 16: Phase 1 gate
+
+**Files:**
+- Create: `rattle/README.md` (how to prove, how to add a crate, the axiom rule, the sabotage rule)
+- Create: `rattle/PROGRESS.md` (per crate: contract settled, goals open, lemmas, mutants tried, proof seconds)
+
+**Interfaces:**
+- Consumes: every crate above.
+- Produces: the state file phases 2–4 are planned from.
+
+- [ ] **Step 1:** `make -C rattle prove` exit 0, `make -C rattle katest` exit 0, `make -C rattle size` writes a baseline. Confirm no proof escape hatches: `grep -rn "proved *= *False\|unproved_tests\|axioms" rattle/crates` must print nothing.
+- [ ] **Step 2:** `make -C rattle sabotage` over every crate with its recorded mutants. Any mutant that still builds is a finding — strengthen before continuing.
+- [ ] **Step 3:** write `PROGRESS.md` — per crate: `src/` lines, cold/warm proof seconds, goals answered, lemmas added, BEP citations. This is the input to the phase-2 plan.
+- [ ] **Step 4:** differential test. Add `gen_vectors.py difftest`; run both decoders over `test/vectors/bencode/**` plus a corpus seeded from `test/fuzz/`; report disagreements, naming which side was wrong and why before anything is changed.
+- [ ] **Step 5: Commit** `docs(rattle): phase 1 gate — proved pure codec suite`
+
+---
+
+## After this plan
+
+Phases 2 (crypto + TLS 1.3), 3 (IO shell + session), 4 (parity + `build-deb.sh` amd64) get their own plans, written from `rattle/PROGRESS.md`. Phase 2 cannot be planned well before phase 1's real proof costs are measured — which is why phase 1 measures them.
