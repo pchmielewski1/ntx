@@ -24,12 +24,12 @@ Additional for phase 2:
 ---
 ### Task 1: extractor gains phase-2 modes
 **Files:**
-- Modify: `tools/gen_vectors.py` (modes `bignum`, `p384`, `aesgcm`, `mlkem`, `mldsa`, `nsec`, `tls13`, `pin`)
+- Modify: `rattle/tools/gen_vectors.py` (modes `bignum`, `p384`, `aesgcm`, `mlkem`, `mldsa`, `nsec`, `tls13`, `pin`)
 - Create: `rattle/crates/ntx_bignum/testdata/` … per-crate `testdata/` dirs with emitted `.rt` vector files
 **Interfaces:**
 - Consumes: phase-1 `gen_vectors.py` skeleton.
 - Produces: `make -C rattle katest CRATE=<c>` finds `testdata/*.rt` for every phase-2 crate; `gen_vectors.py <mode>` regenerates.
-- [ ] **Step 1: write `bignum` mode** — parse `test/t_bignum.c` case table (add/sub/cmp/mod/mulmod/modexp triples, hex literals) into `#[test]` fn list. Command: `python3 tools/gen_vectors.py bignum --out rattle/crates/ntx_bignum/testdata/`; expected: one file, one test per C case, provenance header.
+- [ ] **Step 1: write `bignum` mode** — parse `test/t_bignum.c` case table (add/sub/cmp/mod/mulmod/modexp triples, hex literals) into `#[test]` fn list. Command: `python3 rattle/tools/gen_vectors.py bignum --out rattle/crates/ntx_bignum/testdata/`; expected: one file, one test per C case, provenance header.
 - [ ] **Step 2: `p384` mode** — walk `test/fixtures/pqc/p384/` as emitted by `gen_acvp_p384.py` (keypair, valid_pub accept/reject, ecdh); negative files keep the C case id.
 - [ ] **Step 3: `aesgcm` mode** — `test/t_aes256_gcm_kat.c` vectors incl. all zero-length AAD/PT cases and tag-flip negatives.
 - [ ] **Step 4: `mlkem`/`mldsa` modes** — `test/fixtures/pqc/{mlkem1024,mldsa87}/` ACVP JSON; mldsa includes every mutation negative from `t_mldsa_kat.c`.

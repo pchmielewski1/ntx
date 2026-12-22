@@ -20,10 +20,10 @@
 
 ---
 ### Task 1: `difftest` mode in `gen_vectors.py`
-**Files:** Modify: `tools/gen_vectors.py`; Create: `tools/difftest/` (corpus manifest `corpus.txt`, runner `run.sh`)
+**Files:** Modify: `rattle/tools/gen_vectors.py`; Create: `tools/difftest/` (corpus manifest `corpus.txt`, runner `run.sh`)
 **Interfaces:**
 - Consumes: phase-1/2/3 extractors, both binaries' test entry points.
-- Produces: `python3 tools/gen_vectors.py difftest --corpus tools/difftest/corpus.txt --out rattle/crates/<c>/testdata/difftest/` emitting `#[test]` fns whose expected bytes come from the **C binary run**, not hardcoded — runner invokes C helper mode (`ntx --difftest-parse <file>` shim compiled from `test/` harness, never `src/` edit) and stores outputs as golden `.rt` vectors.
+- Produces: `python3 rattle/tools/gen_vectors.py difftest --corpus tools/difftest/corpus.txt --out rattle/crates/<c>/testdata/difftest/` emitting `#[test]` fns whose expected bytes come from the **C binary run**, not hardcoded — runner invokes C helper mode (`ntx --difftest-parse <file>` shim compiled from `test/` harness, never `src/` edit) and stores outputs as golden `.rt` vectors.
 - [ ] **Step 1: corpus manifest** — enumerate fixtures+vectors+interop captures with parser tag per file (bencode, magnet, torrent, btmsg, dht, http, h2, dns, pcp).
 - [ ] **Step 2: C shim** — `test/difftest_main.c` (test/ dir, allowed) links existing C parsers, prints parse-result canonical dump per tag; build rule in `test/` Makefile area. No `src/` changes.
 - [ ] **Step 3: difftest mode** — per corpus entry: run C shim → golden; emit Rattle test asserting parser result ≡ golden; run under `make -C rattle katest`.
