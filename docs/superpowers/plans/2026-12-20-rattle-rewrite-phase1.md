@@ -38,7 +38,7 @@ Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invarian
 - Never weaken an `ensures` or strengthen a `requires` to close a goal. If a goal will not close, report its name and why.
 - Write the loop invariant in `proofs/Invariants.antt` before writing the loop.
 - Copy goal names, fact names and field names out of the compiler output. Never guess them.
-- AnTT files import nothing by themselves: paste the full import block from `~/.cursor/skills/rattle/SKILL.md` (the block after "An AnTT file imports nothing") at the top of every `.antt` file. Unused imports are harmless.
+- AnTT files import nothing by themselves: paste the full import block from `~/.agents/skills/rattle/SKILL.md` (the block after "An AnTT file imports nothing") at the top of every `.antt` file. Unused imports are harmless.
 - Keep any single crate under ~1 kloc of `src/`; split at that line. A build reproves the whole edited crate.
 - Specs cite their source: `-- BEP n §x` above each spec definition.
 - The C tree `src/` is read-only. Never edit a `.c` or `.h`.
