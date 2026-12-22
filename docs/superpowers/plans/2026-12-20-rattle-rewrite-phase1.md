@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-20-rattle-rewrite-design.md`
 
-## Progress (paused 2026-12-22)
+## Progress (resumed 2026-12-22)
 
 Branch `feat/rattle-rewrite`. Sibling plans: phase 2 `docs/superpowers/plans/2026-12-22-rattle-rewrite-phase2.md`, phase 3 `…-phase3.md`, phase 4 `…-phase4.md` (written, not started).
 
@@ -18,14 +18,11 @@ Branch `feat/rattle-rewrite`. Sibling plans: phase 2 `docs/superpowers/plans/202
 |---|---|---|
 | 1 FEX harness + spike | done, review not required by the earlier Task-1-only turn | `34358a1` |
 | 2 `gen_vectors.py` + `testdata/sha1.rt` | done, review clean after fix round 1 | `b831d87`, `42a9e59` |
-| 3 `ntx_bits` | implemented and proved; **not closed** — review found 4 truncation asserts that expect `Some` on out-of-range reads | `6bd92bc` |
+| 3 `ntx_bits` | done, review clean after fix round 1 | `6bd92bc`, `eeeeabf` |
 | 4–16 | not started | — |
 
-Task 3 open items, resume here:
-- `rattle/crates/ntx_bits/src/tests.rt:36` — `be16(&[0xff], 0)` must expect `None` (1 byte cannot supply 2).
-- `tests.rt:64-66` — on the 8-byte buffer, last fitting offsets are `len - n`: `be_at(&b, 4, 4)`, `(5, 3)`, `(6, 2)`, `(7, 1)`. Current `(5, 4)`, `(6, 3)`, `(7, 2)` read past the end.
-- After the fix: re-run `make -C rattle katest CRATE=ntx_bits`, execute the tests if a runnable target exists (`katest` only proves `NAME.tests`, it does not run `assert!`), then scoped re-review. Task 4 starts only after that review is clean.
-- Deferred minors (do not block Task 4): `be16`/`be32` contracts use `% 2^width` rather than bare `be_of`; `fold_bits` has no `-- mirrors` cite; unused import of `count_byte-returns-then-stop-len-clause-misses-goal`.
+Task 3 closed 2026-12-22 (fix round 1/5): the four truncation asserts now pin the boundary — `be16(&[0xff], 0)` is `None`, the `be_at` cases are `None` at `at + n = len + 1` for every width and `Some` at `at + n = len` (`(4,4)`, `(5,3)`, `(6,2)`, `(7,1)`), so a reader too strict and a reader too lax both die. The asserts are now executed: `rattle/crates/ntx_bits/BUILD.bazel` has `rattle_test(name = "ntx_bits_test", crate = ":ntx_bits")` and `make -C rattle test CRATE=ntx_bits` runs them (9 passed; a flipped expectation fails the target, so the runner is real).
+- Deferred minors (do not block Task 4): `be16`/`be32` contracts use `% 2^width` rather than bare `be_of`; `fold_bits` has no `-- mirrors` cite; unused import of `count_byte-returns-then-stop-len-clause-misses-goal`; bare `make -C rattle test` (default `CRATE=spike`) has no `rattle_test` target yet — name `CRATE=` explicitly, or give `spike` a test target before the Task 16 gate.
 
 Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invariant recheck ~7 s; sabotage caught in ~12 s. Dev spike binary 86560 bytes (`.size-baseline`).
 
@@ -35,6 +32,7 @@ Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invarian
 - Every Rattle/Bazel invocation goes through `rattle/fex.sh`. Never call `bazel` directly on the host, never with a sandbox: `--spawn_strategy=local` is required or FEX cannot reach `/tmp/1000.FEXServer.Socket`.
 - Never install bazel, rust, node or rattle on the host. Never `npx`/`pnpm dlx`. Never SSH to .108 for this.
 - Never `proved = False`, `unproved`, `unproved_tests` or `axioms = [...]` in any crate in this phase. `make prove` fails if the verdict names an axiom.
+- Every crate that has `#[test]` functions also declares `rattle_test(name = "<crate>_test", crate = ":<crate>")` in its `BUILD.bazel`, and `make -C rattle test CRATE=<crate>` must pass. `katest` only proves `NAME.tests`; it never runs an `assert!`, so a crate is not done until its test target has been executed and one flipped expectation has been shown to fail it.
 - Never weaken an `ensures` or strengthen a `requires` to close a goal. If a goal will not close, report its name and why.
 - Write the loop invariant in `proofs/Invariants.antt` before writing the loop.
 - Copy goal names, fact names and field names out of the compiler output. Never guess them.
@@ -132,10 +130,10 @@ Base every codec uses; proves the overflow/index obligations once instead of in 
 - [x] **Step 2: contracts** — each `be*`: `result ≡ Some v → at + n ≤ length b.now × v ≡ specs.be_of (take n (drop at b.now))` and `result ≡ None → at + n > length b.now`.
 - [x] **Step 3: invariants** in `proofs/Invariants.antt` for the `count_byte` and `be_of` loops, with `loop-*-measure` for each `while`.
 - [x] **Step 4: `make -C rattle one CRATE=ntx_bits`**, close goals until `.dev` is silent. Arithmetic goals want `with_powers`; list goals want `elements`, `lengths`, `at_take`, `take_next`, `append_assoc`.
-- [ ] **Step 5: `src/tests.rt`** — `be32` at offsets 0/1/end, a truncation case per width, `uadd` at `usize::MAX`. Review Focus 2 lives here. **Open:** four asserts expect a successful read past the buffer (`tests.rt:36`, `:64-66`). Fix those, then execute the tests — `katest` only proves `NAME.tests`.
+- [x] **Step 5: `src/tests.rt`** — `be32` at offsets 0/1/end, a truncation case per width, `uadd` at `usize::MAX`. Review Focus 2 lives here. Fixed in round 1: the four asserts now match the buffer (`tests.rt:37` `None`, `be_at` `None` at `at + n = len + 1` and `Some` at `at + n = len`), and `make -C rattle test CRATE=ntx_bits` executes them (`katest` only proves `NAME.tests`).
 - [x] **Step 6: `make -C rattle prove && make -C rattle katest`** both exit 0. (`katest` now takes `CRATE=`, default `spike`.)
 - [x] **Step 7: sabotage** — swap `be_of`'s `*` for `+`, or drop the bounds test in `be_at`; `make prove` must fail. Revert. (Done with `be_of` `*` → `+`.)
-- [x] **Step 8: Commit** `feat(rattle): proved byte readers (ntx_bits)` (`6bd92bc`). Review not closed until Step 5 is fixed.
+- [x] **Step 8: Commit** `feat(rattle): proved byte readers (ntx_bits)` (`6bd92bc`). Review closed after Step 5 landed in `eeeeabf`.
 
 ---
 
