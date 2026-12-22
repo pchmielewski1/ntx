@@ -10,6 +10,25 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-20-rattle-rewrite-design.md`
 
+## Progress (paused 2026-12-22)
+
+Branch `feat/rattle-rewrite`. Sibling plans: phase 2 `docs/superpowers/plans/2026-12-22-rattle-rewrite-phase2.md`, phase 3 `…-phase3.md`, phase 4 `…-phase4.md` (written, not started).
+
+| Task | Status | Commits |
+|---|---|---|
+| 1 FEX harness + spike | done, review not required by the earlier Task-1-only turn | `34358a1` |
+| 2 `gen_vectors.py` + `testdata/sha1.rt` | done, review clean after fix round 1 | `b831d87`, `42a9e59` |
+| 3 `ntx_bits` | implemented and proved; **not closed** — review found 4 truncation asserts that expect `Some` on out-of-range reads | `6bd92bc` |
+| 4–16 | not started | — |
+
+Task 3 open items, resume here:
+- `rattle/crates/ntx_bits/src/tests.rt:36` — `be16(&[0xff], 0)` must expect `None` (1 byte cannot supply 2).
+- `tests.rt:64-66` — on the 8-byte buffer, last fitting offsets are `len - n`: `be_at(&b, 4, 4)`, `(5, 3)`, `(6, 2)`, `(7, 1)`. Current `(5, 4)`, `(6, 3)`, `(7, 2)` read past the end.
+- After the fix: re-run `make -C rattle katest CRATE=ntx_bits`, execute the tests if a runnable target exists (`katest` only proves `NAME.tests`, it does not run `assert!`), then scoped re-review. Task 4 starts only after that review is clean.
+- Deferred minors (do not block Task 4): `be16`/`be32` contracts use `% 2^width` rather than bare `be_of`; `fold_bits` has no `-- mirrors` cite; unused import of `count_byte-returns-then-stop-len-clause-misses-goal`.
+
+Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invariant recheck ~7 s; sabotage caught in ~12 s. Dev spike binary 86560 bytes (`.size-baseline`).
+
 ## Global Constraints
 
 - Every crate root starts with `#![targets("x86_64-linux")]`.
@@ -52,15 +71,15 @@ Inputs most likely to break a codec that still proves — each line gets a test 
 - Consumes: nothing.
 - Produces: `rattle/fex.sh <bazel args…>` used by every later task; `make -C rattle prove|one|dev|run|size|katest|sabotage`; target naming `//crates/<name>:<name>`, `//crates/<name>:<name>.dev`, `//crates/<name>:<name>.tests`.
 
-- [ ] **Step 1: copy module files** from `/home/user/Projects/rattle/rattle/tests/outside/{MODULE.bazel,.bazelrc,.bazelversion}`, then set `local_path_override(path = "/home/user/Projects/rattle/rattle")`.
-- [ ] **Step 2: write `rattle/fex.sh`** mirroring `prelude()`/`guest()` in `/home/user/Projects/rattle/fex-build.sh`: export `PATH` with `/home/user/Projects/rattle/.fex-tools` and `$CARGO_HOME/bin`, set `CARGO_HOME`/`RUSTUP_HOME` under `.fex-tools`, `USE_BAZEL_VERSION=9.3.1`, `cd` to `rattle/`, run the args under `FEXBash -c` through a temp bash file (dash has no `pipefail`). Add `--spawn_strategy=local` to every bazel call.
-- [ ] **Step 3: write `rattle/Makefile`** — `prove`, `one CRATE=x ONLY=pfx`, `dev ARGS=…`, `run ARGS=…`, `size`, `katest`, `sabotage CRATE=x`. `prove` = `bazel build //crates/...` and fails if output matches `grep -i axiom`.
-- [ ] **Step 4: spike crate.** `#[total] pub fn checksum(bytes: &[u8]) -> u32` whose `ensures` names a recursive `specs.fold` in `specs/Lib.antt`, an invariant for its loop, `proofs/Lib.antt` with `pub ruleset default_tactic` plus the answer. `#[unconfined] fn main` printing it.
-- [ ] **Step 5: `make -C rattle prove`** — verify exit 0 and no axiom line. Record cold time.
-- [ ] **Step 6: `make -C rattle one CRATE=spike ONLY=checksum`**, edit the invariant, measure warm recheck. Record warm time in the commit message.
-- [ ] **Step 7: sabotage.** Make `specs.fold` drop the last byte; `make prove` must FAIL. Revert.
-- [ ] **Step 8: measure the link.** `make -C rattle dev`, `make -C rattle run`, write bytes into `rattle/.size-baseline`. This answers spec open call 1 — put the number in the commit message.
-- [ ] **Step 9: Commit** `chore(rattle): FEX+Bazel module scaffold with proved spike crate`
+- [x] **Step 1: copy module files** from `/home/user/Projects/rattle/rattle/tests/outside/{MODULE.bazel,.bazelrc,.bazelversion}`, then set `local_path_override(path = "/home/user/Projects/rattle/rattle")`.
+- [x] **Step 2: write `rattle/fex.sh`** mirroring `prelude()`/`guest()` in `/home/user/Projects/rattle/fex-build.sh`: export `PATH` with `/home/user/Projects/rattle/.fex-tools` and `$CARGO_HOME/bin`, set `CARGO_HOME`/`RUSTUP_HOME` under `.fex-tools`, `USE_BAZEL_VERSION=9.3.1`, `cd` to `rattle/`, run the args under `FEXBash -c` through a temp bash file (dash has no `pipefail`). Add `--spawn_strategy=local` to every bazel call.
+- [x] **Step 3: write `rattle/Makefile`** — `prove`, `one CRATE=x ONLY=pfx`, `dev ARGS=…`, `run ARGS=…`, `size`, `katest`, `sabotage CRATE=x`. `prove` = `bazel build //crates/...` and fails if output matches `grep -i axiom`.
+- [x] **Step 4: spike crate.** `#[total] pub fn checksum(bytes: &[u8]) -> u32` whose `ensures` names a recursive `specs.fold` in `specs/Lib.antt`, an invariant for its loop, `proofs/Lib.antt` with `pub ruleset default_tactic` plus the answer. `#[unconfined] fn main` printing it.
+- [x] **Step 5: `make -C rattle prove`** — verify exit 0 and no axiom line. Record cold time.
+- [x] **Step 6: `make -C rattle one CRATE=spike ONLY=checksum`**, edit the invariant, measure warm recheck. Record warm time in the commit message.
+- [x] **Step 7: sabotage.** Make `specs.fold` drop the last byte; `make prove` must FAIL. Revert.
+- [x] **Step 8: measure the link.** `make -C rattle dev`, `make -C rattle run`, write bytes into `rattle/.size-baseline`. This answers spec open call 1 — put the number in the commit message.
+- [x] **Step 9: Commit** `chore(rattle): FEX+Bazel module scaffold with proved spike crate`
 
 The spike is throwaway; it stays only while it costs nothing to keep proved. `ntx_bin` in a later phase replaces it.
 
@@ -85,10 +104,10 @@ Every hash task consumes this, so it lands first. Reads the C drivers and `test/
   ```
   KDF families add `pub const HKDF_KATS: &[HkdfKat]` with `salt`/`ikm`/`info`/`okm`.
 
-- [ ] **Step 1: write the extractor**, one subcommand per family, so `gen_vectors.py sha1` writes `testdata/sha1.rt`. Byte strings emit as `&[0x61u8, 0x62u8, ..]` literals (no `include_bytes!`), 16 bytes per line.
-- [ ] **Step 2: `python3 rattle/tools/gen_vectors.py sha1`** — verify `testdata/sha1.rt` pairs the four `test/vectors/sha1/*.bin` messages with the digests in `t_sha1.c`.
-- [ ] **Step 3: add `--check`** re-deriving each digest by `cc`-compiling `src/crypto/ntx_sha1.c` into a throwaway driver, so bad extraction cannot pass review silently. Verify `--check` fails after hand-editing one digest byte.
-- [ ] **Step 4: Commit** `feat(rattle): C-to-Rattle KAT vector extractor`
+- [x] **Step 1: write the extractor**, one subcommand per family, so `gen_vectors.py sha1` writes `testdata/sha1.rt`. Byte strings emit as `&[0x61u8, 0x62u8, ..]` literals (no `include_bytes!`), 16 bytes per line.
+- [x] **Step 2: `python3 rattle/tools/gen_vectors.py sha1`** — verify `testdata/sha1.rt` pairs the four `test/vectors/sha1/*.bin` messages with the digests in `t_sha1.c`. (Directory holds six fixtures; all six are in `t_sha1.c` and all six were extracted, in driver order.)
+- [x] **Step 3: add `--check`** re-deriving each digest by `cc`-compiling `src/crypto/ntx_sha1.c` into a throwaway driver, so bad extraction cannot pass review silently. Verify `--check` fails after hand-editing one digest byte.
+- [x] **Step 4: Commit** `feat(rattle): C-to-Rattle KAT vector extractor`
 
 ---
 
@@ -109,14 +128,14 @@ Base every codec uses; proves the overflow/index obligations once instead of in 
   - `pub fn count_byte(b: &[u8], from: usize, needle: u8) -> Option<usize>`
   - specs: `specs.be_of : List ℕ → ℕ`, `specs.fold_bits`
 
-- [ ] **Step 1: `specs/Lib.antt`** — `be_of [] = 0`, `be_of (x ∷ xs) = x * 2 ^ (8 * length xs) + be_of xs`.
-- [ ] **Step 2: contracts** — each `be*`: `result ≡ Some v → at + n ≤ length b.now × v ≡ specs.be_of (take n (drop at b.now))` and `result ≡ None → at + n > length b.now`.
-- [ ] **Step 3: invariants** in `proofs/Invariants.antt` for the `count_byte` and `be_of` loops, with `loop-*-measure` for each `while`.
-- [ ] **Step 4: `make -C rattle one CRATE=ntx_bits`**, close goals until `.dev` is silent. Arithmetic goals want `with_powers`; list goals want `elements`, `lengths`, `at_take`, `take_next`, `append_assoc`.
-- [ ] **Step 5: `src/tests.rt`** — `be32` at offsets 0/1/end, a truncation case per width, `uadd` at `usize::MAX`. Review Focus 2 lives here.
-- [ ] **Step 6: `make -C rattle prove && make -C rattle katest`** both exit 0.
-- [ ] **Step 7: sabotage** — swap `be_of`'s `*` for `+`, or drop the bounds test in `be_at`; `make prove` must fail. Revert.
-- [ ] **Step 8: Commit** `feat(rattle): proved byte readers (ntx_bits)`
+- [x] **Step 1: `specs/Lib.antt`** — `be_of [] = 0`, `be_of (x ∷ xs) = x * 2 ^ (8 * length xs) + be_of xs`.
+- [x] **Step 2: contracts** — each `be*`: `result ≡ Some v → at + n ≤ length b.now × v ≡ specs.be_of (take n (drop at b.now))` and `result ≡ None → at + n > length b.now`.
+- [x] **Step 3: invariants** in `proofs/Invariants.antt` for the `count_byte` and `be_of` loops, with `loop-*-measure` for each `while`.
+- [x] **Step 4: `make -C rattle one CRATE=ntx_bits`**, close goals until `.dev` is silent. Arithmetic goals want `with_powers`; list goals want `elements`, `lengths`, `at_take`, `take_next`, `append_assoc`.
+- [ ] **Step 5: `src/tests.rt`** — `be32` at offsets 0/1/end, a truncation case per width, `uadd` at `usize::MAX`. Review Focus 2 lives here. **Open:** four asserts expect a successful read past the buffer (`tests.rt:36`, `:64-66`). Fix those, then execute the tests — `katest` only proves `NAME.tests`.
+- [x] **Step 6: `make -C rattle prove && make -C rattle katest`** both exit 0. (`katest` now takes `CRATE=`, default `spike`.)
+- [x] **Step 7: sabotage** — swap `be_of`'s `*` for `+`, or drop the bounds test in `be_at`; `make prove` must fail. Revert. (Done with `be_of` `*` → `+`.)
+- [x] **Step 8: Commit** `feat(rattle): proved byte readers (ntx_bits)` (`6bd92bc`). Review not closed until Step 5 is fixed.
 
 ---
 
