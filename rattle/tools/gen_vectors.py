@@ -130,16 +130,33 @@ def emit(family: str, blocks: list[Block], sources: list[str]) -> str:
 CASE_TABLE_RE = re.compile(
     r'\{\s*"(?P<path>[^"]*\.bin)"\s*,\s*"(?P<name>[^"]+)"\s*,\s*"(?P<hex>[0-9a-fA-F]+)"\s*\}'
 )
+# Same rows, hex column unconstrained. A driver typo (missing char, stray `g`,
+# truncated literal) makes the strict row vanish; comparing the two counts turns
+# that silent drop into a hard error. Without it a dropped row is re-derived
+# from the C implementation, so `--check` compares C against itself and passes
+# vacuously — the KAT stops being an oracle.
+CASE_ROW_RE = re.compile(r'\{\s*"[^"]*\.bin"\s*,\s*"[^"]*"\s*,\s*"[^"]*"\s*\}')
 
 
 def parse_case_table(driver_text: str, digest_len: int) -> list[tuple[str, str, bytes]]:
-    """(path, name, digest) triples in driver order; hex length must match digest_len."""
+    """(path, name, digest) triples in driver order; hex length must match digest_len.
+
+    Order is contractual: a Rattle test indexing `KATS[i]` positionally against a
+    C driver loop depends on it, so extractors must iterate this list's order.
+    Every row that looks like a case must also parse as one — a row that only
+    matches the loose pattern aborts rather than disappearing."""
+    loose = len(CASE_ROW_RE.findall(driver_text))
     cases = []
     for m in CASE_TABLE_RE.finditer(driver_text):
         hexs = m.group("hex")
         if len(hexs) != 2 * digest_len:
             sys.exit(f"error: {m.group('name')}: hex length {len(hexs)} != {2 * digest_len}")
         cases.append((m.group("path"), m.group("name"), bytes.fromhex(hexs)))
+    if loose > len(cases):
+        sys.exit(
+            f"error: driver has {loose} case-shaped rows but only {len(cases)} parsed; "
+            "a malformed digest row would be dropped and self-derived from C"
+        )
     if not cases:
         sys.exit("error: no {path,name,hex} cases found in driver")
     return cases
@@ -238,13 +255,20 @@ def extract_sha1(repo: Path) -> tuple[list[Block], list[str]]:
     for path, name, digest in parse_case_table(driver.read_text(encoding="utf-8"), 20):
         table[Path(path).name] = (name, digest)
 
-    fixtures = sorted(vecdir.glob("*.bin"))
+    fixtures = {f.name: f for f in vecdir.glob("*.bin")}
     if not fixtures:
         sys.exit(f"error: no .bin fixtures in {vecdir}")
+    # Every row the driver lists is mandatory. Walking fixtures -> table alone
+    # would let a mandatory case vanish from KATS in silence when its .bin goes
+    # missing, so check the reverse direction here.
+    missing = [p for p in table if p not in fixtures]
+    if missing:
+        sys.exit(f"error: driver cases with no fixture on disk: {', '.join(missing)}")
 
     cases: list[tuple[str, bytes, bytes, bool]] = []  # (name, msg, want, needs_compute)
-    # driver order first, then any fixture the driver forgot
-    ordered = [f for f in fixtures if f.name in table] + [f for f in fixtures if f.name not in table]
+    # driver order first (contractual, see parse_case_table), then any fixture
+    # the driver forgot, sorted by name so the output stays deterministic
+    ordered = [fixtures[n] for n in table] + [fixtures[n] for n in sorted(fixtures) if n not in table]
     for f in ordered:
         msg = f.read_bytes()
         if f.name in table:
