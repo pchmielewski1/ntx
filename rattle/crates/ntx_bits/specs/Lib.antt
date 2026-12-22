@@ -1,0 +1,29 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- `acc` with the bytes of `xs` folded in, most significant byte first; the loop's shape.
+abbrev pub fold_bits : ℕ → List ℕ → ℕ
+fold_bits acc [] = acc
+fold_bits acc (x ∷ xs) = fold_bits (acc * 256 + x) xs
+
+-- Big-endian value of a byte list; the first byte carries the highest weight.
+-- mirrors ntx_wire_rd16/rd24/rd32 in src/proto/ntx_wire.h and be64 in src/crypto/ntx_sha512.c:37.
+abbrev pub be_of : List ℕ → ℕ
+be_of [] = 0
+be_of (x ∷ xs) = x * 2 ^ (8 * length xs) + be_of xs
+
+-- No byte of `list` at an index in [lo,hi) equals `needle`.
+-- mirrors the memchr scans of src/proto/ntx_magnet.c:103 and src/core/ntx_torrent.c:328.
+abbrev pub NoNeedleBetween : ℕ → ℕ → ℕ → List ℕ → Type 0
+NoNeedleBetween needle lo hi list = (i : ℕ) → lo ≤ i → i < hi → get_elem? list i ≢ Some needle

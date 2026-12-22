@@ -37,7 +37,7 @@ size:
 	if [ $$sz -gt $$base ]; then echo "SIZE FAIL $$sz > $$base"; exit 1; fi
 
 katest:
-	$(FEX) build //crates/spike:spike.tests
+	$(FEX) build //crates/$(CRATE):$(CRATE).tests
 
 sabotage:
 	@echo "sabotage CRATE=$(CRATE): apply the crate's recorded mutant, then make prove (must fail)"

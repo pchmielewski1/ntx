@@ -1,0 +1,161 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_drop, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-drop, length-drop,
+    length-take_of_le, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from native.Nat use pow-add, pow-suc, pow-succ'
+from RattleLanguage.Target use address_space
+
+from Rattle.ntx_bits.specs use NoNeedleBetween, be_of, fold_bits
+from Rattle.ntx_bits.crate.needs use
+    be_at-loop-k-preserved-goal, read_at-loop-k-preserved-goal,
+    count_byte-returns-then-stop-len-clause-misses-goal
+from Rattle.core.specs.Lemmas.Auto use with_powers
+
+pub pow256-two : (n : ℕ) → 256 ^ n ≡ 2 ^ (8 * n)
+pow256-two zero = refl
+pow256-two (suc n) =
+  pow-suc 256 n
+  ∙ ap (λ p. p * 256) (pow256-two n)
+  ∙ grind (pow-add 2 (8 * n) 8)
+
+-- A fold of bytes is below 256 to the length, when every byte is below 256.
+pub AllBytes : List ℕ → Type 0
+AllBytes xs = (i : ℕ) → i < length xs → get_or xs i 0 < 256
+
+-- Appending one byte shifts the folded value by a byte and adds that byte.
+pub fold_bits-snoc : (acc : ℕ) (xs : List ℕ) (x : ℕ) →
+    fold_bits acc (xs ++ [ x ]) ≡ fold_bits acc xs * 256 + x
+unfolding fold_bits
+fold_bits-snoc acc [] x = refl
+fold_bits-snoc acc (y ∷ ys) x = fold_bits-snoc (acc * 256 + y) ys x
+
+-- `fold_bits` from 0 is the big-endian value.
+pub fold_bits-shift : (acc : ℕ) (xs : List ℕ) →
+    fold_bits acc xs ≡ acc * 256 ^ length xs + fold_bits 0 xs
+unfolding fold_bits
+fold_bits-shift acc [] = grind
+fold_bits-shift acc (x ∷ xs) =
+  grind (fold_bits-shift (acc * 256 + x) xs, fold_bits-shift x xs, pow-suc 256 (length xs))
+
+pub fold_eq_be : (xs : List ℕ) → fold_bits 0 xs ≡ be_of xs
+unfolding fold_bits be_of
+fold_eq_be [] = refl
+fold_eq_be (x ∷ xs) =
+  let start : 0 * 256 + x ≡ x = omega in
+  ap (λ a. fold_bits a xs) start
+  ∙ fold_bits-shift x xs
+  ∙ ap (λ p. x * p + fold_bits 0 xs) (pow256-two (length xs))
+  ∙ ap (λ v. x * 2 ^ (8 * length xs) + v) (fold_eq_be xs)
+
+pub fold_bits-bound : (xs : List ℕ) → AllBytes xs → fold_bits 0 xs < 256 ^ length xs
+unfolding fold_bits AllBytes
+fold_bits-bound [] _ = grind
+fold_bits-bound (x ∷ xs) bytes =
+  let x-lt : x < 256 = bytes 0 omega in
+  let rest : AllBytes xs = λ i lt. bytes (suc i) (omega lt) in
+  let ih : fold_bits 0 xs < 256 ^ length xs = fold_bits-bound xs rest in
+  let shifted : fold_bits x xs ≡ x * 256 ^ length xs + fold_bits 0 xs = fold_bits-shift x xs in
+  grind only (shifted, ih, x-lt, pow-suc 256 (length xs), with_powers)
+
+pub be_at-loop-k-preserved {𝓁} : be_at-loop-k-preserved-goal {𝓁}
+be_at-loop-k-preserved known =
+  let acc-eq = known.loop-k.invariant.0 in
+  let k-le-n = known.loop-k.invariant.1 in
+  let window = known.loop-k.invariant.2 in
+  let n-le-8 = known.loop-k.invariant.3 in
+  let acc-lt = known.loop-k.invariant.4 in
+  let k-lt-n = known.loop-k-test.is in
+  let k-next : known.k.result ≡ known.loop-k.k + 1 = known.k.is in
+  let acc-next : known.acc.result ≡ known.loop-k.acc * 256 + known.element-b.value = known.acc.is in
+  let byte-is = known.element-b.is in
+  let byte-lt : known.element-b.value < 256 = known.ranges-b.value in
+  let idx-lt : known.args.at + known.loop-k.k < length known.args.b.now = omega (k-lt-n, window) in
+  let drop-len : length (drop known.args.at known.args.b.now) ≡ length known.args.b.now - known.args.at =
+    length-drop known.args.at known.args.b.now in
+  let k-in-drop : known.loop-k.k < length (drop known.args.at known.args.b.now) = omega (idx-lt, drop-len, window) in
+  let got-drop : get_or (drop known.args.at known.args.b.now) known.loop-k.k 0
+      ≡ get_or known.args.b.now (known.args.at + known.loop-k.k) 0 =
+    get_or-drop known.args.at known.args.b.now known.loop-k.k 0 in
+  let got-b : get_elem? known.args.b.now (known.args.at + known.loop-k.k)
+      ≡ Some (get_or known.args.b.now (known.args.at + known.loop-k.k) 0) =
+    get_elem?-eq-get_or known.args.b.now 0 idx-lt in
+  let val-eq : known.element-b.value ≡ get_or known.args.b.now (known.args.at + known.loop-k.k) 0 =
+    cc (byte-is, got-b) in
+  let got-k : get_elem? (drop known.args.at known.args.b.now) known.loop-k.k ≡ Some known.element-b.value =
+    get_elem?-eq-get_or (drop known.args.at known.args.b.now) 0 k-in-drop
+    ∙ ap Some (got-drop ∙ sym val-eq) in
+  let take-step : take (known.loop-k.k + 1) (drop known.args.at known.args.b.now)
+      ≡ take known.loop-k.k (drop known.args.at known.args.b.now) ++ [ known.element-b.value ] =
+    take_next (drop known.args.at known.args.b.now) known.loop-k.k got-k in
+  let take-len : length (take known.loop-k.k (drop known.args.at known.args.b.now)) ≡ known.loop-k.k =
+    length-take_of_le known.loop-k.k (drop known.args.at known.args.b.now) (omega k-in-drop) in
+  let folded : fold_bits 0 (take (known.loop-k.k + 1) (drop known.args.at known.args.b.now))
+      ≡ known.loop-k.acc * 256 + known.element-b.value =
+    ap (λ xs. fold_bits 0 xs) take-step
+    ∙ fold_bits-snoc 0 (take known.loop-k.k (drop known.args.at known.args.b.now)) known.element-b.value
+    ∙ ap (λ a. a * 256 + known.element-b.value) (sym acc-eq) in
+  let acc-eq-next : known.acc.result ≡ fold_bits 0 (take known.k.result (drop known.args.at known.args.b.now)) =
+    acc-next ∙ sym folded ∙ ap (λ i. fold_bits 0 (take i (drop known.args.at known.args.b.now))) (sym k-next) in
+  let k-le-next : known.k.result ≤ known.args.n = omega (k-next, k-lt-n) in
+  let acc-lt-next : known.acc.result < 256 ^ known.k.result =
+    grind only (acc-next, acc-lt, byte-lt, k-next, pow-suc 256 known.loop-k.k, with_powers) in
+  (acc-eq-next, k-le-next, window, n-le-8, acc-lt-next)
+
+pub read_at-loop-k-preserved {𝓁} : read_at-loop-k-preserved-goal {𝓁}
+read_at-loop-k-preserved known =
+  let taken-eq = known.loop-k.invariant.0 in
+  let k-le = known.loop-k.invariant.1 in
+  let window = known.loop-k.invariant.2 in
+  let k-lt-n = known.loop-k-test.is in
+  let byte-is = known.element-b.is in
+  let pushed : known.borrow-push.new ≡ known.loop-k.taken ++ [ known.element-b.value ] =
+    known.push.ensures.value in
+  let idx-lt : known.args.at + known.loop-k.k < length known.args.b.now = omega (k-lt-n, window) in
+  let drop-len : length (drop known.args.at known.args.b.now) ≡ length known.args.b.now - known.args.at =
+    length-drop known.args.at known.args.b.now in
+  let k-in-drop : known.loop-k.k < length (drop known.args.at known.args.b.now) = omega (idx-lt, drop-len, window) in
+  let got-drop : get_or (drop known.args.at known.args.b.now) known.loop-k.k 0
+      ≡ get_or known.args.b.now (known.args.at + known.loop-k.k) 0 =
+    get_or-drop known.args.at known.args.b.now known.loop-k.k 0 in
+  let got-b : get_elem? known.args.b.now (known.args.at + known.loop-k.k)
+      ≡ Some (get_or known.args.b.now (known.args.at + known.loop-k.k) 0) =
+    get_elem?-eq-get_or known.args.b.now 0 idx-lt in
+  let val-eq : known.element-b.value ≡ get_or known.args.b.now (known.args.at + known.loop-k.k) 0 =
+    cc (byte-is, got-b) in
+  let got-k : get_elem? (drop known.args.at known.args.b.now) known.loop-k.k ≡ Some known.element-b.value =
+    get_elem?-eq-get_or (drop known.args.at known.args.b.now) 0 k-in-drop
+    ∙ ap Some (got-drop ∙ sym val-eq) in
+  let take-step : take (known.loop-k.k + 1) (drop known.args.at known.args.b.now)
+      ≡ take known.loop-k.k (drop known.args.at known.args.b.now) ++ [ known.element-b.value ] =
+    take_next (drop known.args.at known.args.b.now) known.loop-k.k got-k in
+  let k-small : known.loop-k.k + 1 < address_space known.target =
+    omega (k-lt-n, window, known.ranges.b-length, known.wide_words.address_space) in
+  let k-wrap : (known.loop-k.k + 1) % address_space known.target ≡ known.loop-k.k + 1 =
+    grind only (k-small) in
+  let taken-next : known.borrow-push.new ≡ take ((known.loop-k.k + 1) % address_space known.target)
+      (drop known.args.at known.args.b.now) =
+    pushed
+    ∙ ap (λ xs. xs ++ [ known.element-b.value ]) taken-eq
+    ∙ sym take-step
+    ∙ ap (λ i. take i (drop known.args.at known.args.b.now)) (sym k-wrap) in
+  let k-le-next : (known.loop-k.k + 1) % address_space known.target ≤ known.args.n =
+    omega (k-wrap, k-lt-n) in
+  (taken-next, k-le-next, window)
+
+pub ruleset default_tactic =
+  (auto, with_powers, append-nil, append_assoc, elements, lengths, at_take, take_next,
+   drop_next, fold_bits-snoc, fold_eq_be, fold_bits-shift, fold_bits-bound)

@@ -1,0 +1,54 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_bits.crate.given use be_at-given, count_byte-given, read_at-given
+from Rattle.ntx_bits.specs use NoNeedleBetween, be_of, fold_bits
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The bytes read so far are the first `k` of the window, folded most significant first;
+-- the window is in bounds (so `at + k` is a legal index); `n ≤ 8` and `acc < 256^k`
+-- keep `acc * 256 + byte` inside a `u64`.
+abbrev pub be_at {𝓁} : be_at-given {𝓁, _}
+be_at = record {
+  loop-k = λ now. now.acc ≡ fold_bits 0 (take now.k (drop now.at now.b.now))
+    × now.k ≤ now.n × now.at + now.n ≤ length now.b.now
+    × now.n ≤ 8 × now.acc < 256 ^ now.k;
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+-- The bytes pushed so far are exactly the first `k` of the window, which is in bounds.
+-- `for k in 0..n` names the end `k-end`; a `for` needs no measure.
+abbrev pub read_at {𝓁} : read_at-given {𝓁, _}
+read_at = record {
+  loop-k = λ now. now.taken ≡ take now.k (drop now.at now.b.now) × now.k ≤ now.k-end
+    × now.at + now.k-end ≤ length now.b.now;
+}
+
+-- `stop` is `len` while scanning, or the index of a found needle.
+-- `from > len` leaves `i < stop` false, so the body never indexes.
+abbrev pub count_byte {𝓁} : count_byte-given {𝓁, _}
+count_byte = record {
+  loop-i = λ now. now.stop ≤ length now.b.now
+    × (now.stop ≡ length now.b.now →
+        NoNeedleBetween now.needle now.from now.i now.b.now
+          × (now.from ≤ now.i ⊎ length now.b.now ≤ now.from)
+          × now.i ≤ length now.b.now ⊎ length now.b.now ≤ now.from)
+    × (now.stop < length now.b.now →
+        now.i ≡ now.stop × now.from ≤ now.stop
+          × get_elem? now.b.now now.stop ≡ Some now.needle
+          × NoNeedleBetween now.needle now.from now.stop now.b.now)
+    × (length now.b.now ≤ now.from → now.i ≡ now.from × now.stop ≡ length now.b.now);
+  loop-i-measure = λ now. now.stop - now.i;
+}

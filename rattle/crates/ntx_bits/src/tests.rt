@@ -1,0 +1,114 @@
+use crate::{be16, be32, be64, be_at, count_byte, read_at, uadd};
+
+// bytes 0x00 0x01 … 0x0f
+const fn sample() -> [u8; 16] {
+    [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+        0x0f,
+    ]
+}
+
+#[test]
+fn be32_at_three_offsets() {
+    let b = sample();
+    assert!(be32(&b, 0) == Some(0x00010203));
+    assert!(be32(&b, 1) == Some(0x01020304));
+    // the last whole read: bytes 12..16
+    assert!(be32(&b, 12) == Some(0x0c0d0e0f));
+}
+
+#[test]
+fn be32_truncates() {
+    let b = sample();
+    assert!(be32(&b, 13) == None);
+    assert!(be32(&b, 16) == None);
+    assert!(be32(&[], 0) == None);
+}
+
+#[test]
+fn be16_reads_and_truncates() {
+    let b = sample();
+    assert!(be16(&b, 0) == Some(0x0001));
+    assert!(be16(&b, 7) == Some(0x0708));
+    assert!(be16(&b, 14) == Some(0x0e0f));
+    assert!(be16(&b, 15) == None);
+    assert!(be16(&b, 16) == None);
+    assert!(be16(&[0xff], 0) == Some(0x00ff));
+}
+
+#[test]
+fn be64_reads_and_truncates() {
+    let b = sample();
+    assert!(be64(&b, 0) == Some(0x0001020304050607));
+    assert!(be64(&b, 8) == Some(0x08090a0b0c0d0e0f));
+    assert!(be64(&b, 9) == None);
+    assert!(be64(&b, 16) == None);
+}
+
+#[test]
+fn be_at_every_width() {
+    let b = [0xfe_u8, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
+    assert!(be_at(&b, 0, 1) == Some(0xfe));
+    assert!(be_at(&b, 0, 2) == Some(0xfedc));
+    assert!(be_at(&b, 0, 3) == Some(0xfedcba));
+    assert!(be_at(&b, 0, 4) == Some(0xfedcba98));
+    assert!(be_at(&b, 0, 5) == Some(0xfedcba9876));
+    assert!(be_at(&b, 0, 6) == Some(0xfedcba987654));
+    assert!(be_at(&b, 0, 7) == Some(0xfedcba98765432));
+    assert!(be_at(&b, 0, 8) == Some(0xfedcba9876543210));
+    // one byte short at every width, and a full read from the last fitting offset
+    assert!(be_at(&b, 1, 8) == None);
+    assert!(be_at(&b, 2, 7) == None);
+    assert!(be_at(&b, 3, 6) == None);
+    assert!(be_at(&b, 4, 5) == None);
+    assert!(be_at(&b, 5, 4) == Some(0x543210));
+    assert!(be_at(&b, 6, 3) == Some(0x3210));
+    assert!(be_at(&b, 7, 2) == Some(0x10));
+    assert!(be_at(&b, 7, 3) == None);
+    assert!(be_at(&b, 8, 1) == None);
+}
+
+#[test]
+fn be_at_full_width_fits() {
+    let b = [0xff_u8; 8];
+    assert!(be_at(&b, 0, 8) == Some(0xffff_ffff_ffff_ffff));
+    assert!(be_at(&b, 1, 8) == None);
+}
+
+#[test]
+fn read_at_slices() {
+    let b = sample();
+    assert!(read_at(&b, 0, 0) == Some(Vec::new()));
+    assert!(read_at(&b, 4, 4) == Some(vec![4, 5, 6, 7]));
+    assert!(read_at(&b, 14, 2) == Some(vec![14, 15]));
+    assert!(read_at(&b, 14, 3) == None);
+    assert!(read_at(&b, 16, 1) == None);
+    assert!(read_at(&b, 17, 0) == None);
+    assert!(read_at(&[], 0, 0) == Some(Vec::new()));
+}
+
+#[test]
+fn uadd_gates_overflow() {
+    assert!(uadd(1, 2) == Some(3));
+    assert!(uadd(0, usize::MAX) == Some(usize::MAX));
+    assert!(uadd(usize::MAX, 0) == Some(usize::MAX));
+    assert!(uadd(usize::MAX, 1) == None);
+    assert!(uadd(usize::MAX, usize::MAX) == None);
+    assert!(uadd(usize::MAX / 2, usize::MAX / 2 + 1) == Some(usize::MAX));
+    assert!(uadd(usize::MAX / 2, usize::MAX / 2 + 2) == None);
+}
+
+#[test]
+fn count_byte_finds_and_misses() {
+    let b = [7_u8, 8, 9, 8, 7];
+    assert!(count_byte(&b, 0, 7) == Some(0));
+    assert!(count_byte(&b, 1, 7) == Some(4));
+    assert!(count_byte(&b, 1, 8) == Some(1));
+    assert!(count_byte(&b, 2, 8) == Some(3));
+    assert!(count_byte(&b, 4, 8) == None);
+    assert!(count_byte(&b, 0, 0) == None);
+    assert!(count_byte(&b, 5, 7) == None);
+    assert!(count_byte(&b, 6, 7) == None);
+    assert!(count_byte(&[], 0, 0) == None);
+    assert!(count_byte(&[], 3, 0) == None);
+}

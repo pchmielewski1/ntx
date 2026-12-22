@@ -1,0 +1,127 @@
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? };
+
+#[cfg(test)]
+mod tests;
+
+/// `n` big-endian bytes at `at`, or None when they do not fit.
+/// mirrors ntx_wire_rd16/rd24/rd32 in src/proto/ntx_wire.h and be64 in src/crypto/ntx_sha512.c:37.
+#[total]
+pub fn be_at(b: &[u8], at: usize, n: usize) -> Option<u64>
+    requires { 0 < n × n ≤ 8 }
+    ensures value { at + n ≤ length b.now → result ≡ Some (specs.be_of (take n (drop at b.now))) }
+    ensures exact { result ≡ Some (specs.be_of (take n (drop at b.now))) → at + n ≤ length b.now }
+    ensures short { at + n > length b.now → result ≡ None }
+    ensures no_read { result ≡ None → at + n > length b.now }
+    ensures fits { (v : ℕ) → result ≡ Some v → v < 256 ^ n }
+{
+    if n > b.len() || at > b.len() - n {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    let mut k = 0;
+    while k < n {
+        acc = acc * 256 + b[at + k] as u64;
+        k += 1;
+    }
+    Some(acc)
+}
+
+/// Two big-endian bytes at `at`. mirrors ntx_wire_rd16 (src/proto/ntx_wire.h:18).
+#[total]
+pub fn be16(b: &[u8], at: usize) -> Option<u16>
+    ensures value { at + 2 ≤ length b.now → result ≡ Some (specs.be_of (take 2 (drop at b.now)) % 2 ^ 16) }
+    ensures exact { result ≡ Some (specs.be_of (take 2 (drop at b.now)) % 2 ^ 16) → at + 2 ≤ length b.now }
+    ensures short { at + 2 > length b.now → result ≡ None }
+    ensures no_read { result ≡ None → at + 2 > length b.now }
+{
+    let Some(wide) = be_at(b, at, 2) else { return None };
+    Some(wide as u16)
+}
+
+/// Four big-endian bytes at `at`. mirrors ntx_wire_rd32 (src/proto/ntx_wire.h:7).
+#[total]
+pub fn be32(b: &[u8], at: usize) -> Option<u32>
+    ensures value { at + 4 ≤ length b.now → result ≡ Some (specs.be_of (take 4 (drop at b.now)) % 2 ^ 32) }
+    ensures exact { result ≡ Some (specs.be_of (take 4 (drop at b.now)) % 2 ^ 32) → at + 4 ≤ length b.now }
+    ensures short { at + 4 > length b.now → result ≡ None }
+    ensures no_read { result ≡ None → at + 4 > length b.now }
+{
+    let Some(wide) = be_at(b, at, 4) else { return None };
+    Some(wide as u32)
+}
+
+/// Eight big-endian bytes at `at`. mirrors be64 (src/crypto/ntx_sha512.c:37).
+#[total]
+pub fn be64(b: &[u8], at: usize) -> Option<u64>
+    ensures value { at + 8 ≤ length b.now → result ≡ Some (specs.be_of (take 8 (drop at b.now))) }
+    ensures exact { result ≡ Some (specs.be_of (take 8 (drop at b.now))) → at + 8 ≤ length b.now }
+    ensures short { at + 8 > length b.now → result ≡ None }
+    ensures no_read { result ≡ None → at + 8 > length b.now }
+{
+    be_at(b, at, 8)
+}
+
+/// The `n` bytes at `at`, or None when they do not fit.
+/// mirrors the `if (o + k > len) return -1; memcpy(out, p + o, k)` pattern of src/proto/ntx_ext.c:19.
+#[total]
+pub fn read_at(b: &[u8], at: usize, n: usize) -> Option<Vec<u8>>
+    ensures value { at + n ≤ length b.now → result ≡ Some (take n (drop at b.now)) }
+    ensures exact { result ≡ Some (take n (drop at b.now)) → at + n ≤ length b.now }
+    ensures short { at + n > length b.now → result ≡ None }
+    ensures no_read { result ≡ None → at + n > length b.now }
+{
+    if n > b.len() || at > b.len() - n {
+        return None;
+    }
+    let mut taken: Vec<u8> = Vec::new();
+    for k in 0..n {
+        taken.push(b[at + k]);
+    }
+    Some(taken)
+}
+
+/// `a + b`, or None on overflow. The gate every length check in src/ writes by hand.
+#[total]
+pub fn uadd(a: usize, b: usize) -> Option<usize>
+    ensures value { a + b ≤ 2 ^ usize_bits - 1 → result ≡ Some (a + b) }
+    ensures exact { result ≡ Some (a + b) → a + b ≤ 2 ^ usize_bits - 1 }
+    ensures overflows { 2 ^ usize_bits - 1 < a + b → result ≡ None }
+    ensures no_add { result ≡ None → 2 ^ usize_bits - 1 < a + b }
+{
+    if usize::MAX - a < b {
+        return None;
+    }
+    Some(a + b)
+}
+
+/// Where `needle` first appears at or after `from`, or None when it never does.
+/// mirrors the memchr scans of src/proto/ntx_magnet.c:103 and src/core/ntx_torrent.c:328.
+#[total]
+pub fn count_byte(b: &[u8], from: usize, needle: u8) -> Option<usize>
+    ensures hit {
+        (i : ℕ) → result ≡ Some i →
+            (i < length b.now × from ≤ i
+                × specs.NoNeedleBetween needle from i b.now
+                × get_elem? b.now i ≡ Some needle)
+    }
+    ensures misses {
+        result ≡ None →
+            (i : ℕ) → from ≤ i → i < length b.now → get_elem? b.now i ≢ Some needle
+    }
+{
+    let mut i = from;
+    let mut stop = b.len();
+    while i < stop {
+        if b[i] == needle {
+            stop = i;
+        } else {
+            i += 1;
+        }
+    }
+    if stop == b.len() {
+        return None;
+    }
+    Some(stop)
+}
