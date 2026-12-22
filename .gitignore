@@ -88,6 +88,9 @@ site/
 .fex-tools/
 .watch/
 bazel-*
+rattle/bazel-*
+rattle/.fex-*
 .test.tmp-*
 .test.err
 *.bak.*
+

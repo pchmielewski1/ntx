@@ -1,0 +1,4 @@
+# FEX cannot reach /tmp/1000.FEXServer.Socket from Bazel's sandbox.
+build --spawn_strategy=local
+test --spawn_strategy=local
+run --spawn_strategy=local

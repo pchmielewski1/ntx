@@ -1,0 +1,13 @@
+#![targets("x86_64-linux")]
+
+/// Wrapping sum of every byte. Throwaway spike for the FEX proof loop.
+#[total]
+pub fn checksum(bytes: &[u8]) -> u32
+    ensures { result ≡ specs.fold bytes.now }
+{
+    let mut acc: u32 = 0;
+    for &x in bytes {
+        acc = acc.wrapping_add(x as u32);
+    }
+    acc
+}

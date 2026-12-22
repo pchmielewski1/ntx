@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "spike_bin",
+    deps = [
+        "@rattle//library/std",
+        "//crates/spike",
+    ],
+)
+
+rattle_binary(
+    name = "spike_bin_dev",
+    proved = False,
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/spike",
+    ],
+)

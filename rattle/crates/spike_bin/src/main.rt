@@ -1,0 +1,7 @@
+#![targets("x86_64-linux")]
+
+#[unconfined]
+fn main() {
+    let n = spike::checksum(&[1u8, 2u8, 3u8]);
+    println!("{n}");
+}
