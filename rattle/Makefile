@@ -1,5 +1,5 @@
 # Proof and run targets for the Rattle module. Every Bazel call goes through fex.sh.
-.PHONY: prove one dev run size katest sabotage
+.PHONY: prove one dev run size katest test sabotage
 
 FEX := ./fex.sh
 CRATE ?= spike
@@ -38,6 +38,9 @@ size:
 
 katest:
 	$(FEX) build //crates/$(CRATE):$(CRATE).tests
+
+test:
+	$(FEX) test --test_output=all //crates/$(CRATE):$(CRATE)_test
 
 sabotage:
 	@echo "sabotage CRATE=$(CRATE): apply the crate's recorded mutant, then make prove (must fail)"
