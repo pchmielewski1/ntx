@@ -15,7 +15,7 @@ from Rattle.ntx_bits.specs use be_of
 abbrev pub add32 : ℕ → ℕ → ℕ
 add32 x y = (x + y) % 2 ^ 32
 
--- ROTL(k, x), §4.1.2: the top k bits moved to the bottom.
+-- ROTL(k, x), §3.2 (item 5, rotate left): the top k bits moved to the bottom.
 abbrev pub rotl : ℕ → ℕ → ℕ
 rotl x k = bit_or ((x * 2 ^ k) % 2 ^ 32) (x / 2 ^ (32 - k))
 
@@ -97,22 +97,22 @@ add_words _ _ = []
 abbrev pub compress : List ℕ → List ℕ → List ℕ
 compress st bs = add_words st (rounds st (w_of bs) 80)
 
--- ---- §4.1 the padding, and §6.1.2 the Merkle–Damgård iteration --------------
+-- ---- §5.1.1 the padding, and §6.1.2 the Merkle–Damgård iteration --------------
 
 -- l, the message's length in bits, in the 64-bit field §5.1.1's figure carries.
 abbrev pub bitlen : ℕ → ℕ
 bitlen l = (8 * l) % 2 ^ 64
 
--- That field's eight bytes, most significant first (§5.1.2).
+-- That field's eight bytes, most significant first (§5.1.1).
 abbrev pub len_bytes : ℕ → List ℕ
 len_bytes n = big_endian 8 n
 
--- The zeros §4.1 pads with: the least many that leave the length ≡ 56 (mod 64), for a message
+-- The zeros §5.1.1 pads with: the least many that leave the length ≡ 56 (mod 64), for a message
 -- whose length after the 1 bit is `m`.
 abbrev pub zero_count : ℕ → ℕ
 zero_count m = cond (leb (m % 64) 56) (56 - m % 64) (120 - m % 64)
 
--- §4.1: the message, the 1 bit, the zeros, the length.
+-- §5.1.1: the message, the 1 bit, the zeros, the length.
 abbrev pub pad : List ℕ → List ℕ
 pad msg = msg ++ [ 0x80 ] ++ replicate (zero_count (suc (length msg))) 0 ++ len_bytes (bitlen (length msg))
 

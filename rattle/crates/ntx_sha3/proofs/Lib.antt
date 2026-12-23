@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ntx_sha3.specs use
-    absorb, blocks_bytes, chi, lane, lane_at, le_bytes8, le_prefix, le_word,
+    absorb, blocks_bytes, chi, lane, lane_at, le_bytes8, le_prefix, le_word, iota,
     pad_msg, pi, pi_from, pull, rc, rc_list, rc_list-length, rho, rho_list, rho_list-length, rho_step,
     permutations, pulled, pull, pull_elt, round, rounds, rotl, sha3, sha3_256, sha3_384, shake256, squeeze, state_after, tabulated,
     tabulated-elt, tabulated-length, theta, theta_col, theta_d, xor_lanes
@@ -357,7 +357,7 @@ sha3_384-returns known =
 
 -- ---- the rest -------------------------------------------------------------
 
--- ROTL, FIPS 202 §3.2: the guard for n = 0 says the same thing as the shift would, since the
+-- ROTL, FIPS 202 §3.2.2 (ρ's own shift): the guard for n = 0 says the same thing as the shift would, since the
 -- low 0 bits moved to the top move nothing.
 pub rotl-returns {𝓁} : rotl-returns-goal {𝓁}
 unfolding rotl
@@ -380,6 +380,34 @@ rotl-overflow_sub-result known = grind only (known.requires, known.if-n-eq0.is)
 
 pub rotl-overflow_shr-result {𝓁} : rotl-overflow_shr-result-goal {𝓁}
 rotl-overflow_shr-result known = grind only (known.requires, known.if-n-eq0.is)
+
+-- ---- the anchors that pin the permutation to FIPS 202 -----------------------
+--
+-- Everything else in this file relates the code to `specs`, which leaves the one place where a
+-- step mapping can be wrong in both at once: `pi` is an `abbrev` over `pi_from`, and `pi_step`'s
+-- `ensures` and its loop invariant are both stated against that `abbrev`, so a mutation that
+-- moves the two together -- the double rotation the C's fused ρ+π loop invites, which is how the
+-- shipped bug survived `prove` -- closes every goal. The two facts below are what the pair cannot
+-- agree on between themselves.
+
+-- π's index map is FIPS 202 §3.2.3's `A'[x, y] = A[(x + 3y) mod 5, x]`, read by destination: the
+-- lane landing at (x, y) is the one standing at ((x + 3y) mod 5, x). Stating it over coordinates
+-- rather than over `pi_from`'s own shape is what keeps π anchored to the standard.
+pub pi_from-formula : (x : ℕ) (y : ℕ) → x < 5 → y < 5 →
+    pi_from (x + 5 * y) ≡ ((x + 3 * y) % 5) + 5 * x
+unfolding pi_from lane
+pi_from-formula x y hx hy = omega
+
+-- Keccak-f[1600] of the all-zero state, at lane (0, 0): FIPS 202 §3.3's twenty-four rounds of
+-- θ, ρ, π, χ and ι over Table 2's offsets and §3.2.5's round constants. Every one of the four
+-- single-step mutants the review tried moves this word (double-rotating π gives
+-- 0x790f988e2c8960a1, dropping χ's `⊕ c` 0x38de7cac16f00197, using RC[r+1] 0x9aa8f1ba42e8f405),
+-- so the permutation is now checked by the prover, not only by the end-to-end KATs in
+-- src/tests.rt.
+pub permutations-zero-lane0 : get_or (permutations (replicate 25 0)) 0 0 ≡ 0xf1258f7940e1dde7
+unfolding permutations rounds round iota chi pi pi_from rho_step theta theta_d theta_col tabulated
+  lane_at lane rotl rho rc get_or replicate
+permutations-zero-lane0 = refl
 
 pub ruleset default_tactic =
   (with_elements, with_powers, append-nil, append_assoc, elements, lengths, at_take, take_next,

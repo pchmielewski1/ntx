@@ -8,7 +8,7 @@ mod tests;
 /// FIPS 180-4 §5.3.1, the initial hash value. mirrors ntx_sha1_init (src/crypto/ntx_sha1.c:29).
 const IV: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
 
-/// ROTL(k, x), FIPS 180-4 §4.1.2. mirrors rotl (src/crypto/ntx_sha1.c:4).
+/// ROTL(k, x), FIPS 180-4 §3.2 (item 5, rotate left). mirrors rotl (src/crypto/ntx_sha1.c:4).
 #[total]
 fn rotl(x: u32, k: u32) -> u32
     requires { 0 < k × k < 32 }
@@ -104,7 +104,7 @@ pub fn compress(state: &[u32; 5], block: &[u8]) -> [u32; 5]
     out
 }
 
-/// How many zeros §4.1 pads with, for a message whose length after the 1 bit is `after`.
+/// How many zeros §5.1.1 pads with, for a message whose length after the 1 bit is `after`.
 /// mirrors the `while (ctx->bufn % 64 != 56) push 0` of ntx_sha1_final
 /// (src/crypto/ntx_sha1.c:49), which stops at the same place.
 #[total]
@@ -115,7 +115,7 @@ fn zero_count_of(after: usize) -> usize
     if rest <= 56 { 56 - rest } else { 120 - rest }
 }
 
-/// FIPS 180-4 §4.1, the padded message: the bytes, a 1 bit, the zeros that leave the length
+/// FIPS 180-4 §5.1.1, the padded message: the bytes, a 1 bit, the zeros that leave the length
 /// ≡ 56 (mod 64), and the length in bits as eight bytes. mirrors what ntx_sha1_final
 /// (src/crypto/ntx_sha1.c:46) feeds to ntx_sha1_update.
 #[total]
@@ -140,7 +140,7 @@ fn pad(data: &[u8]) -> Vec<u8>
         k += 1;
     }
 
-    // §5.1.2: the length in bits, as eight bytes, most significant first. The C shifts and
+    // §5.1.1: the length in bits, as eight bytes, most significant first. The C shifts and
     // truncates a byte at a time; `to_be_bytes` is the same eight bytes in the same order.
     let bits = 8u64.wrapping_mul(data.len() as u64);
     let length_bytes = bits.to_be_bytes();

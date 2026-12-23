@@ -5,7 +5,7 @@ ghost { from native.List use get_elem?, get_or };
 #[cfg(test)]
 mod tests;
 
-/// FIPS 202 §3.3, ρ's offsets, indexed by x + 5y. mirrors RHO (src/crypto/ntx_sha3.c:23).
+/// FIPS 202 §3.2.2's Table 2, ρ's offsets, indexed by x + 5y. mirrors RHO (src/crypto/ntx_sha3.c:23).
 const RHO: [u64; 25] = [
     0, 1, 62, 28, 27,
     36, 44, 6, 55, 20,
@@ -14,7 +14,7 @@ const RHO: [u64; 25] = [
     18, 2, 61, 56, 14,
 ];
 
-/// FIPS 202 §3.4, ι's round constants. mirrors RC (src/crypto/ntx_sha3.c:13).
+/// FIPS 202 §3.2.5, ι's round constants (Algorithm 5's `rc`, the LFSR 0x71). mirrors RC (src/crypto/ntx_sha3.c:13).
 const RC: [u64; 24] = [
     0x0000000000000001u64, 0x0000000000008082u64, 0x800000000000808au64, 0x8000000080008000u64,
     0x000000000000808bu64, 0x0000000080000001u64, 0x8000000080008081u64, 0x8000000000008009u64,
@@ -24,8 +24,12 @@ const RC: [u64; 24] = [
     0x8000000080008081u64, 0x8000000000008080u64, 0x0000000080000001u64, 0x8000000080008008u64,
 ];
 
-/// ROTL(x, n), FIPS 202 §3.2. mirrors ROL64 (src/crypto/ntx_sha3.c:10), including its guard for
-/// n = 0, which ρ needs for lane (0, 0) and which would otherwise shift a 64-bit word by 64.
+/// ROTL(x, n), the rotation ρ applies: FIPS 202 §3.2.2's Algorithm 2 sends a lane's bit z to
+/// (z - (t + 1)(t + 2)/2) mod w, which over a whole lane is this rotate.  §2.3's basic operations
+/// name no rotate, so the shift form is ρ's own; its offset-0 case is lane (0, 0), which step 1
+/// of §3.2.2 leaves alone, and is why the guard is copied here. mirrors ROL64
+/// (src/crypto/ntx_sha3.c:10), including its guard for n = 0, which would otherwise shift a
+/// 64-bit word by 64.
 #[total]
 fn rotl(x: u64, n: u64) -> u64
     requires { n < 64 }
@@ -34,7 +38,7 @@ fn rotl(x: u64, n: u64) -> u64
     if n == 0 { x } else { (x << n) | (x >> (64 - n)) }
 }
 
-/// θ, FIPS 202 §3.2. mirrors the two five-step loops and the XOR of their result into every lane
+/// θ, FIPS 202 §3.2.1. mirrors the two five-step loops and the XOR of their result into every lane
 /// (src/crypto/ntx_sha3.c:34).
 #[total]
 fn theta(st: &[u64; 25]) -> [u64; 25]
@@ -64,7 +68,7 @@ fn theta(st: &[u64; 25]) -> [u64; 25]
     out
 }
 
-/// ρ, FIPS 202 §3.3: every lane rotated by its own offset. mirrors the ρ half of the B loop
+/// ρ, FIPS 202 §3.2.2: every lane rotated by its own offset. mirrors the ρ half of the B loop
 /// (src/crypto/ntx_sha3.c:41).
 #[total]
 fn rho_step(st: &[u64; 25]) -> [u64; 25]
@@ -79,7 +83,7 @@ fn rho_step(st: &[u64; 25]) -> [u64; 25]
     out
 }
 
-/// π, FIPS 202 §3.4. The C writes `B[y + 5 * ((2x + 3y) % 5)] = ROTL(A[x + 5y], ρ[x + 5y])`, doing
+/// π, FIPS 202 §3.2.3. The C writes `B[y + 5 * ((2x + 3y) % 5)] = ROTL(A[x + 5y], ρ[x + 5y])`, doing
 /// ρ and π together; read by destination instead of by source, the lane at (x, y) comes from
 /// ((x + 3y) % 5, x), so one loop over the twenty-five destinations says the same thing. The
 /// rotation is ρ's own step's, already applied, so this one only moves the lanes.
@@ -97,7 +101,7 @@ fn pi_step(st: &[u64; 25]) -> [u64; 25]
     out
 }
 
-/// χ, FIPS 202 §3.5. mirrors the A loop (src/crypto/ntx_sha3.c:44).
+/// χ, FIPS 202 §3.2.4. mirrors the A loop (src/crypto/ntx_sha3.c:44).
 #[total]
 fn chi_step(st: &[u64; 25]) -> [u64; 25]
     ensures { result ≡ specs.chi st.now }
@@ -118,7 +122,7 @@ fn chi_step(st: &[u64; 25]) -> [u64; 25]
     out
 }
 
-/// ι, FIPS 202 §3.6: the round constant into lane (0, 0). mirrors `A[0] ^= RC[r]`
+/// ι, FIPS 202 §3.2.5: the round constant into lane (0, 0). mirrors `A[0] ^= RC[r]`
 /// (src/crypto/ntx_sha3.c:45).
 #[total]
 fn iota_step(st: &[u64; 25], r: usize) -> [u64; 25]
@@ -130,8 +134,9 @@ fn iota_step(st: &[u64; 25], r: usize) -> [u64; 25]
     out
 }
 
-/// Keccak-f[1600], FIPS 202 §3.2: θ, ρ, π, χ and ι, twenty-four times. mirrors keccakf
-/// (src/crypto/ntx_sha3.c:31), which the C runs in place over a `uint64_t[25]`.
+/// Keccak-f[1600]: FIPS 202 §3.3's Algorithm 7, Table 1's n_r = 12 + 2*3 = 24 rounds of it
+/// (§3.4 calls that permutation KECCAK-f[1600]) -- θ, ρ, π, χ and ι, twenty-four times.
+/// mirrors keccakf (src/crypto/ntx_sha3.c:31), which the C runs in place over a `uint64_t[25]`.
 #[total]
 pub fn permutations(start: &[u64; 25]) -> [u64; 25]
     ensures { result ≡ specs.permutations start.now }
@@ -307,7 +312,7 @@ fn sponge(data: &[u8], rate: usize, outlen: usize, sep: u8) -> Vec<u8>
     squeeze(&st, rate, outlen)
 }
 
-/// SHA3-256, FIPS 202 §7 with c = 512: rate 136, separator 0x06, 32 bytes out. mirrors
+/// SHA3-256, FIPS 202 §6.1 with c = 512: rate 136, separator 0x06, 32 bytes out. mirrors
 /// ntx_sha3_256 (src/crypto/ntx_sha3.c:101).
 #[total]
 pub fn sha3_256(data: &[u8]) -> [u8; 32]
@@ -323,7 +328,7 @@ pub fn sha3_256(data: &[u8]) -> [u8; 32]
     out
 }
 
-/// SHA3-384, FIPS 202 §7 with c = 768: rate 104, separator 0x06, 48 bytes out. mirrors
+/// SHA3-384, FIPS 202 §6.1 with c = 768: rate 104, separator 0x06, 48 bytes out. mirrors
 /// ntx_sha3_384 (src/crypto/ntx_sha3.c:104).
 #[total]
 pub fn sha3_384(data: &[u8]) -> [u8; 48]

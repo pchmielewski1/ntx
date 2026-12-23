@@ -10,16 +10,16 @@ from Rattle.ntx_bits.specs use be_of
 -- SHA-512 and SHA-384, FIPS 180-4 §6.4. A 64-bit word is a number below 2 ^ 64; the standard's `+`
 -- is add64, its `>>` is x / 2 ^ k, its `<<` is x * 2 ^ k % 2 ^ 64 and its `!` is 2 ^ 64 - 1 - x. The
 -- shapes here are FIPS 180-4's, written over the spec's own operators -- not the implementation's.
--- SHA-384 is the same machine over a different H(0), keeping six of the eight words (§6.5.2), which
+-- SHA-384 is the same machine over a different H(0), keeping six of the eight words (§6.5, exception 2), which
 -- is why there is one `compress` here and two initial values.
 
--- ---- §4.1.2, the functions --------------------------------------------------
+-- ---- §4.1.3, the functions --------------------------------------------------
 
 -- The standard's `+` on words.
 abbrev pub add64 : ℕ → ℕ → ℕ
 add64 x y = (x + y) % 2 ^ 64
 
--- ROTR(k, x), §4.1.2: the low k bits moved to the top.
+-- ROTR(k, x), §3.2 (item 4, rotate right): the low k bits moved to the top.
 abbrev pub rotr : ℕ → ℕ → ℕ
 rotr x k = bit_or (x / 2 ^ k) ((x * 2 ^ (64 - k)) % 2 ^ 64)
 
@@ -47,7 +47,7 @@ gamma0 x = bit_xor (bit_xor (rotr x 1) (rotr x 8)) (x / 2 ^ 7)
 abbrev pub gamma1 : ℕ → ℕ
 gamma1 x = bit_xor (bit_xor (rotr x 19) (rotr x 61)) (x / 2 ^ 6)
 
--- ---- §6.4.2 (d), one round over the eight working variables -----------------
+-- ---- §6.4.2 step 3, one round over the eight working variables -----------------
 -- `w` is W[t] and `k` K[t]; the additions are the standard's, left to right.
 
 abbrev pub round_of : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
@@ -62,16 +62,16 @@ round st w k =
     round_of (get_or st 0 0) (get_or st 1 0) (get_or st 2 0) (get_or st 3 0)
         (get_or st 4 0) (get_or st 5 0) (get_or st 6 0) (get_or st 7 0) w k
 
--- §6.4.2 (d): the 80 rounds. `(w i)` is W[i] and `(k i)` K[i] for i < 80; the fuel is the round
+-- §6.4.2 step 3: the 80 rounds. `(w i)` is W[i] and `(k i)` K[i] for i < 80; the fuel is the round
 -- index, so the definition says nothing about the schedule or the constant table being long enough.
 abbrev pub rounds : List ℕ → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → List ℕ
 rounds st _ _ zero = st
 rounds st w k (suc i) = round (rounds st w k i) (w i) (k i)
 
--- ---- §4.2.3, §5.3.1 and §5.3.2, the constant tables -------------------------
+-- ---- §4.2.3, §5.3.5 and §5.3.4, the constant tables -------------------------
 
 -- K[t]: the first 64 bits of the fractional parts of the cube roots of the first 80 primes,
--- FIPS 180-4 §4.3. The same 80 words the code's `K` holds.
+-- FIPS 180-4 §4.2.3. The same 80 words the code's `K` holds.
 abbrev pub k_list : List ℕ
 k_list = [ 0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
       0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
@@ -101,7 +101,7 @@ abbrev pub k_word : ℕ → ℕ
 k_word i = get_or k_list i 0
 
 -- H(0) for SHA-512: the first 64 bits of the fractional parts of the square roots of the first 8
--- primes (§5.3.1).
+-- primes (§5.3.5).
 abbrev pub iv_512 : List ℕ
 iv_512 = [ 0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
       0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179 ]
@@ -109,7 +109,7 @@ iv_512 = [ 0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53
 pub iv_512-length : length iv_512 ≡ 8
 iv_512-length = refl
 
--- H(0) for SHA-384 (§5.3.2): a different eight words, from the fractional parts of the square
+-- H(0) for SHA-384 (§5.3.4): a different eight words, from the fractional parts of the square
 -- roots of primes 53 through 60. The compression function and the padding are SHA-512's.
 abbrev pub iv_384 : List ℕ
 iv_384 = [ 0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
@@ -118,13 +118,13 @@ iv_384 = [ 0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd
 pub iv_384-length : length iv_384 ≡ 8
 iv_384-length = refl
 
--- ---- §6.4.2 (a), the message schedule ---------------------------------------
+-- ---- §6.4.2 step 1, the message schedule ---------------------------------------
 
 -- W[i] for i < 16: the i'th big-endian word of the block.
 abbrev pub word_at : ℕ → List ℕ → ℕ
 word_at i bs = be_of (take 8 (drop (8 * i) bs))
 
--- W[i] for any i, from the `n` words before it: §6.4.2 (a)'s second clause, where W[i - 16] +
+-- W[i] for any i, from the `n` words before it: §6.4.2 step 1's second clause, where W[i - 16] +
 -- σ0(W[i - 15]) + W[i - 7] + σ1(W[i - 2]) is the standard's left-to-right `+`.
 abbrev pub next_word : ℕ → List ℕ → List ℕ → ℕ
 next_word i bs w =
@@ -142,7 +142,7 @@ schedule_prefix (suc i) bs = schedule_prefix i bs ++ [ next_word i bs (schedule_
 abbrev pub w_of : List ℕ → ℕ → ℕ
 w_of bs i = get_or (schedule_prefix 80 bs) i 0
 
--- ---- §6.4.2 (e) the word-wise addition, and §6.4.2 as a whole ---------------
+-- ---- §6.4.2 step 4's word-wise addition, and §6.4.2 as a whole ---------------
 
 -- The standard's `H(i) + a`, word by word.
 abbrev pub add_words : List ℕ → List ℕ → List ℕ
@@ -154,9 +154,9 @@ add_words _ _ = []
 abbrev pub compress : List ℕ → List ℕ → List ℕ
 compress st bs = add_words st (rounds st (w_of bs) k_word 80)
 
--- ---- §4.1 the padding, and §6.4.2 the Merkle–Damgård iteration --------------
+-- ---- §5.1.2 the padding, and §6.4.2 the Merkle–Damgård iteration --------------
 
--- l, the message's length in bits, in the 128-bit field §5.1.1's figure carries. The C writes the
+-- l, the message's length in bits, in the 128-bit field §5.1.2's figure carries. The C writes the
 -- high eight bytes as zeros unconditionally (src/crypto/ntx_sha512.c:108), which is the same for
 -- every message a machine this code runs on can hold, so `len_bytes` spells that field directly:
 -- eight zeros and then the low 64 bits, most significant byte first.
@@ -167,12 +167,12 @@ bitlen l = (8 * l) % 2 ^ 64
 abbrev pub len_bytes : ℕ → List ℕ
 len_bytes n = replicate 8 0 ++ big_endian 8 n
 
--- The zeros §4.1 pads with: the least many that leave the length ≡ 112 (mod 128), for a message
+-- The zeros §5.1.2 pads with: the least many that leave the length ≡ 112 (mod 128), for a message
 -- whose length after the 1 bit is `m`.
 abbrev pub zero_count : ℕ → ℕ
 zero_count m = cond (leb (m % 128) 112) (112 - m % 128) (240 - m % 128)
 
--- §4.1: the message, the 1 bit, the zeros, the length.
+-- §5.1.2: the message, the 1 bit, the zeros, the length.
 abbrev pub pad : List ℕ → List ℕ
 pad msg = msg ++ [ 0x80 ] ++ replicate (zero_count (suc (length msg))) 0 ++ len_bytes (bitlen (length msg))
 
@@ -187,7 +187,7 @@ abbrev pub chunks : List ℕ → List (List ℕ)
 chunks bs = blocks_of (length bs / 128) bs
 
 -- Merkle–Damgård: the state after each block, in order. `h` is the initial hash value, so one
--- definition covers both SHA-512's and SHA-384's (§5.3.1 and §5.3.2).
+-- definition covers both SHA-512's and SHA-384's (§5.3.5 and §5.3.4).
 abbrev pub md : List ℕ → List (List ℕ) → List ℕ
 md h [] = h
 md h (b ∷ rest) = md (compress h b) rest
@@ -196,12 +196,12 @@ md h (b ∷ rest) = md (compress h b) rest
 abbrev pub word_bytes : ℕ → List ℕ
 word_bytes w = big_endian 8 w
 
--- Words as bytes, most significant byte first: §6.4.2 (f) writes them in that order.
+-- Words as bytes, most significant byte first: §6.4.2's digest line writes them in that order.
 abbrev pub be_bytes : List ℕ → List ℕ
 be_bytes [] = []
 be_bytes (w ∷ ws) = word_bytes w ++ be_bytes ws
 
--- §6.4.2 (f): the digest, as 64 bytes, from an initial hash value.
+-- §6.4.2's digest line: the digest, as 64 bytes, from an initial hash value.
 abbrev pub final_bits_of : List ℕ → List ℕ → List ℕ
 final_bits_of h msg = be_bytes (md h (chunks (pad msg)))
 
@@ -209,6 +209,6 @@ final_bits_of h msg = be_bytes (md h (chunks (pad msg)))
 abbrev pub final_bits : List ℕ → List ℕ
 final_bits msg = final_bits_of iv_512 msg
 
--- §6.5.2: the SHA-384 digest is SHA-512's first 48 bytes -- `dn = 6` words of the same eight.
+-- §6.5, exception 2: the SHA-384 digest is SHA-512's first 48 bytes -- `dn = 6` words of the same eight.
 abbrev pub final_bits_384 : List ℕ → List ℕ
 final_bits_384 msg = take 48 (final_bits_of iv_384 msg)

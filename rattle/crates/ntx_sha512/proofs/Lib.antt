@@ -48,13 +48,13 @@ schedule_prefix-snoc i bs w h =
   ap (λ v. v ++ [ next_word i bs w ]) h
   ∙ sym (ap (λ v. schedule_prefix i bs ++ [ next_word i bs v ]) (sym h))
 
--- §6.4.2 (d): eight words in, eight words out, however many rounds have run.
+-- §6.4.2 step 3: eight words in, eight words out, however many rounds have run.
 pub rounds-length : (st : List ℕ) (w k : ℕ → ℕ) (n : ℕ) → length st ≡ 8 →
     length (rounds st w k n) ≡ 8
 rounds-length st w k zero h = h
 rounds-length st w k (suc i) h = refl
 
--- §6.4.2 (e)'s word-wise addition, element by element.
+-- §6.4.2 step 4's word-wise addition, element by element.
 pub add_words-length : (x y : List ℕ) → length x ≡ length y → length (add_words x y) ≡ length x
 add_words-length [] y h = refl
 add_words-length (x ∷ xs) [] h = grind
@@ -74,7 +74,7 @@ unfolding replicate
 replicate-snoc zero a = refl
 replicate-snoc (suc n) a = ap (λ r. a ∷ r) (replicate-snoc n a)
 
--- The zeros §4.1 needs: with them, the length is congruent to 112 modulo 128.
+-- The zeros §5.1.2 needs: with them, the length is congruent to 112 modulo 128.
 pub zeros-mod : (m : ℕ) → (m + zero_count m) % 128 ≡ 112
 zeros-mod m = grind only (add-mod m (zero_count m) 128, mod-eq_of_lt, with_powers)
 
@@ -110,7 +110,7 @@ be_bytes-elt (w ∷ ws) (suc i) j h l =
   ∙ be_bytes-elt ws i j (omega h) l
 
 -- Merkle–Damgård over a block appended on the right: the new state compresses the old one. The
--- initial value is a parameter, because SHA-384 iterates from its own (§5.3.2).
+-- initial value is a parameter, because SHA-384 iterates from its own (§5.3.4).
 pub md-append_right : (s : List (List ℕ)) (h b : List ℕ) → md h (s ++ [ b ]) ≡ compress (md h s) b
 md-append_right [] h b = refl
 md-append_right (x ∷ t) h b = md-append_right t (compress h x) b
@@ -166,7 +166,7 @@ pub ruleset default_tactic =
 
 -- ---- what the tactic leaves for us ----------------------------------------
 
--- The schedule's `i + 1` words: the `i` it had, plus the one word §6.4.2 (a) says comes next.
+-- The schedule's `i + 1` words: the `i` it had, plus the one word §6.4.2 step 1 says comes next.
 pub schedule-loop-i-preserved {𝓁} : schedule-loop-i-preserved-goal {𝓁}
 unfolding next_word word_at gamma0 gamma1 add64 rotr
 schedule-loop-i-preserved known =
@@ -258,7 +258,7 @@ md_of-loop-blocks-preserved known =
   , omega (known.blocks.is, known.loop-blocks.invariant.2, known.loop-blocks-test.is,
            known.len.ensures.value, known.requires, div-add-mod (length bs) 128) )
 
--- §6.4.2 (c) and (d): one round's `t1` and `t2` over the state the loop holds, with the schedule
+-- §6.4.2 steps 2 and 3: one round's `t1` and `t2` over the state the loop holds, with the schedule
 -- the loop built and the constants `k_word`.
 pub compress_512-loop-t-preserved {𝓁} : compress_512-loop-t-preserved-goal {𝓁}
 -- The round's own shape, so the tactic can compare it to the code's eight assignments.
@@ -316,7 +316,7 @@ compress_512-loop-t-preserved known =
   , known.loop-t.invariant.1
   , omega (known.t.is, known.loop-t-test.is) )
 
--- §6.4.2 (e): the eight sums, which is what `add_words` says.
+-- §6.4.2 step 4: the eight sums, which is what `add_words` says.
 pub compress_512-returns {𝓁} : compress_512-returns-goal {𝓁}
 compress_512-returns known =
   let t-80 : known.loop-t.t ≡ 80 = omega (known.loop-t-test.is, known.loop-t.invariant.2) in
@@ -333,7 +333,7 @@ compress_512-returns known =
     (omega (known.ranges-loop-i.out-length, len)) each
     ∙ ap (λ s. add_words known.args.state.now s) st
 
--- §4.1's zeros, before the first one is pushed: the message, its 1 bit, and no zeros.
+-- §5.1.2's zeros, before the first one is pushed: the message, its 1 bit, and no zeros.
 pub pad-loop-k-init {𝓁} : pad-loop-k-init-goal {𝓁}
 pad-loop-k-init known =
   let taken : take known.loop-i.i known.args.data.now ≡ known.args.data.now =
@@ -342,7 +342,7 @@ pad-loop-k-init known =
   ( grind (known.push-2.ensures.value, known.loop-i.invariant.0, taken, replicate-zero, append-nil)
   , omega )
 
--- §6.4.2 (f): the 64 bytes of the eight words, which is what `be_bytes` says, from the initial
+-- §6.4.2's digest line: the 64 bytes of the eight words, which is what `be_bytes` says, from the initial
 -- value the call was given.
 pub digest_512_with_iv-returns {𝓁} : digest_512_with_iv-returns-goal {𝓁}
 unfolding md chunks pad
@@ -358,7 +358,7 @@ digest_512_with_iv-returns known =
   ext_get_or 0 known.loop-i.out bs (omega (known.ranges-loop-i.out-length, len)) each
     ∙ ap be_bytes st
 
--- The 48 bytes are the first 48 of the 64: §6.5.2's `dn = 6` words.
+-- The 48 bytes are the first 48 of the 64: §6.5 exception 2's `dn = 6` words.
 pub digest_384-returns {𝓁} : digest_384-returns-goal {𝓁}
 unfolding final_bits_384
 digest_384-returns known =

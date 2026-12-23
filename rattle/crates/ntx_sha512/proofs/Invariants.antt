@@ -27,7 +27,7 @@ schedule = record {
 }
 
 -- The rounds: `st` is the state after `t` of the block's 80, over the schedule `schedule` built.
--- Then §6.4.2 (e): `out` carries the first `i` of the eight word-wise sums, and past them the
+-- Then §6.4.2 step 4: `out` carries the first `i` of the eight word-wise sums, and past them the
 -- zeros it started with.
 abbrev pub compress_512 {𝓁} : compress_512-given {𝓁, _}
 compress_512 = record {
@@ -85,7 +85,7 @@ digest_512_with_iv = record {
   loop-j-measure = λ now. 8 - now.j;
 }
 
--- The same, for §6.5.2's `dn = 6`: `out` carries the first `i` of the 48 bytes of `full`, and
+-- The same, for §6.5 exception 2's `dn = 6`: `out` carries the first `i` of the 48 bytes of `full`, and
 -- past them the zeros it started with.
 abbrev pub digest_384 {𝓁} : digest_384-given {𝓁, _}
 digest_384 = record {

@@ -628,7 +628,9 @@ def extract_sha256(repo: Path) -> tuple[list[Block], list[str]]:
 # digest the driver records, the digest the C implementation gives when compiled and run by
 # `cc_digests`, and hashlib's all say the same bytes.
 
-EDGE_LENGTHS_SHA512 = (0, 1, 63, 64, 111, 113, 119, 120, 127, 128, 1_000_000)
+# 55/56 are the brief's set (Task 5 Step 5, and Task 4's list): 56 is where a 64-bit length
+# field would start, so they are the pair that says the 128-bit field here really is 128 bits.
+EDGE_LENGTHS_SHA512 = (0, 1, 55, 56, 63, 64, 111, 113, 119, 120, 127, 128, 1_000_000)
 
 # The SHA3-256 rate is 136 and the SHA3-384 rate is 104, so 135/136/137 and 103/104/105 are
 # where the domain-separation byte shares its byte with the 0x80 (Review Focus 5). The other
@@ -640,6 +642,10 @@ RATE_BOUNDARIES = {"sha3-256": 136, "sha3-384": 104, "shake256": 136}
 # what each label's vectors record: 32 for SHA3-256, 48 for SHA3-384, and 64 squeezed
 # bytes for SHAKE256 -- the width the driver records for it.
 SHA3_OUTLEN = {"sha3-256": 32, "sha3-384": 48, "shake256": 64}
+# The squeezed lengths the corpus must hold, checked for presence by `check_sha3` below: 136 is
+# one pull at SHAKE256's rate, 137 needs a second, and 1000 needs a second pull of a *long*
+# message. `outlen` is an argument, not a type, so nothing else would notice their absence.
+SHAKE_OUTLENS = (136, 137, 1_000)
 
 # The two widths of one SHA-2 family share everything but the IV, so both are carried: a
 # SHA-384 case is never covered by borrowed SHA-512 luck.
@@ -1215,8 +1221,8 @@ def check_sha3(repo: Path, rt: Path) -> int:
     if not rt.is_file():
         sys.exit(f"error: {rt} missing — run without --check first")
     text = rt.read_text(encoding="utf-8")
-    pairs = (parse_rt_kats(text) + parse_rt_kats(text, SHAKE_ENTRY_RE)
-             if "ShakeKat" in text else parse_rt_kats(text))
+    shake_pairs = parse_rt_kats(text, SHAKE_ENTRY_RE) if "ShakeKat" in text else []
+    pairs = parse_rt_kats(text) + shake_pairs
     fails = 0
     for outlen in sorted({len(w) for _, w in pairs}):
         group = [(m, w) for m, w in pairs if len(w) == outlen]
@@ -1256,6 +1262,15 @@ def check_sha3(repo: Path, rt: Path) -> int:
             if n not in lengths:
                 fails += 1
                 print(f"FAIL no {label} message of length {n} (Review Focus 5)")
+
+    # The squeeze's own edges. `outlen` is an argument and not a type, so deleting the long
+    # cases from sha3.rt changes nothing the loops above can see -- every remaining vector still
+    # re-derives. Their presence is what keeps `pulled` and the second pull tested at all.
+    squeezed_outlens = {len(w) for _, w in shake_pairs}
+    for outlen in SHAKE_OUTLENS:
+        if outlen not in squeezed_outlens:
+            fails += 1
+            print(f"FAIL no SHAKE256 output of {outlen} bytes (the squeeze's second pull)")
 
     print(f"{len(pairs)} cases, {fails} failure(s)")
     return 1 if fails else 0

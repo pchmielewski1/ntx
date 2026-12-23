@@ -73,7 +73,7 @@ unfolding replicate
 replicate-snoc zero a = refl
 replicate-snoc (suc n) a = ap (λ r. a ∷ r) (replicate-snoc n a)
 
--- The zeros §4.1 needs: with them, the length is congruent to 56 modulo 64.
+-- The zeros §5.1.1 needs: with them, the length is congruent to 56 modulo 64.
 pub zeros-mod : (m : ℕ) → (m + zero_count m) % 64 ≡ 56
 zeros-mod m = grind only (add-mod m (zero_count m) 64, mod-eq_of_lt, with_powers)
 
@@ -163,7 +163,7 @@ pub ruleset default_tactic =
 
 -- ---- what the tactic leaves for us -----------------------------------------
 
--- §4.1's zeros, before the first one is pushed: the message, its 1 bit, and no zeros.
+-- §5.1.1's zeros, before the first one is pushed: the message, its 1 bit, and no zeros.
 pub pad-loop-k-init {𝓁} : pad-loop-k-init-goal {𝓁}
 pad-loop-k-init known =
   let taken : take known.loop-i.i known.args.data.now ≡ known.args.data.now =

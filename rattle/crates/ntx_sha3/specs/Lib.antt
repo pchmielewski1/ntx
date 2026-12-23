@@ -43,15 +43,16 @@ lane_at st i = get_or st i 0
 abbrev pub lane : ℕ → ℕ → ℕ
 lane x y = x + 5 * y
 
--- ROTL(x, n), FIPS 202 §3.2: the low n bits moved to the top of the 64-bit word. The standard
--- gives it for 1 ≤ n ≤ 63; n = 0 says "the same word", which is what the C's ROL64 macro guards
--- for, since a shift of 64 is undefined -- so the guard is written here too, and the two sides of
--- it are one rotation for the offsets ρ uses.
+-- ROTL(x, n), the rotation ρ applies: §3.2.2's Algorithm 2 sends a lane's bit z to
+-- (z - (t + 1)(t + 2)/2) mod w, which over a whole lane is the low n bits moved to the top of
+-- the 64-bit word.  §2.3's basic operations name no rotate, so the shift form is ρ's own; Table
+-- 2's offset 0 is lane (0, 0), which §3.2.2's step 1 leaves alone, and is why n = 0 says "the
+-- same word" here as the C's ROL64 does, since a shift of 64 would be undefined.
 abbrev pub rotl : ℕ → ℕ → ℕ
 rotl x n =
   cond (eqb n 0) x (bit_or ((x * 2 ^ n) % 2 ^ 64) (x / 2 ^ (64 - n)))
 
--- ρ's offsets, FIPS 202 §3.3, indexed by x + 5y. The same twenty-five the C's RHO holds.
+-- ρ's offsets, FIPS 202 §3.2.2's Table 2, indexed by x + 5y. The same twenty-five the C's RHO holds.
 abbrev pub rho_list : List ℕ
 rho_list = [
       0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14 ]
@@ -62,7 +63,7 @@ rho_list-length = refl
 abbrev pub rho : ℕ → ℕ
 rho i = get_or rho_list i 0
 
--- ι's round constants, FIPS 202 §3.4 (the LFSR 0x71). The same twenty-four the C's RC holds.
+-- ι's round constants, FIPS 202 §3.2.5 (Algorithm 5's `rc`, the LFSR 0x71). The same twenty-four the C's RC holds.
 abbrev pub rc_list : List ℕ
 rc_list = [
       0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
@@ -81,24 +82,24 @@ rc r = get_or rc_list r 0
 -- ---- FIPS 202 §3.2, the five steps of one round ------------------------------
 
 -- θ: every lane gets the parity of its own column, offset by the neighbouring columns' parities.
--- C[x] of §3.2, the parity of column x.
+-- C[x] of §3.2.1, the parity of column x.
 abbrev pub theta_col : List ℕ → ℕ → ℕ
 theta_col st x =
   bit_xor (bit_xor (bit_xor (bit_xor (lane_at st x) (lane_at st (x + 5))) (lane_at st (x + 10)))
     (lane_at st (x + 15))) (lane_at st (x + 20))
 
--- D[x] of §3.2.
+-- D[x] of §3.2.1.
 abbrev pub theta_d : List ℕ → ℕ → ℕ
 theta_d st x = bit_xor (theta_col st ((x + 4) % 5)) (rotl (theta_col st ((x + 1) % 5)) 1)
 
 abbrev pub theta : List ℕ → List ℕ
 theta st = tabulated 25 (λ i. bit_xor (lane_at st i) (theta_d st (i % 5)))
 
--- ρ: each lane rotated by its own offset, in place (§3.3).
+-- ρ: each lane rotated by its own offset, in place (§3.2.2).
 abbrev pub rho_step : List ℕ → List ℕ
 rho_step st = tabulated 25 (λ i. rotl (lane_at st i) (rho i))
 
--- π: the lane that lands at (x, y) comes from ((x + 3y) % 5, x) (§3.4, the form that reads the
+-- π: the lane that lands at (x, y) comes from ((x + 3y) % 5, x) (§3.2.3, the form that reads the
 -- destination by index instead of writing B[y + 5((2x+3y) % 5)] as the C does).
 abbrev pub pi_from : ℕ → ℕ
 pi_from j = lane (((j % 5) + 3 * (j / 5)) % 5) (j % 5)
@@ -109,7 +110,7 @@ pi_from j = lane (((j % 5) + 3 * (j / 5)) % 5) (j % 5)
 abbrev pub pi : List ℕ → List ℕ
 pi st = tabulated 25 (λ j. lane_at st (pi_from j))
 
--- χ: a lane and the two lanes to its right in its row (§3.5). `a ⊕ (¬b ∧ c)` is written
+-- χ: a lane and the two lanes to its right in its row (§3.2.4). `a ⊕ (¬b ∧ c)` is written
 -- `a ⊕ c ⊕ (b ∧ c)`, which is the same for 64-bit words and needs no complement.
 abbrev pub chi : List ℕ → List ℕ
 chi st = tabulated 25 (λ i.
@@ -118,7 +119,7 @@ chi st = tabulated 25 (λ i.
   let c = lane_at st (lane (((i % 5) + 2) % 5) (i / 5)) in
   bit_xor (bit_xor a c) (bit_and b c))
 
--- ι: the round constant into lane (0, 0) (§3.6).
+-- ι: the round constant into lane (0, 0) (§3.2.5).
 abbrev pub iota : ℕ → List ℕ → List ℕ
 iota r st = set st 0 (bit_xor (lane_at st 0) (rc r))
 
@@ -126,7 +127,7 @@ iota r st = set st 0 (bit_xor (lane_at st 0) (rc r))
 abbrev pub round : List ℕ → ℕ → List ℕ
 round st r = iota r (chi (pi (rho_step (theta st))))
 
--- The 24 rounds of Keccak-f[1600], §3.2, counted by round.
+-- The 24 rounds of Keccak-f[1600], §3.3's Algorithm 7 and Table 1's n_r = 12 + 2*3, counted by round.
 abbrev pub rounds : List ℕ → ℕ → List ℕ
 rounds st zero = st
 rounds st (suc n) = round (rounds st n) n
@@ -158,7 +159,7 @@ xor_lanes st bs n =
   tabulated 25 (λ i. bit_xor (lane_at st i) (cond (ltb i n) (le_word bs (8 * i)) 0))
 
 -- Absorb: the first `n` blocks of `bs`, each XORed into the state and then permuted. FIPS 202
--- §3.1's sponge construction; the C does the same in keccak_oneshot's loop and its tail block.
+-- §4's sponge construction; the C does the same in keccak_oneshot's loop and its tail block.
 abbrev pub absorb : List ℕ → List ℕ → ℕ → ℕ → List ℕ
 absorb st _ _ zero = st
 absorb st bs rate (suc n) =
@@ -210,8 +211,9 @@ squeeze st rate outlen =
 abbrev pub sha3 : List ℕ → ℕ → ℕ → ℕ → List ℕ
 sha3 msg rate outlen sep = squeeze (state_after msg rate sep) rate outlen
 
--- The three oneshots the C exports. SHA3's rate is 200 - 2 * the digest length (FIPS 202 §7 with
--- c = 512), its separator 0x06 (§6.1); SHAKE256's rate is 136 and its separator 0x1f (§6.2).
+-- The three oneshots the C exports. SHA3's rate is 200 - 2 * the digest length, from §6.1's
+-- KECCAK[512] and KECCAK[768] (136 and 104), and its separator is 0x06; SHAKE256's rate is 136
+-- and its separator 0x1f (§6.2).
 abbrev pub sha3_256 : List ℕ → List ℕ
 sha3_256 msg = sha3 msg 136 32 0x06
 
