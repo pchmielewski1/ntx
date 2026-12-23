@@ -36,6 +36,8 @@ Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invarian
 - Never `proved = False`, `unproved`, `unproved_tests` or `axioms = [...]` in any crate in this phase. `make prove` fails if the verdict names an axiom.
 - Every crate that has `#[test]` functions also declares `rattle_test(name = "<crate>_test", crate = ":<crate>")` in its `BUILD.bazel`, and `make -C rattle test CRATE=<crate>` must pass. `katest` only proves `NAME.tests`; it never runs an `assert!`, so a crate is not done until its test target has been executed and one flipped expectation has been shown to fail it.
 - Never weaken an `ensures` or strengthen a `requires` to close a goal. If a goal will not close, report its name and why.
+- A sabotage is only evidence when the compiler's own failing text is shown. Rattle caches a theorem by content hash, so a mutant can come back `exit 0` off cache: force the rebuild (clean that crate's outputs, or mutate to a value never built before) and paste the error text naming the goal. An exit code alone is not a sabotage result.
+- Proofs relate code to spec; only the vectors catch code and spec being wrong together. Every crate's KAT run must cover the boundary its own spec is most likely to get wrong, and a KAT failure is investigated against the C tree and `hashlib` before any contract is touched.
 - Write the loop invariant in `proofs/Invariants.antt` before writing the loop.
 - Copy goal names, fact names and field names out of the compiler output. Never guess them.
 - AnTT files import nothing by themselves: paste the full import block from `~/.agents/skills/rattle/SKILL.md` (the block after "An AnTT file imports nothing") at the top of every `.antt` file. Unused imports are harmless.
