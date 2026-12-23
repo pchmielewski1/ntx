@@ -1,0 +1,192 @@
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem?, get_or };
+
+#[cfg(test)]
+mod tests;
+
+/// FIPS 180-4 §5.2.1, the initial hash value. mirrors ntx_sha1_init (src/crypto/ntx_sha1.c:29).
+const IV: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+
+/// ROTL(k, x), FIPS 180-4 §4.1.2. mirrors rotl (src/crypto/ntx_sha1.c:4).
+#[total]
+fn rotl(x: u32, k: u32) -> u32
+    requires { 0 < k × k < 32 }
+    ensures { result ≡ specs.rotl x k }
+{
+    (x << k) | (x >> (32 - k))
+}
+
+/// FIPS 180-4 §6.1.2 (b), the round constant. mirrors the `k` of sha1_block's four cases
+/// (src/crypto/ntx_sha1.c:17).
+#[total]
+fn k_of(t: usize) -> u32
+    requires { t < 80 }
+    ensures { result ≡ specs.k_word t }
+{
+    if t < 20 {
+        0x5A827999
+    } else if t < 40 {
+        0x6ED9EBA1
+    } else if t < 60 {
+        0x8F1BBCDC
+    } else {
+        0xCA62C1D6
+    }
+}
+
+/// The block's 80 schedule words, FIPS 180-4 §6.1.2 (a). mirrors the two `w[]` loops of
+/// sha1_block (src/crypto/ntx_sha1.c:8). The C fills `w[0..16]` by hand and then extends it;
+/// one loop over the same two clauses, growing one Vec, says the same thing.
+#[total]
+fn schedule(block: &[u8]) -> Vec<u32>
+    requires { 64 ≤ length block.now }
+    ensures full { result ≡ specs.schedule_prefix 80 block.now }
+{
+    let mut w: Vec<u32> = Vec::new();
+    let mut i = 0;
+    while i < 80 {
+        let next: u32 = if i < 16 {
+            // (W[i]) the big-endian word of the block's bytes 4i .. 4i + 4
+            match ntx_bits::be_at(block, 4 * i, 4) {
+                Some(word) => word as u32,
+                None => 0,
+            }
+        } else {
+            rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+        };
+        w.push(next);
+        i += 1;
+    }
+    w
+}
+
+/// One block through the compression function, FIPS 180-4 §6.1.2. mirrors sha1_block
+/// (src/crypto/ntx_sha1.c:6). `ntx_merkle` calls it directly, the way
+/// src/crypto/ntx_sha1.c's caller does through the context.
+#[total]
+pub fn compress(state: &[u32; 5], block: &[u8]) -> [u32; 5]
+    requires { 64 ≤ length block.now }
+    ensures { result ≡ specs.compress state.now block.now }
+{
+    let w = schedule(block);
+    let mut st: [u32; 5] = *state;
+    let mut t = 0;
+    while t < 80 {
+        let a = st[0];
+        let b = st[1];
+        let c = st[2];
+        let d = st[3];
+        let e = st[4];
+        // §6.1.2 (a): f(t; B, C, D), by the four ranges of t.
+        let f = if t < 20 {
+            (b & c) | (!b & d)
+        } else if t < 40 {
+            b ^ c ^ d
+        } else if t < 60 {
+            (b & c) | (b & d) | (c & d)
+        } else {
+            b ^ c ^ d
+        };
+        // §6.1.2 (c): TEMP = ROTL^5(A) + f(t;B,C,D) + E + K(t) + W(t). mirrors line 21.
+        let temp = rotl(a, 5).wrapping_add(f).wrapping_add(e).wrapping_add(k_of(t)).wrapping_add(w[t]);
+        // mirrors `e = d; d = c; c = rotl(b, 30); b = a; a = tmp;` (line 22).
+        st = [temp, a, rotl(b, 30), c, d];
+        t += 1;
+    }
+    // §6.1.2 (d): H(i) + the round's a .. e, word by word. mirrors ctx->h[i] += … (line 24).
+    let mut out: [u32; 5] = [0; 5];
+    let mut i = 0;
+    while i < 5 {
+        out[i] = st[i].wrapping_add(state[i]);
+        i += 1;
+    }
+    out
+}
+
+/// How many zeros §4.1 pads with, for a message whose length after the 1 bit is `after`.
+/// mirrors the `while (ctx->bufn % 64 != 56) push 0` of ntx_sha1_final
+/// (src/crypto/ntx_sha1.c:49), which stops at the same place.
+#[total]
+fn zero_count_of(after: usize) -> usize
+    ensures { result ≡ specs.zero_count after }
+{
+    let rest = after % 64;
+    if rest <= 56 { 56 - rest } else { 120 - rest }
+}
+
+/// FIPS 180-4 §4.1, the padded message: the bytes, a 1 bit, the zeros that leave the length
+/// ≡ 56 (mod 64), and the length in bits as eight bytes. mirrors what ntx_sha1_final
+/// (src/crypto/ntx_sha1.c:46) feeds to ntx_sha1_update.
+#[total]
+fn pad(data: &[u8]) -> Vec<u8>
+    ensures bits { result ≡ specs.pad data.now }
+    ensures blocks { length result % 64 ≡ 0 }
+{
+    // The C copies the message into its buffer a byte at a time (ntx_sha1_update, line 35).
+    let mut padded: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        padded.push(data[i]);
+        i += 1;
+    }
+    padded.push(0x80);
+
+    // The C pushes zeros one byte at a time until bufn == 56; that is this many of them.
+    let zeros = zero_count_of(padded.len());
+    let mut k = 0;
+    while k < zeros {
+        padded.push(0);
+        k += 1;
+    }
+
+    // §5.1.2: the length in bits, as eight bytes, most significant first. The C shifts and
+    // truncates a byte at a time; `to_be_bytes` is the same eight bytes in the same order.
+    let bits = 8u64.wrapping_mul(data.len() as u64);
+    let length_bytes = bits.to_be_bytes();
+    let mut j: usize = 0;
+    while j < 8 {
+        padded.push(length_bytes[j]);
+        j += 1;
+    }
+    padded
+}
+
+/// FIPS 180-4 §6.1.2's Merkle–Damgård iteration: `H(0)` through every 64-byte block of a
+/// padded message. mirrors the update loop of ntx_sha1_update (src/crypto/ntx_sha1.c:35),
+/// which calls sha1_block once per full block it is given.
+#[total]
+fn md_of(bytes: &[u8]) -> [u32; 5]
+    requires { length bytes.now % 64 ≡ 0 }
+    ensures { result ≡ specs.md specs.iv (specs.chunks bytes.now) }
+{
+    let mut st: [u32; 5] = IV;
+    let mut blocks = 0;
+    while blocks * 64 < bytes.len() {
+        st = compress(&st, &bytes[64 * blocks..64 * blocks + 64]);
+        blocks += 1;
+    }
+    st
+}
+
+/// The 20-byte digest, FIPS 180-4 §6.1.2. mirrors ntx_sha1 (src/crypto/ntx_sha1.c:62).
+#[total]
+pub fn digest(data: &[u8]) -> [u8; 20]
+    ensures { result ≡ specs.final_bits data.now }
+{
+    let padded = pad(data);
+    let st = md_of(&padded);
+    // §6.1.2 (e): the five words, most significant byte first. mirrors out[4i + …] (line 56).
+    let mut out: [u8; 20] = [0; 20];
+    let mut i = 0;
+    while i < 5 {
+        let bs = st[i].to_be_bytes();
+        let mut j: usize = 0;
+        while j < 4 {
+            out[4 * i + j] = bs[j];
+            j += 1;
+        }
+        i += 1;
+    }
+    out
+}

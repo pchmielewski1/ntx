@@ -14,7 +14,10 @@ Output shape is pinned by the phase-1 plan:
 
 Byte strings are always `&[0x61u8, 0x62u8, ...]` literals, 16 bytes per line,
 never `include_bytes!`. An empty slice is `&[]` — Rattle infers it from the
-declared `&'static [u8]` field type (same rule as Rust).
+declared `&'static [u8]` field type (same rule as Rust). A run of one byte
+`REPEAT_MIN` (64) bytes or longer is `&[0x61u8; 1000000]`: Rattle's prover will
+not build a proof for an expanded literal that long, and `--check` expands the
+form again.
 
 EXTENSION POINT (families added by Tasks 4-14)
 ----------------------------------------------
@@ -33,6 +36,7 @@ output type, declared next to `KAT_STRUCT` and built with the same `Block`.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import shutil
 import subprocess
@@ -73,10 +77,20 @@ class Block:
     items: list[tuple[str, str]]
 
 
+# A run this long is written `[b; n]`: Rattle refuses to prove an expanded literal of
+# millions of elements ("no proof can be generated yet for so long a string, constant or
+# static"), and the C drivers use a filled array for the million-'a' case too.
+REPEAT_MIN = 64
+REPEAT_RE = re.compile(r"^\s*0x([0-9a-fA-F]{2})u8\s*;\s*(\d+)\s*$")
+
+
 def byte_literal(data: bytes, indent: str) -> str:
-    """`&[0x61u8, ...]`, 16 bytes per line; `&[]` when empty."""
+    """`&[0x61u8, ...]`, 16 bytes per line; `&[]` when empty; `&[0x61u8; 1000000]` for a
+    long run of one byte."""
     if not data:
         return "&[]"
+    if len(data) >= REPEAT_MIN and all(b == data[0] for b in data):
+        return f"&[0x{data[0]:02x}u8; {len(data)}]"
     toks = [f"0x{b:02x}u8" for b in data]
     if len(toks) <= BYTES_PER_LINE:
         return "&[" + ", ".join(toks) + "]"
@@ -240,6 +254,48 @@ def cc_digests(messages: list[bytes], *, impl: str, header: str, call: str, dige
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+# --- shared message corpus --------------------------------------------------
+
+# test/vectors/sha1/v64.bin is "01234567" repeated, v80.bin is "0123456789"
+# repeated, so the corpus's own shape is a repeating digit string. Lengths no C
+# driver records get their bytes from that rule -- never from a hand-typed
+# literal -- so `--check` regenerates exactly the same messages.
+RAMP = b"0123456789"
+
+# Review Focus 5 of the plan: the padding and length-field edges, where a
+# self-consistent-but-wrong SHA still passes its own tests.
+EDGE_LENGTHS = (0, 1, 55, 56, 63, 64, 80, 119, 120, 127, 128, 1_000_000)
+
+
+def ramp(n: int) -> bytes:
+    """The first `n` bytes of the repeating digit ramp."""
+    return (RAMP * (n // len(RAMP) + 1))[:n]
+
+
+def edge_cases(lengths: set[int]) -> list[tuple[str, bytes]]:
+    """The Review Focus 5 lengths no case covers yet, as (name, message)."""
+    return [(f"ramp{n}", ramp(n)) for n in EDGE_LENGTHS if n not in lengths]
+
+
+def cross_check(cases, *, algorithm: str, origin: str) -> None:
+    """Every emitted digest must also be hashlib's. Two oracles, no third opinion.
+
+    A disagreement means the C tree computes something other than FIPS 180-4. That
+    is a bug in the oracle to report, never a vector to bend to either side.
+    """
+    factory = {"sha1": hashlib.sha1, "sha256": hashlib.sha256}.get(algorithm)
+    if factory is None:  # pragma: no cover - FAMILIES and CHECKS are written by hand
+        sys.exit(f"error: no hashlib digest for family {algorithm!r}")
+    for case in cases:
+        name, message, want = case[0], case[1], case[2]
+        got = factory(message).digest()
+        if got != want:
+            sys.exit(
+                f"error: {origin}: {algorithm} of {name!r} ({len(message)} bytes) disagrees: "
+                f"the C tree says {want.hex()}, hashlib says {got.hex()}"
+            )
+
+
 # --- families ---------------------------------------------------------------
 
 
@@ -265,7 +321,8 @@ def extract_sha1(repo: Path) -> tuple[list[Block], list[str]]:
     if missing:
         sys.exit(f"error: driver cases with no fixture on disk: {', '.join(missing)}")
 
-    cases: list[tuple[str, bytes, bytes, bool]] = []  # (name, msg, want, needs_compute)
+    # (name, msg, want, needs_compute, where the message came from)
+    cases: list[tuple[str, bytes, bytes, bool, str]] = []
     # driver order first (contractual, see parse_case_table), then any fixture
     # the driver forgot, sorted by name so the output stays deterministic
     ordered = [fixtures[n] for n in table] + [fixtures[n] for n in sorted(fixtures) if n not in table]
@@ -273,26 +330,32 @@ def extract_sha1(repo: Path) -> tuple[list[Block], list[str]]:
         msg = f.read_bytes()
         if f.name in table:
             name, want = table[f.name]
-            cases.append((name, msg, want, False))
+            cases.append((name, msg, want, False, f"test/vectors/sha1/{f.name}"))
         else:
             # no digest recorded in the driver: re-derive it from the C source
-            cases.append((f.stem, msg, b"", True))
+            cases.append((f.stem, msg, b"", True, f"test/vectors/sha1/{f.name}"))
+
+    # Review Focus 5: the 1/55/63/119/120/127/128-byte edges the fixtures miss.
+    for name, msg in edge_cases({len(m) for _, m, _, _, _ in cases}):
+        cases.append((name, msg, b"", True, f"generated: ramp({len(msg)})"))
 
     todo = [c[1] for c in cases if c[3]]
     if todo:
         derived = iter(cc_digests(todo, impl="ntx_sha1.c", header="ntx_sha1.h",
                            call="ntx_sha1", digest_len=20))
-        cases = [(n, m, next(derived) if need else w, need) for n, m, w, need in cases]
+        cases = [(n, m, next(derived) if need else w, need, o) for n, m, w, need, o in cases]
+
+    cross_check(cases, algorithm="sha1", origin="test/t_sha1.c")
 
     rendered = [
         (
-            f"{n} <- test/vectors/sha1/{n}.bin ("
-            + ("digest computed from src/crypto/ntx_sha1.c" if need else "digest from test/t_sha1.c")
+            f"{n} <- {o} (digest from "
+            + ("src/crypto/ntx_sha1.c" if need else "test/t_sha1.c")
             + ")",
             m,
             w,
         )
-        for n, m, w, need in cases
+        for n, m, w, need, o in cases
     ]
     return [kat_block(rendered)], [
         "test/t_sha1.c",
@@ -301,9 +364,188 @@ def extract_sha1(repo: Path) -> tuple[list[Block], list[str]]:
     ]
 
 
+# --- sha256 -----------------------------------------------------------------
+
+# test/t_sha256.c records its cases as inline literals rather than the
+# { "path", "name", "hex" } rows parse_case_table reads, so this family has its
+# own row parser. It reads the two shapes that driver actually uses:
+#   check("abc", (const uint8_t *)"abc", 3, "ba78..")   an inline string
+#   check("million_a", ma, 1000000, "cdc7..")           a named static buffer
+SHA256_CHECK_RE = re.compile(
+    r"""\bcheck\(\s*"(?P<name>[^"]*)"\s*,\s*
+        (?:\(const\s+uint8_t\s*\*\)\s*"(?P<literal>[^"]*)"|(?P<buffer>[A-Za-z_]\w*))\s*,\s*
+        (?P<n>\d+)\s*,\s*"(?P<hex>[0-9a-fA-F]{64})"\s*\)""",
+    re.VERBOSE,
+)
+
+# A named buffer's contents come from the driver's own fill loop, never from a
+# guess: `static uint8_t ma[1000000]; for (i = 0; i < 1000000; i++) ma[i] = 'a';`
+SHA256_FILL_RE = re.compile(
+    r"""static\s+uint8_t\s+(?P<name>[A-Za-z_]\w*)\s*\[\s*(?P<size>\d+)\s*\]\s*;\s*
+        for\s*\(\s*(?:size_t|int)\s+\w+\s*=\s*0\s*;\s*\w+\s*<\s*(?P=size)\s*;\s*\w+\+\+\s*\)\s*
+        (?P=name)\s*\[\s*\w+\s*\]\s*=\s*'(?P<byte>\\.|[^\\'])'\s*;""",
+    re.VERBOSE,
+)
+
+C_ESCAPES = {
+    "\\0": 0, "\\a": 7, "\\b": 8, "\\t": 9, "\\n": 10, "\\v": 11, "\\f": 12,
+    "\\r": 13, '\\"': 34, "\\'": 39, "\\\\": 92,
+}
+
+
+def _c_byte(literal: str) -> int:
+    """One C character literal as its value."""
+    if literal in C_ESCAPES:
+        return C_ESCAPES[literal]
+    if len(literal) != 1:
+        sys.exit(f"error: cannot read the C character literal {literal!r}")
+    return ord(literal)
+
+
+def sha256_driver_cases(driver: Path) -> list[tuple[str, bytes, bytes]]:
+    """The (name, message, digest) rows t_sha256.c records, in driver order.
+
+    `check_stream` repeats a message its plain `check` already recorded, and a repeat
+    says nothing a one-shot `digest` case does not already say, so repeats are dropped.
+    """
+    text = driver.read_text(errors="replace")
+    filled: dict[str, bytes] = {}
+    for m in SHA256_FILL_RE.finditer(text):
+        filled[m["name"]] = bytes([_c_byte(m["byte"])]) * int(m["size"])
+
+    rows: list[tuple[str, bytes, bytes]] = []
+    for m in SHA256_CHECK_RE.finditer(text):
+        if m["literal"] is not None:
+            message = m["literal"].encode()
+        elif m["buffer"] in filled:
+            message = filled[m["buffer"]]
+        else:
+            sys.exit(f"error: {driver}: check({m['name']!r}) names {m['buffer']!r}, whose fill rule "
+                "this extractor cannot read")
+        declared = int(m["n"])
+        if len(message) != declared:
+            sys.exit(f"error: {driver}: check({m['name']!r}) declares {declared} bytes, the source gives "
+                f"{len(message)}")
+        row = (m["name"], message, bytes.fromhex(m["hex"]))
+        if any(row[1] == r[1] for r in rows):
+            continue
+        rows.append(row)
+    if not rows:
+        sys.exit(f"error: {driver}: no check(...) row matched; this row parser does not fit the driver")
+    return rows
+
+
+def sha256_cases(repo: Path) -> list[tuple[str, bytes, bytes, str]]:
+    """The sha256 corpus as (name, message, digest, where the message came from).
+
+    The driver's own rows first, in its order. Everything else -- the test/vectors/sha1
+    messages the driver lacks, and the Review Focus 5 lengths -- gets its digest from the
+    C implementation itself (src/crypto/ntx_sha256.c via cc_digests), and every digest in
+    the result is then confirmed against hashlib by cross_check.
+    """
+    driver = repo / "test" / "t_sha256.c"
+    cases = [(name, msg, want, "test/t_sha256.c")
+             for name, msg, want in sha256_driver_cases(driver)]
+    have = {msg for _, msg, _, _ in cases}
+
+    for f in sorted((repo / "test" / "vectors" / "sha1").glob("*.bin")):
+        msg = f.read_bytes()
+        if msg in have:
+            continue
+        have.add(msg)
+        cases.append((f.stem, msg, b"", f"test/vectors/sha1/{f.name}"))
+
+    for name, msg in edge_cases({len(m) for _, m, _, _ in cases}):
+        cases.append((name, msg, b"", f"generated: ramp({len(msg)})"))
+
+    todo = [c[1] for c in cases if not c[2]]
+    if todo:
+        derived = iter(cc_digests(todo, impl="ntx_sha256.c", header="ntx_sha256.h",
+                                  call="ntx_sha256", digest_len=32))
+        cases = [(n, m, next(derived) if not w else w, o) for n, m, w, o in cases]
+
+    cross_check(cases, algorithm="sha256", origin="test/t_sha256.c")
+    return cases
+
+
+def check_sha256(repo: Path, rt: Path) -> int:
+    """Re-derive every emitted case from src/crypto/ntx_sha256.c and re-pair it.
+
+    parse_case_table's {path,name,hex} shape does not fit t_sha256.c, so the driver's
+    rows come from sha256_driver_cases instead. hashlib has the last word inside
+    sha256_cases (cross_check), which aborts if the C tree and hashlib disagree.
+    """
+    if not rt.is_file():
+        sys.exit(f"error: {rt} missing — run without --check first")
+    pairs = parse_rt_kats(rt.read_text(encoding="utf-8"))
+    derived = cc_digests([m for m, _ in pairs], impl="ntx_sha256.c", header="ntx_sha256.h",
+                       call="ntx_sha256", digest_len=32)
+
+    fails = 0
+    for (msg, want), got in zip(pairs, derived):
+        if got != want:
+            fails += 1
+            print(f"FAIL len={len(msg)} want={want.hex()} got={got.hex()}")
+        else:
+            print(f"ok   len={len(msg)} {got.hex()}")
+
+    # the file is what the extractor writes, entry for entry and in its order
+    cases = sha256_cases(repo)
+    emitted = [(m, w) for _, m, w, _ in cases]
+    if emitted != pairs:
+        fails += 1
+        first = next((i for i, (a, b) in enumerate(zip(emitted, pairs)) if a != b), 0)
+        print(f"FAIL {rt.name} has {len(pairs)} entries, regenerating gives {len(cases)}; "
+              f"the first difference is at position {first}")
+
+    # the driver's cases lead the file, in the driver's order (contractual)
+    rows = sha256_driver_cases(repo / "test" / "t_sha256.c")
+    by_msg = {m: w for m, w in pairs}
+    for i, (name, msg, want) in enumerate(rows):
+        if i >= len(pairs) or pairs[i] != (msg, want):
+            fails += 1
+            print(f"FAIL {name}: not the case at position {i} (order is contractual)")
+        if msg not in by_msg:
+            fails += 1
+            print(f"FAIL {name}: t_sha256.c's message is not in {rt.name}")
+        elif by_msg[msg] != want:
+            fails += 1
+            print(f"FAIL {name}: digest != test/t_sha256.c ({by_msg[msg].hex()} vs {want.hex()})")
+
+    # Review Focus 5: the padding and length-field edges are really in the file
+    lengths = {len(m) for m, _ in pairs}
+    for n in EDGE_LENGTHS:
+        if n not in lengths:
+            fails += 1
+            print(f"FAIL no message of length {n} (Review Focus 5)")
+
+    print(f"{len(pairs)} cases, {fails} failure(s)")
+    return 1 if fails else 0
+
+
+def extract_sha256(repo: Path) -> tuple[list[Block], list[str]]:
+    cases = sha256_cases(repo)
+    rendered = [
+        (
+            f"{n} <- {o} (digest from "
+            + ("test/t_sha256.c" if o == "test/t_sha256.c" else "src/crypto/ntx_sha256.c")
+            + ")",
+            m,
+            w,
+        )
+        for n, m, w, o in cases
+    ]
+    return [kat_block(rendered)], [
+        "test/t_sha256.c",
+        "test/vectors/sha1/*.bin",
+        "src/crypto/ntx_sha256.c",
+    ]
+
+
 FAMILIES: dict[str, Callable[[Path], tuple[list[Block], list[str]]]] = {
     "sha1": extract_sha1,
-    # Tasks 4-14 add: sha256, sha512, sha3, hmac, hkdf, bencode, magnet,
+    "sha256": extract_sha256,
+    # Tasks 5-14 add: sha512, sha3, hmac, hkdf, bencode, magnet,
     # torrent, bep52, ... — one function + one entry here, see EXTENSION POINT.
 }
 
@@ -320,7 +562,11 @@ HEX_BYTE_RE = re.compile(r"0x([0-9a-fA-F]{2})u8")
 def parse_rt_kats(text: str) -> list[tuple[bytes, bytes]]:
     out = []
     for m in KAT_ENTRY_RE.finditer(text):
-        msg = bytes(int(h, 16) for h in HEX_BYTE_RE.findall(m.group("msg")))
+        repeat = REPEAT_RE.match(m.group("msg"))
+        if repeat:
+            msg = bytes([int(repeat.group(1), 16)]) * int(repeat.group(2))
+        else:
+            msg = bytes(int(h, 16) for h in HEX_BYTE_RE.findall(m.group("msg")))
         want = bytes(int(h, 16) for h in HEX_BYTE_RE.findall(m.group("want")))
         out.append((msg, want))
     if not out:
@@ -364,7 +610,7 @@ def check_sha1(repo: Path, rt: Path) -> int:
     return 1 if fails else 0
 
 
-CHECKS: dict[str, Callable[[Path, Path], int]] = {"sha1": check_sha1}
+CHECKS: dict[str, Callable[[Path, Path], int]] = {"sha1": check_sha1, "sha256": check_sha256}
 
 
 # --- main -------------------------------------------------------------------

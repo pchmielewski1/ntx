@@ -1,0 +1,185 @@
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem?, get_or };
+
+#[cfg(test)]
+mod tests;
+
+/// FIPS 180-4 §4.2.2, the round constants. mirrors K[] (src/crypto/ntx_sha256.c:6).
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// FIPS 180-4 §5.2.1, the initial hash value. mirrors ntx_sha256_init (src/crypto/ntx_sha256.c:44).
+const IV: [u32; 8] =
+    [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+
+/// ROTR(k, x), FIPS 180-4 §4.1.2. mirrors rotr (src/crypto/ntx_sha256.c:4).
+#[total]
+fn rotr(x: u32, k: u32) -> u32
+    requires { 0 < k × k < 32 }
+    ensures { result ≡ specs.rotr x k }
+{
+    (x >> k) | (x << (32 - k))
+}
+
+/// The block's 64 schedule words, FIPS 180-4 §6.2.2 (a). mirrors the two `w[]` loops of
+/// sha256_block (src/crypto/ntx_sha256.c:19). The C fills `w[0..16]` by hand and then extends
+/// it; one loop over the same two clauses, growing one Vec, says the same thing.
+#[total]
+fn schedule(block: &[u8]) -> Vec<u32>
+    requires { 64 ≤ length block.now }
+    ensures full { result ≡ specs.schedule_prefix 64 block.now }
+{
+    let mut w: Vec<u32> = Vec::new();
+    let mut i = 0;
+    while i < 64 {
+        let next: u32 = if i < 16 {
+            // (W[i]) the big-endian word of the block's bytes 4i .. 4i + 4
+            match ntx_bits::be_at(block, 4 * i, 4) {
+                Some(word) => word as u32,
+                None => 0,
+            }
+        } else {
+            let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1)
+        };
+        w.push(next);
+        i += 1;
+    }
+    w
+}
+
+/// One block through the compression function, FIPS 180-4 §6.2.2. mirrors sha256_block
+/// (src/crypto/ntx_sha256.c:17). `ntx_merkle` and `ntx_tls13` will call it directly, the way
+/// src/crypto/ntx_sha256.c's caller does through the context.
+#[total]
+pub fn compress(state: &[u32; 8], block: &[u8]) -> [u32; 8]
+    requires { 64 ≤ length block.now }
+    ensures { result ≡ specs.compress state.now block.now }
+{
+    let w = schedule(block);
+    let mut st: [u32; 8] = *state;
+    let mut t = 0;
+    while t < 64 {
+        let a = st[0];
+        let b = st[1];
+        let c = st[2];
+        let d = st[3];
+        let e = st[4];
+        let f = st[5];
+        let g = st[6];
+        let h = st[7];
+        let s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        let cc = (e & f) ^ (!e & g);
+        let t1 = h.wrapping_add(s1).wrapping_add(cc).wrapping_add(K[t]).wrapping_add(w[t]);
+        let s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        let mj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(mj);
+        st = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
+        t += 1;
+    }
+    // §6.2.2 (e): H(i) + the round's a .. h, word by word. mirrors ctx->h[i] += … (line 40).
+    let mut out: [u32; 8] = [0; 8];
+    let mut i = 0;
+    while i < 8 {
+        out[i] = st[i].wrapping_add(state[i]);
+        i += 1;
+    }
+    out
+}
+
+/// How many zeros §4.1 pads with, for a message whose length after the 1 bit is `after`.
+/// mirrors the `while (ctx->bufn % 64 != 56) push 0` of ntx_sha256_final
+/// (src/crypto/ntx_sha256.c:65), which stops at the same place.
+#[total]
+fn zero_count_of(after: usize) -> usize
+    ensures { result ≡ specs.zero_count after }
+{
+    let rest = after % 64;
+    if rest <= 56 { 56 - rest } else { 120 - rest }
+}
+
+/// FIPS 180-4 §4.1, the padded message: the bytes, a 1 bit, the zeros that leave the length
+/// ≡ 56 (mod 64), and the length in bits as eight bytes. mirrors what
+/// ntx_sha256_final (src/crypto/ntx_sha256.c:62) feeds to ntx_sha256_update.
+#[total]
+fn pad(data: &[u8]) -> Vec<u8>
+    ensures bits { result ≡ specs.pad data.now }
+    ensures blocks { length result % 64 ≡ 0 }
+{
+    // The C copies the message into its buffer a byte at a time (ntx_sha256_update, line 50).
+    let mut padded: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        padded.push(data[i]);
+        i += 1;
+    }
+    padded.push(0x80);
+
+    // The C pushes zeros one byte at a time until bufn == 56; that is this many of them.
+    let zeros = zero_count_of(padded.len());
+    let mut k = 0;
+    while k < zeros {
+        padded.push(0);
+        k += 1;
+    }
+
+    // §5.1.2: the length in bits, as eight bytes, most significant first. The C shifts and
+    // truncates a byte at a time; `to_be_bytes` is the same eight bytes in the same order.
+    let bits = 8u64.wrapping_mul(data.len() as u64);
+    let length_bytes = bits.to_be_bytes();
+    let mut j: usize = 0;
+    while j < 8 {
+        padded.push(length_bytes[j]);
+        j += 1;
+    }
+    padded
+}
+
+/// FIPS 180-4 §6.2.2's Merkle–Damgård iteration: `H(0)` through every 64-byte block of a
+/// padded message. mirrors the update loop of ntx_sha256_update (src/crypto/ntx_sha256.c:50),
+/// which calls sha256_block once per full block it is given.
+#[total]
+fn md_of(bytes: &[u8]) -> [u32; 8]
+    requires { length bytes.now % 64 ≡ 0 }
+    ensures { result ≡ specs.md specs.iv (specs.chunks bytes.now) }
+{
+    let mut st: [u32; 8] = IV;
+    let mut blocks = 0;
+    while blocks * 64 < bytes.len() {
+        st = compress(&st, &bytes[64 * blocks..64 * blocks + 64]);
+        blocks += 1;
+    }
+    st
+}
+
+/// The 32-byte digest, FIPS 180-4 §6.2.2. mirrors ntx_sha256 (src/crypto/ntx_sha256.c:78).
+#[total]
+pub fn digest(data: &[u8]) -> [u8; 32]
+    ensures { result ≡ specs.final_bits data.now }
+{
+    let padded = pad(data);
+    let st = md_of(&padded);
+    // §6.2.2 (f): the eight words, most significant byte first. mirrors out[4i + …] (line 70).
+    let mut out: [u8; 32] = [0; 32];
+    let mut i = 0;
+    while i < 8 {
+        let bs = st[i].to_be_bytes();
+        let mut j: usize = 0;
+        while j < 4 {
+            out[4 * i + j] = bs[j];
+            j += 1;
+        }
+        i += 1;
+    }
+    out
+}

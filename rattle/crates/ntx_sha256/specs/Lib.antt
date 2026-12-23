@@ -1,0 +1,174 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_or, replicate
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.ntx_bits.specs use be_of
+
+-- SHA-256, FIPS 180-4. A 32-bit word is a number below 2 ^ 32; the standard's `+` is add32, its
+-- `>>` is x / 2 ^ k, its `<<` is x * 2 ^ k % 2 ^ 32 and its `!` is 2 ^ 32 - 1 - x. The shapes here
+-- are FIPS 180-4's, written over the spec's own operators -- not the implementation's.
+
+-- ---- §4.1.2, the functions --------------------------------------------------
+
+-- The standard's `+` on words.
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 x y = (x + y) % 2 ^ 32
+
+-- ROTR(k, x), §4.1.2: the low k bits moved to the top.
+abbrev pub rotr : ℕ → ℕ → ℕ
+rotr x k = bit_or (x / 2 ^ k) ((x * 2 ^ (32 - k)) % 2 ^ 32)
+
+-- CH(x, y, z) = (x ∧ y) ⊕ (¬x ∧ z)
+abbrev pub ch : ℕ → ℕ → ℕ → ℕ
+ch x y z = bit_xor (bit_and x y) (bit_and (2 ^ 32 - 1 - x) z)
+
+-- MAJ(x, y, z) = (x ∧ y) ⊕ (x ∧ z) ⊕ (y ∧ z)
+abbrev pub maj : ℕ → ℕ → ℕ → ℕ
+maj x y z = bit_xor (bit_xor (bit_and x y) (bit_and x z)) (bit_and y z)
+
+-- Σ0(x) = ROTR2 ⊕ ROTR13 ⊕ ROTR22
+abbrev pub sigma0 : ℕ → ℕ
+sigma0 x = bit_xor (bit_xor (rotr x 2) (rotr x 13)) (rotr x 22)
+
+-- Σ1(x) = ROTR6 ⊕ ROTR11 ⊕ ROTR25
+abbrev pub sigma1 : ℕ → ℕ
+sigma1 x = bit_xor (bit_xor (rotr x 6) (rotr x 11)) (rotr x 25)
+
+-- σ0(x) = ROTR7 ⊕ ROTR18 ⊕ SHR3
+abbrev pub gamma0 : ℕ → ℕ
+gamma0 x = bit_xor (bit_xor (rotr x 7) (rotr x 18)) (x / 2 ^ 3)
+
+-- σ1(x) = ROTR17 ⊕ ROTR19 ⊕ SHR10
+abbrev pub gamma1 : ℕ → ℕ
+gamma1 x = bit_xor (bit_xor (rotr x 17) (rotr x 19)) (x / 2 ^ 10)
+
+-- ---- §6.2.2 (d), one round over the eight working variables -----------------
+-- `w` is W[t] and `k` K[t]; the additions are the standard's, left to right.
+
+abbrev pub round_of : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+round_of a b c d e f g h w k =
+    let t1 : ℕ = add32 (add32 (add32 (add32 h (sigma1 e)) (ch e f g)) k) w in
+    let t2 : ℕ = add32 (sigma0 a) (maj a b c) in
+    [ add32 t1 t2, a, b, c, add32 d t1, e, f, g ]
+
+-- The same step over a state held as a list of eight.
+abbrev pub round : List ℕ → ℕ → ℕ → List ℕ
+round st w k =
+    round_of (get_or st 0 0) (get_or st 1 0) (get_or st 2 0) (get_or st 3 0)
+        (get_or st 4 0) (get_or st 5 0) (get_or st 6 0) (get_or st 7 0) w k
+
+-- §6.2.2 (d): the 64 rounds. `(w i)` is W[i] and `(k i)` K[i] for i < 64; the fuel is the round
+-- index, so the definition says nothing about the schedule or the constant table being long enough.
+abbrev pub rounds : List ℕ → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → List ℕ
+rounds st _ _ zero = st
+rounds st w k (suc i) = round (rounds st w k i) (w i) (k i)
+
+-- ---- §4.2.2 and §5.2.1, the constant tables ---------------------------------
+
+-- K[t]: the first 32 bits of the fractional parts of the cube roots of the first 64 primes,
+-- FIPS 180-4 §4.3. The same 64 words the code's `K` holds.
+abbrev pub k_list : List ℕ
+k_list = [ 0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 ]
+
+pub k_list-length : length k_list ≡ 64
+k_list-length = refl
+
+abbrev pub k_word : ℕ → ℕ
+k_word i = get_or k_list i 0
+
+-- H(0): the first 32 bits of the fractional parts of the square roots of the first 8 primes.
+abbrev pub iv : List ℕ
+iv = [ 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 ]
+
+-- ---- §6.2.2 (a), the message schedule ---------------------------------------
+
+-- W[i] for i < 16: the i'th big-endian word of the block.
+abbrev pub word_at : ℕ → List ℕ → ℕ
+word_at i bs = be_of (take 4 (drop (4 * i) bs))
+
+-- W[i] for any i, from the `n` words before it: §6.2.2 (a)'s second clause, where W[i - 16] +
+-- σ0(W[i - 15]) + W[i - 7] + σ1(W[i - 2]) is the standard's left-to-right `+`.
+abbrev pub next_word : ℕ → List ℕ → List ℕ → ℕ
+next_word i bs w =
+    cond (ltb i 16) (word_at i bs)
+        (add32 (add32 (add32 (get_or w (i - 16) 0) (gamma0 (get_or w (i - 15) 0)))
+            (get_or w (i - 7) 0))
+            (gamma1 (get_or w (i - 2) 0)))
+
+-- The first `n` words of the schedule of `bs`, in order.
+abbrev pub schedule_prefix : ℕ → List ℕ → List ℕ
+schedule_prefix zero _ = []
+schedule_prefix (suc i) bs = schedule_prefix i bs ++ [ next_word i bs (schedule_prefix i bs) ]
+
+-- W[i], the whole schedule at 64 words.
+abbrev pub w_of : List ℕ → ℕ → ℕ
+w_of bs i = get_or (schedule_prefix 64 bs) i 0
+
+-- ---- §6.2.2 (e) the word-wise addition, and §6.2.2 as a whole ---------------
+
+-- The standard's `H(i) + a`, word by word.
+abbrev pub add_words : List ℕ → List ℕ → List ℕ
+add_words [] _ = []
+add_words (x ∷ xs) (y ∷ ys) = add32 x y ∷ add_words xs ys
+add_words _ _ = []
+
+-- The round function of one block: §6.2.2 from the state `st` over the 64 bytes of `bs`.
+abbrev pub compress : List ℕ → List ℕ → List ℕ
+compress st bs = add_words st (rounds st (w_of bs) k_word 64)
+
+-- ---- §4.1 the padding, and §6.2.2 the Merkle–Damgård iteration --------------
+
+-- l, the message's length in bits, in the 64-bit field §5.1.1's figure carries.
+abbrev pub bitlen : ℕ → ℕ
+bitlen l = (8 * l) % 2 ^ 64
+
+-- That field's eight bytes, most significant first (§5.1.2).
+abbrev pub len_bytes : ℕ → List ℕ
+len_bytes n = big_endian 8 n
+
+-- The zeros §4.1 pads with: the least many that leave the length ≡ 56 (mod 64), for a message
+-- whose length after the 1 bit is `m`.
+abbrev pub zero_count : ℕ → ℕ
+zero_count m = cond (leb (m % 64) 56) (56 - m % 64) (120 - m % 64)
+
+-- §4.1: the message, the 1 bit, the zeros, the length.
+abbrev pub pad : List ℕ → List ℕ
+pad msg = msg ++ [ 0x80 ] ++ replicate (zero_count (suc (length msg))) 0 ++ len_bytes (bitlen (length msg))
+
+-- The first `n` of `bs`' 64-byte blocks, in order. The fuel is a count of blocks, so a short
+-- message still has a definition; `chunks` is the whole list.
+abbrev pub blocks_of : ℕ → List ℕ → List (List ℕ)
+blocks_of zero _ = []
+blocks_of (suc n) bs = blocks_of n bs ++ [ take 64 (drop (64 * n) bs) ]
+
+-- The 64-byte blocks of a padded message, whose length is a multiple of 64.
+abbrev pub chunks : List ℕ → List (List ℕ)
+chunks bs = blocks_of (length bs / 64) bs
+
+-- Merkle–Damgård: the state after each block, in order.
+abbrev pub md : List ℕ → List (List ℕ) → List ℕ
+md h [] = h
+md h (b ∷ rest) = md (compress h b) rest
+
+-- A word as its four bytes, most significant first.
+abbrev pub word_bytes : ℕ → List ℕ
+word_bytes w = big_endian 4 w
+
+-- Words as bytes, most significant byte first: §6.2.2 (f) writes them in that order.
+abbrev pub be_bytes : List ℕ → List ℕ
+be_bytes [] = []
+be_bytes (w ∷ ws) = word_bytes w ++ be_bytes ws
+
+-- §6.2.2 (f): the digest, as 32 bytes.
+abbrev pub final_bits : List ℕ → List ℕ
+final_bits msg = be_bytes (md iv (chunks (pad msg)))

@@ -1,0 +1,330 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_sha1.specs use
+    add32, add_words, be_bytes, bitlen, blocks_of, chunks, compress, f, final_bits, iv, k_word,
+    len_bytes, md, next_word, pad, rotl, round, round_of, rounds, schedule_prefix, w_of, word_at,
+    word_bytes, zero_count
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    take_next, written_next
+from native.List use
+    drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append,
+    get_or-append_right, get_or-drop, get_or-replicate, get_or-set_same, get_or-set-ne, get_or-take,
+    length-append, length-drop, length-replicate, length-take, length-take_of_le, lengths, replicate,
+    replicate-append-replicate, set, take-append, take-append-drop, take_of_length-le, take-length,
+    take-replicate, take-suc, take-take
+from native.Nat use
+    add-mod, div-add-mod, mod-add-div, mod-eq_of_lt, mod-eq-zero_of_dvd, mod-lt, mod-mod,
+    mul-mod_right, pow-add, pow-suc
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.List use Perm, append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ntx_sha1.crate.needs use
+    pad-loop-k-init-goal, md_of-loop-blocks-preserved-goal,
+    compress-loop-t-preserved-goal, compress-returns-goal, digest-returns-goal,
+    schedule-loop-i-preserved-goal
+
+
+-- ---- the spec's own facts ---------------------------------------------------
+
+-- The schedule's first `n` words are `n` long.
+pub schedule_prefix-length : (n : ℕ) (bs : List ℕ) → length (schedule_prefix n bs) ≡ n
+schedule_prefix-length zero _ = refl
+schedule_prefix-length (suc i) bs = grind (lengths, schedule_prefix-length i bs)
+
+-- One word more: the schedule's first `suc i` words are its first `i`, plus the next one.
+pub schedule_prefix-snoc : (i : ℕ) (bs : List ℕ) (w : List ℕ) → w ≡ schedule_prefix i bs →
+    w ++ [ next_word i bs w ] ≡ schedule_prefix (suc i) bs
+unfolding schedule_prefix
+schedule_prefix-snoc i bs w h =
+  ap (λ v. v ++ [ next_word i bs w ]) h
+  ∙ sym (ap (λ v. schedule_prefix i bs ++ [ next_word i bs v ]) (sym h))
+
+-- §6.1.2 (c): five words in, five words out, however many rounds have run.
+pub rounds-length : (st : List ℕ) (w : ℕ → ℕ) (n : ℕ) → length st ≡ 5 →
+    length (rounds st w n) ≡ 5
+rounds-length st w zero h = h
+rounds-length st w (suc i) h = refl
+
+-- §6.1.2 (d)'s word-wise addition, element by element.
+pub add_words-length : (x y : List ℕ) → length x ≡ length y → length (add_words x y) ≡ length x
+add_words-length [] y h = refl
+add_words-length (x ∷ xs) [] h = grind
+add_words-length (x ∷ xs) (y ∷ ys) h = ap suc (add_words-length xs ys (omega h))
+
+pub add_words-elt : (x y : List ℕ) (i : ℕ) → i < length x → length x ≡ length y →
+    get_or (add_words x y) i 0 ≡ add32 (get_or x i 0) (get_or y i 0)
+add_words-elt [] y i h _ = grind
+add_words-elt (x ∷ xs) [] zero h l = grind
+add_words-elt (x ∷ xs) [] (suc i) h l = grind
+add_words-elt (x ∷ xs) (y ∷ ys) zero h l = refl
+add_words-elt (x ∷ xs) (y ∷ ys) (suc i) h l = add_words-elt xs ys i (omega h) (omega l)
+
+-- One more copy of `a` at the end is one more `replicate`d `a`.
+pub replicate-snoc : (n : ℕ) (a : ℕ) → replicate n a ++ [ a ] ≡ replicate (suc n) a
+unfolding replicate
+replicate-snoc zero a = refl
+replicate-snoc (suc n) a = ap (λ r. a ∷ r) (replicate-snoc n a)
+
+-- The zeros §4.1 needs: with them, the length is congruent to 56 modulo 64.
+pub zeros-mod : (m : ℕ) → (m + zero_count m) % 64 ≡ 56
+zeros-mod m = grind only (add-mod m (zero_count m) 64, mod-eq_of_lt, with_powers)
+
+-- A big-endian encoding is `count` bytes long, and holds the digit at that weight.
+pub big_endian-length : (count n : ℕ) → length (big_endian count n) ≡ count
+big_endian-length zero _ = refl
+big_endian-length (suc count) n = ap suc (big_endian-length count n)
+
+pub big_endian-elt : (count n i : ℕ) → i < count →
+    get_or (big_endian count n) i 0 ≡ n / 2 ^ (8 * (count - 1 - i)) % 256
+big_endian-elt zero n i h = grind
+big_endian-elt (suc count) n zero h =
+  let e : 8 * (suc count - 1 - zero) ≡ 8 * count = omega in
+  sym (ap (λ k. n / 2 ^ k % 256) e)
+big_endian-elt (suc count) n (suc i) h =
+  let e : 8 * (count - 1 - i) ≡ 8 * (suc count - 1 - suc i) = omega in
+  big_endian-elt count n i (omega h) ∙ ap (λ k. n / 2 ^ k % 256) e
+
+-- The digest's bytes: word `i`'s byte `j` sits at `4 * i + j`.
+pub be_bytes-elt : (ws : List ℕ) (i j : ℕ) → i < length ws → j < 4 →
+    get_or (be_bytes ws) (4 * i + j) 0 ≡ get_or (word_bytes (get_or ws i 0)) j 0
+be_bytes-elt [] i j h _ = grind
+be_bytes-elt (w ∷ ws) zero j h l =
+  let e : 4 * zero + j ≡ j = omega in
+  ap (λ n. get_or (be_bytes (w ∷ ws)) n 0) e
+  ∙ get_or-append (word_bytes w) (be_bytes ws) 0 j (omega (big_endian-length 4 w, l, with_powers))
+be_bytes-elt (w ∷ ws) (suc i) j h l =
+  let len-w : length (word_bytes w) ≡ 4 = big_endian-length 4 w in
+  let shift : 4 * suc i + j - 4 ≡ 4 * i + j = omega (with_powers) in
+  get_or-append_right (word_bytes w) (be_bytes ws) 0 (4 * suc i + j) (omega (len-w, with_powers))
+  ∙ ap (λ n. get_or (be_bytes ws) n 0) shift
+  ∙ be_bytes-elt ws i j (omega h) l
+
+-- A `Some` read of a list, however that list was renamed on the way, is its `get_or`.
+pub read-get_or : (s u t : List ℕ) (k v : ℕ) → u ≡ s → t ≡ u → get_elem? t k ≡ Some v →
+    k < length s → v ≡ get_or s k 0
+read-get_or s u t k v e1 e2 is lt =
+  cc (is, ap (λ x. get_elem? x k) (e2 ∙ e1) ∙ get_elem?-eq-get_or s 0 lt)
+
+-- One block more, said as a rewrite: what `md_of`'s step turns on.
+pub blocks_of-suc : (n : ℕ) (bs : List ℕ) →
+    blocks_of (suc n) bs ≡ blocks_of n bs ++ [ take 64 (drop (64 * n) bs) ]
+unfolding blocks_of
+blocks_of-suc _ _ = refl
+
+-- The `suc n`'th state is one round over the `n`'th: `rounds` said as a rewrite.
+pub rounds-suc : (st : List ℕ) (w : ℕ → ℕ) (n : ℕ) →
+    rounds st w (suc n) ≡ round (rounds st w n) w n
+rounds-suc st w zero = refl
+rounds-suc st w (suc n) = refl
+
+-- No zeros at all is no list at all.
+pub replicate-zero : (a : ℕ) → replicate zero a ≡ []
+unfolding replicate
+replicate-zero _ = refl
+
+-- The words' bytes: four apiece, so five words are the digest's 20 bytes.
+pub be_bytes-length : (ws : List ℕ) → length (be_bytes ws) ≡ 4 * length ws
+unfolding be_bytes word_bytes
+be_bytes-length [] = refl
+be_bytes-length (w ∷ ws) =
+  grind (length-append, big_endian-length 4 w, be_bytes-length ws, with_powers)
+
+-- Merkle–Damgård over a block appended on the right: the new state compresses the old one.
+pub md-append_right : (s : List (List ℕ)) (h b : List ℕ) → md h (s ++ [ b ]) ≡ compress (md h s) b
+md-append_right [] h b = refl
+md-append_right (x ∷ t) h b = md-append_right t (compress h x) b
+
+-- All of a padded message's blocks, once its length is a multiple of 64.
+pub blocks_of-all : (n : ℕ) (bs : List ℕ) → 64 * n ≡ length bs → blocks_of n bs ≡ chunks bs
+blocks_of-all n bs h =
+  let q : length bs / 64 ≡ n = omega (h, div-add-mod (length bs) 64, mul-mod_right 64 n) in
+  sym (ap (λ k. blocks_of k bs) q)
+
+pub ruleset default_tactic =
+  (with_elements, with_powers, append-nil, append_assoc, elements, lengths, at_take, take_next, drop_next,
+   at_set, at_set_same, at_set_other, at_bound, get_or-append, get_or-append_right, get_or-take,
+   get_or-drop, get_or-replicate, get_or-set_same, get_or-set-ne, length-append, length-replicate,
+   length-take, length-take_of_le, take-append, take-append-drop, take_of_length-le, take-length,
+   take-replicate, take-suc, take-take, replicate-append-replicate, replicate-snoc, replicate-zero,
+   ext_get_or, drop-take,
+   get_elem?-eq-get_or, get_elem?-eq-none, add_words-elt, add_words-length, schedule_prefix-length,
+   schedule_prefix-snoc, rounds-length, rounds-suc, blocks_of-suc, be_bytes-length,
+   big_endian-length,
+   big_endian-elt, big_endian-length, be_bytes-elt, zeros-mod, md-append_right, blocks_of-all,
+   mod-add-div, mul-mod_right, pow-add, pow-suc)
+
+-- ---- what the tactic leaves for us -----------------------------------------
+
+-- §4.1's zeros, before the first one is pushed: the message, its 1 bit, and no zeros.
+pub pad-loop-k-init {𝓁} : pad-loop-k-init-goal {𝓁}
+pad-loop-k-init known =
+  let taken : take known.loop-i.i known.args.data.now ≡ known.args.data.now =
+    take_of_length-le known.args.data.now
+      (omega (known.loop-i.invariant.1, known.loop-i-test.is, known.len.ensures.value)) in
+  ( grind (known.push-2.ensures.value, known.loop-i.invariant.0, taken, replicate-zero, append-nil)
+  , omega )
+
+-- Merkle–Damgård: one block more is `compress` over the state the loop holds.
+pub md_of-loop-blocks-preserved {𝓁} : md_of-loop-blocks-preserved-goal {𝓁}
+md_of-loop-blocks-preserved known =
+  let bs = known.args.bytes.now in
+  let n = known.loop-blocks.blocks in
+  let sub : 64 * n + 64 - 64 * n ≡ 64 = omega (known.loop-blocks-test.is, known.len.ensures.value) in
+  let blk : known.index.result.now ≡ take 64 (drop (64 * n) bs) =
+    known.index.ensures.value
+    ∙ drop-take (64 * n) (64 * n + 64) bs
+    ∙ ap (λ e. take e (drop (64 * n) bs)) sub in
+  let b-result : suc n ≡ known.blocks.result = omega (known.blocks.is) in
+  let step : compress (md iv (blocks_of n bs)) known.index.result.now
+      ≡ md iv (blocks_of (suc n) bs) =
+    sym (md-append_right (blocks_of n bs) iv known.index.result.now)
+    ∙ ap (λ b. md iv (blocks_of n bs ++ [ b ])) blk
+    ∙ ap (md iv) (sym (blocks_of-suc n bs)) in
+  ( known.compress-st.ensures.value
+      ∙ ap (λ s. compress s known.index.result.now) known.loop-blocks.invariant.0
+      ∙ step
+      ∙ ap (λ k. md iv (blocks_of k bs)) b-result
+  , omega (known.blocks.is, known.loop-blocks.invariant.1, known.loop-blocks-test.is,
+           known.len.ensures.value, known.requires, div-add-mod (length bs) 64)
+  , omega (known.blocks.is, known.loop-blocks.invariant.2, known.loop-blocks-test.is,
+           known.len.ensures.value, known.requires, div-add-mod (length bs) 64) )
+
+-- §6.1.2 (e): the five words' 20 bytes, which is what `be_bytes` says.
+pub digest-returns {𝓁} : digest-returns-goal {𝓁}
+unfolding md chunks pad
+digest-returns known =
+  let bs = be_bytes known.md_of-st.result in
+  let st : known.md_of-st.result ≡ md iv (chunks (pad known.args.data.now)) =
+    grind only (known.md_of-st.ensures.value, known.deref.ensures.value,
+                known.pad-padded.ensures.bits) in
+  let len : length bs ≡ 20 =
+    omega (be_bytes-length known.md_of-st.result, known.md_of-st.range-length) in
+  let each : (n : ℕ) → n < length known.loop-i.out → get_or known.loop-i.out n 0 ≡ get_or bs n 0 =
+    λ n lt. known.loop-i.invariant.1 n (omega (known.ranges-loop-i.out-length, lt)) in
+  ext_get_or 0 known.loop-i.out bs (omega (known.ranges-loop-i.out-length, len)) each
+    ∙ ap be_bytes st
+
+-- The schedule's `i + 1` words: the `i` it had, plus the one word §6.1.2 (a) says comes next.
+pub schedule-loop-i-preserved {𝓁} : schedule-loop-i-preserved-goal {𝓁}
+unfolding next_word word_at
+schedule-loop-i-preserved known =
+  let bs = known.args.block.now in
+  let w-list = known.loop-i.w in
+  let i = known.loop-i.i in
+  let pref = schedule_prefix i bs in
+  let next-eq : known.if-i-lt16.next ≡ next_word i bs pref =
+    elim known.if-i-lt16.branch [
+      | inl h ↦
+          let bound : 4 * i + 4 ≤ length bs =
+            omega (h.if-i-lt16.is, known.loop-i-test.is, known.requires, with_powers) in
+          elim h.match-be_at.branch [
+              | inl s ↦
+                  grind (h.next-is, s.next-is, s.next.is, s.in-Some.is, h.be_at.ensures.value bound,
+                         h.if-i-lt16.is, known.loop-i.invariant.0, known.requires, with_powers)
+              | inr z ↦
+                  grind (h.next-is, z.next-is, z.in-None.is, h.be_at.ensures.value bound,
+                         h.be_at.ensures.short, h.if-i-lt16.is, known.requires, with_powers)
+            ]
+      | inr h ↦
+          let len-pref : length pref ≡ i = schedule_prefix-length i bs in
+          let b3 : i - 3 < length pref = omega (h.if-i-lt16.is, len-pref) in
+          let b8 : i - 8 < length pref = omega (h.if-i-lt16.is, len-pref) in
+          let b14 : i - 14 < length pref = omega (h.if-i-lt16.is, len-pref) in
+          let b16 : i - 16 < length pref = omega (h.if-i-lt16.is, len-pref) in
+          let w-eq = known.loop-i.invariant.0 in
+          let r1 = read-get_or pref w-list h.deref.result.now (i - 3)
+            h.element-value.value w-eq h.deref.ensures.value h.element-value.is b3 in
+          let r2 = read-get_or pref w-list h.deref-else-i-lt16.result.now (i - 8)
+            h.element-value-2.value w-eq h.deref-else-i-lt16.ensures.value h.element-value-2.is b8 in
+          let r3 = read-get_or pref w-list h.deref-else-i-lt16-2.result.now (i - 14)
+            h.element-value-3.value w-eq h.deref-else-i-lt16-2.ensures.value h.element-value-3.is b14 in
+          let r4 = read-get_or pref w-list h.deref-else-i-lt16-3.result.now (i - 16)
+            h.element-value-4.value w-eq h.deref-else-i-lt16-3.ensures.value h.element-value-4.is b16 in
+          grind only (h.if-i-lt16.is, h.next-is, r1, r2, r3, r4, h.rotl-next.ensures.value,
+                      with_powers)
+    ] in
+  let i-next : suc i ≡ known.i.result = omega (known.i.is) in
+  ( known.push.ensures.value ∙ ap (λ v. w-list ++ [ v ]) next-eq
+      ∙ ap (λ u. u ++ [ next_word i bs pref ]) known.loop-i.invariant.0
+      ∙ schedule_prefix-snoc i bs pref refl
+      ∙ ap (λ n. schedule_prefix n bs) i-next
+  , omega (known.i.is, known.loop-i-test.is) )
+
+-- §6.1.2 (a) to (d): one round's five words, over the state the loop holds.
+pub compress-loop-t-preserved {𝓁} : compress-loop-t-preserved-goal {𝓁}
+-- The round's own shape, so the tactic can compare it to the code's five assignments.
+unfolding rounds round round_of w_of f add32
+compress-loop-t-preserved known =
+  let bs = known.args.block.now in
+  let st = known.loop-t.st in
+  let five : length st ≡ 5 = known.ranges-loop-t.st-length in
+  let t-lt : known.loop-t.t < 80 = known.loop-t-test.is in
+  let a = known.element-st.value in
+  let b = known.element-st-2.value in
+  let c = known.element-st-3.value in
+  let d = known.element-st-4.value in
+  -- Stated as the rounds' output, so the tactic rewrites the left away from `rounds`.
+  let rounds-is-st : rounds known.args.state.now (w_of bs) known.loop-t.t ≡ st =
+    sym known.loop-t.invariant.0 in
+  -- Every read as a `get_or`: `grind` splits cases around each `Some` it is handed.
+  let w0 : a ≡ get_or st 0 0 =
+    cc (known.element-st.is, get_elem?-eq-get_or st 0 {n = 0} (omega five)) in
+  let w1 : b ≡ get_or st 1 0 =
+    cc (known.element-st-2.is, get_elem?-eq-get_or st 0 {n = 1} (omega five)) in
+  let w2 : c ≡ get_or st 2 0 =
+    cc (known.element-st-3.is, get_elem?-eq-get_or st 0 {n = 2} (omega five)) in
+  let w3 : d ≡ get_or st 3 0 =
+    cc (known.element-st-4.is, get_elem?-eq-get_or st 0 {n = 3} (omega five)) in
+  let w4 : known.element-st-5.value ≡ get_or st 4 0 =
+    cc (known.element-st-5.is, get_elem?-eq-get_or st 0 {n = 4} (omega five)) in
+  let wK : known.k_of.result ≡ k_word known.loop-t.t = known.k_of.ensures.value in
+  let wW : known.element-value.value ≡ get_or (schedule_prefix 80 bs) known.loop-t.t 0 =
+    read-get_or (schedule_prefix 80 bs) known.schedule-w.result known.deref.result.now
+      known.loop-t.t known.element-value.value known.loop-t.invariant.1
+      known.deref.ensures.value known.element-value.is
+      (omega (t-lt, schedule_prefix-length 80 bs)) in
+  -- §6.1.2 (b): the code's four ranges are the spec's `f`, range by range.
+  let f-eq : known.if-t-lt20.f ≡ f known.loop-t.t b c d =
+    elim known.if-t-lt20.branch [
+      | inl h ↦ grind (h.if-t-lt20.is, h.f-is, h.f.is)
+      | inr h ↦ elim h.if-t-lt40.branch [
+          | inl g ↦ grind (h.if-t-lt20.is, g.if-t-lt40.is, g.f-is, g.f.is)
+          | inr g ↦ elim g.if-t-lt60.branch [
+              | inl k ↦ grind (h.if-t-lt20.is, g.if-t-lt40.is, k.if-t-lt60.is, k.f-is, k.f.is)
+              | inr k ↦ grind (h.if-t-lt20.is, g.if-t-lt40.is, k.if-t-lt60.is, k.f-is, k.f.is) ] ] ] in
+  let new-st : rounds known.args.state.now (w_of bs) (suc known.loop-t.t)
+      ≡ known.wrapping_add-temp.result ∷ (a ∷ (known.rotl-2.result ∷ (c ∷ (d ∷ [])))) =
+    grind only (rounds-is-st, rounds-suc, w0, w1, w2, w3, w4, wK, wW, f-eq,
+                known.rotl.ensures.value, known.rotl-2.ensures.value,
+                known.wrapping_add.ensures.value, known.wrapping_add-2.ensures.value,
+                known.wrapping_add-3.ensures.value, known.wrapping_add-temp.ensures.value,
+                with_powers) in
+  let up : suc known.loop-t.t ≡ known.t.result = omega (known.t.is) in
+  ( sym new-st ∙ ap (λ n. rounds known.args.state.now (w_of bs) n) up
+  , known.loop-t.invariant.1
+  , omega (known.t.is, known.loop-t-test.is) )
+
+-- §6.1.2 (d): the five word-wise sums, which is what `add_words` says.
+pub compress-returns {𝓁} : compress-returns-goal {𝓁}
+compress-returns known =
+  let t-80 : known.loop-t.t ≡ 80 = omega (known.loop-t-test.is, known.loop-t.invariant.2) in
+  let st : known.loop-t.st ≡ rounds known.args.state.now (w_of known.args.block.now) 80 =
+    grind only (known.loop-t.invariant.0, t-80) in
+  let len : length (add_words known.args.state.now known.loop-t.st) ≡ 5 =
+    add_words-length known.args.state.now known.loop-t.st
+      (omega (known.ranges.state-length, known.ranges-loop-t.st-length))
+    ∙ known.ranges.state-length in
+  let each : (j : ℕ) → j < length known.loop-i.out →
+      get_or known.loop-i.out j 0 ≡ get_or (add_words known.args.state.now known.loop-t.st) j 0 =
+    λ j lt. known.loop-i.invariant.1 j (omega (known.ranges-loop-i.out-length, lt)) in
+  ext_get_or 0 known.loop-i.out (add_words known.args.state.now known.loop-t.st)
+    (omega (known.ranges-loop-i.out-length, len)) each
+    ∙ ap (λ s. add_words known.args.state.now s) st

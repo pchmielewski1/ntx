@@ -1,0 +1,145 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_or, replicate
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.ntx_bits.specs use be_of
+
+-- SHA-1, FIPS 180-4 §6.1. A 32-bit word is a number below 2 ^ 32; the standard's `+` is add32, its
+-- `<<` is x * 2 ^ k % 2 ^ 32, its `>>` is x / 2 ^ k and its `~` is 2 ^ 32 - 1 - x. The shapes here
+-- are FIPS 180-4's, written over the spec's own operators -- not the implementation's.
+
+-- The standard's `+` on words.
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 x y = (x + y) % 2 ^ 32
+
+-- ROTL(k, x), §4.1.2: the top k bits moved to the bottom.
+abbrev pub rotl : ℕ → ℕ → ℕ
+rotl x k = bit_or ((x * 2 ^ k) % 2 ^ 32) (x / 2 ^ (32 - k))
+
+-- §6.1.2 (a): f(t; B, C, D), by the four ranges of t.
+abbrev pub f : ℕ → ℕ → ℕ → ℕ → ℕ
+f t b c d =
+    cond (ltb t 20) (bit_or (bit_and b c) (bit_and (2 ^ 32 - 1 - b) d))
+        (cond (ltb t 40) (bit_xor (bit_xor b c) d)
+            (cond (ltb t 60)
+                (bit_or (bit_or (bit_and b c) (bit_and b d)) (bit_and c d))
+                (bit_xor (bit_xor b c) d)))
+
+-- §6.1.2 (b): K(t), the four constants by the same ranges of t.
+abbrev pub k_word : ℕ → ℕ
+k_word t =
+    cond (ltb t 20) 0x5A827999
+        (cond (ltb t 40) 0x6ED9EBA1 (cond (ltb t 60) 0x8F1BBCDC 0xCA62C1D6))
+
+-- ---- §6.1.2 (c), one round over the five working variables ------------------
+-- `w` is W[t]; the additions are the standard's, left to right:
+-- TEMP = ROTL^5(A) + f(t;B,C,D) + E + K(t) + W(t)
+abbrev pub round_of : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+round_of a b c d e w t =
+    let temp : ℕ =
+        add32 (add32 (add32 (add32 (rotl a 5) (f t b c d)) e) (k_word t)) w in
+    [ temp, a, rotl b 30, c, d ]
+
+-- The same step over a state held as a list of five.
+abbrev pub round : List ℕ → (ℕ → ℕ) → ℕ → List ℕ
+round st w t =
+    round_of (get_or st 0 0) (get_or st 1 0) (get_or st 2 0) (get_or st 3 0) (get_or st 4 0) (w t) t
+
+-- §6.1.2 (c): the 80 rounds. `(w i)` is W[i] for i < 80; the fuel is the round index, so the
+-- definition says nothing about the schedule being long enough.
+abbrev pub rounds : List ℕ → (ℕ → ℕ) → ℕ → List ℕ
+rounds st _ zero = st
+rounds st w (suc i) = round (rounds st w i) w i
+
+-- ---- §5.3.1, the initial hash value ----------------------------------------
+
+abbrev pub iv : List ℕ
+iv = [ 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 ]
+
+-- ---- §6.1.2 (a), the message schedule --------------------------------------
+
+-- W[t] for t < 16: the t'th big-endian word of the block.
+abbrev pub word_at : ℕ → List ℕ → ℕ
+word_at i bs = be_of (take 4 (drop (4 * i) bs))
+
+-- W[t] for any t, from the `n` words before it: §6.1.2 (a)'s second clause,
+-- W[t-3] ⊕ W[t-8] ⊕ W[t-14] ⊕ W[t-16] rotated left by 1.
+abbrev pub next_word : ℕ → List ℕ → List ℕ → ℕ
+next_word i bs w =
+    cond (ltb i 16) (word_at i bs)
+        (rotl
+            (bit_xor (bit_xor (bit_xor (get_or w (i - 3) 0) (get_or w (i - 8) 0))
+                (get_or w (i - 14) 0))
+                (get_or w (i - 16) 0))
+            1)
+
+-- The first `n` words of the schedule of `bs`, in order.
+abbrev pub schedule_prefix : ℕ → List ℕ → List ℕ
+schedule_prefix zero _ = []
+schedule_prefix (suc i) bs = schedule_prefix i bs ++ [ next_word i bs (schedule_prefix i bs) ]
+
+-- W[t], the whole schedule at 80 words.
+abbrev pub w_of : List ℕ → ℕ → ℕ
+w_of bs i = get_or (schedule_prefix 80 bs) i 0
+
+-- ---- §6.1.2 (d) the word-wise addition, and §6.1.2 as a whole ---------------
+
+-- The standard's `H(i) + value`, word by word.
+abbrev pub add_words : List ℕ → List ℕ → List ℕ
+add_words [] _ = []
+add_words (x ∷ xs) (y ∷ ys) = add32 x y ∷ add_words xs ys
+add_words _ _ = []
+
+-- The round function of one block: §6.1.2 from the state `st` over the 64 bytes of `bs`.
+abbrev pub compress : List ℕ → List ℕ → List ℕ
+compress st bs = add_words st (rounds st (w_of bs) 80)
+
+-- ---- §4.1 the padding, and §6.1.2 the Merkle–Damgård iteration --------------
+
+-- l, the message's length in bits, in the 64-bit field §5.1.1's figure carries.
+abbrev pub bitlen : ℕ → ℕ
+bitlen l = (8 * l) % 2 ^ 64
+
+-- That field's eight bytes, most significant first (§5.1.2).
+abbrev pub len_bytes : ℕ → List ℕ
+len_bytes n = big_endian 8 n
+
+-- The zeros §4.1 pads with: the least many that leave the length ≡ 56 (mod 64), for a message
+-- whose length after the 1 bit is `m`.
+abbrev pub zero_count : ℕ → ℕ
+zero_count m = cond (leb (m % 64) 56) (56 - m % 64) (120 - m % 64)
+
+-- §4.1: the message, the 1 bit, the zeros, the length.
+abbrev pub pad : List ℕ → List ℕ
+pad msg = msg ++ [ 0x80 ] ++ replicate (zero_count (suc (length msg))) 0 ++ len_bytes (bitlen (length msg))
+
+-- The first `n` of `bs`' 64-byte blocks, in order. The fuel is a count of blocks, so a short
+-- message still has a definition; `chunks` is the whole list.
+abbrev pub blocks_of : ℕ → List ℕ → List (List ℕ)
+blocks_of zero _ = []
+blocks_of (suc n) bs = blocks_of n bs ++ [ take 64 (drop (64 * n) bs) ]
+
+-- The 64-byte blocks of a padded message, whose length is a multiple of 64.
+abbrev pub chunks : List ℕ → List (List ℕ)
+chunks bs = blocks_of (length bs / 64) bs
+
+-- Merkle–Damgård: the state after each block, in order.
+abbrev pub md : List ℕ → List (List ℕ) → List ℕ
+md h [] = h
+md h (b ∷ rest) = md (compress h b) rest
+
+-- A word as its four bytes, most significant first.
+abbrev pub word_bytes : ℕ → List ℕ
+word_bytes w = big_endian 4 w
+
+-- Words as bytes, most significant byte first: §6.1.2 (e) writes them in that order.
+abbrev pub be_bytes : List ℕ → List ℕ
+be_bytes [] = []
+be_bytes (w ∷ ws) = word_bytes w ++ be_bytes ws
+
+-- §6.1.2 (e): the digest, as 20 bytes.
+abbrev pub final_bits : List ℕ → List ℕ
+final_bits msg = be_bytes (md iv (chunks (pad msg)))

@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The vectors rattle/tools/gen_vectors.py writes, as a crate the tests can name.
+# They are Rattle source: the compiler reads them, nothing loads them at run time.
+rattle_library(
+    name = "testdata",
+    root = "lib.rt",
+    srcs = glob(["lib.rt", "sha1.rt", "sha256.rt"]),
+)
