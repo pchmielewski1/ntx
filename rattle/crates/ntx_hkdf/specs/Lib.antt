@@ -1,0 +1,84 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌,
+    ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_or, replicate
+from std.List use append-nil, append_assoc
+from Rattle.ntx_hmac.specs use hmac_sha256 as mac256, hmac_sha512 as mac512
+
+-- RFC 5869: HKDF, the two-step extract-and-expand above the HMAC of `ntx_hmac`. `mac256` and
+-- `mac512` are that crate's HMACs -- the two `HMAC-Hash`es of §2 -- so nothing here restates the
+-- pads, the key rule or the hash.
+
+-- ---- §2.2: Extract ---------------------------------------------------------
+
+-- PRK = HMAC-Hash(salt, IKM), §2.2's one-line definition.
+--
+-- §2.2's other sentence -- "If [salt] is not provided, set salt to a string of HashLen zeros" --
+-- needs no case here. A key no longer than the block is padded to it with zeros by RFC 2104 §2's
+-- k' (ntx_hmac's `keyed`), so the empty salt and the all-zero salt of that sentence are the same
+-- HMAC key; that is also why ntx_hkdf_extract's `memset(zero, 0, sizeof zero)`
+-- (src/crypto/ntx_hkdf.c:10) changes nothing about the value.
+abbrev pub extract : (List ℕ → List ℕ → List ℕ) → List ℕ → List ℕ → List ℕ
+extract mac salt ikm = mac salt ikm
+
+-- ---- §2.3: Expand ----------------------------------------------------------
+
+-- T(i), §2.3's second paragraph: T(0) is the empty string and
+-- T(i) = HMAC-Hash(PRK, T(i-1) || info || i) for i ≥ 1.
+--
+-- `mac prk m` is HMAC-Hash(prk, m). The `|| i` is §2.3's single octet, and `(suc i) % 256` is
+-- that octet: §2.3's own bound L ≤ 255 × HashLen, which `expand` below requires, keeps every
+-- counter it runs at or below 255, where the octet is just the number.
+abbrev pub t_of : (List ℕ → List ℕ → List ℕ) → List ℕ → List ℕ → ℕ → List ℕ
+t_of mac prk info zero = []
+t_of mac prk info (suc i) = mac prk (t_of mac prk info i ++ info ++ [ (suc i) % 256 ])
+
+-- T(1) || T(2) || ... : §2.3's `OKM = T(1) || T(2) || ...`, every whole block, before the
+-- truncation to L. One block per counter from 1 to `count`, each HashLen octets long.
+abbrev pub chain : (List ℕ → List ℕ → List ℕ) → List ℕ → List ℕ → ℕ → List ℕ
+chain mac prk info zero = []
+chain mac prk info (suc i) = chain mac prk info i ++ t_of mac prk info (suc i)
+
+-- §2.3's Expand in full, the truncation included: OKM is the first L octets of that chain.
+--
+-- Three refusals, all `None`:
+--   * L > 255 × HashLen, §2.3's "if L > 255 × HashLen then output an error", which the C writes
+--     `L > NTX_HKDF_MAX_OKM` (src/crypto/ntx_hkdf.h:4, src/crypto/ntx_hkdf.c:20);
+--   * L == 0, §2.3's L ≥ 1, which is the same line's `L == 0` in the C (ntx_hkdf.c:20) and the
+--     empty chain that would otherwise be indistinguishable from a one-block chain of nothing;
+--   * a PRK that is not HashLen octets. §2.3 takes PRK from §2.2, where it is HashLen long by
+--     HMAC's own output size, and the C fixes it too: `const uint8_t prk[32]` (ntx_hkdf.h:12)
+--     is read as a 32-byte HMAC key unconditionally (ntx_hkdf.c:24), so a shorter caller array
+--     is read past its end. `None` is that case's answer, not a partial function.
+abbrev pub expand : (List ℕ → List ℕ → List ℕ) → ℕ → List ℕ → List ℕ → ℕ → Option (List ℕ)
+expand mac h prk info len =
+  cond (eqb (length prk) h && ltb zero len && leb len (255 * h))
+       (Some (take len (chain mac prk info ((len + h - 1) / h))))
+       None
+
+-- ---- the two widths, each with its HMAC and its HashLen --------------------
+
+-- SHA-256: HashLen = 32, §2.2 and §2.3 with HMAC-SHA-256. This is the pair the C tree has.
+abbrev pub extract_256 : List ℕ → List ℕ → List ℕ
+extract_256 salt ikm = extract mac256 salt ikm
+
+abbrev pub expand_256 : List ℕ → List ℕ → ℕ → Option (List ℕ)
+expand_256 prk info len = expand mac256 32 prk info len
+
+-- The chain before truncation, which is what the code's loop builds; `expand_256` is this
+-- truncated to L.
+abbrev pub chain_256 : List ℕ → List ℕ → ℕ → List ℕ
+chain_256 prk info count = chain mac256 prk info count
+
+-- SHA-512: HashLen = 64. Same two definitions, different HMAC and width; the C tree's second
+-- width is SHA-384 (src/crypto/ntx_hkdf.c:33), which it has no HKDF for.
+abbrev pub extract_512 : List ℕ → List ℕ → List ℕ
+extract_512 salt ikm = extract mac512 salt ikm
+
+abbrev pub expand_512 : List ℕ → List ℕ → ℕ → Option (List ℕ)
+expand_512 prk info len = expand mac512 64 prk info len
+
+abbrev pub chain_512 : List ℕ → List ℕ → ℕ → List ℕ
+chain_512 prk info count = chain mac512 prk info count

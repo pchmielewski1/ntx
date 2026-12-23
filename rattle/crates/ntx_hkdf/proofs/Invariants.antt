@@ -1,0 +1,62 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_hkdf.crate.given use
+    cat-given, chain_256-given, chain_512-given, prefix-given, snoc_all-given
+from Rattle.ntx_hkdf.specs use chain as chain_of, t_of
+from Rattle.ntx_hmac.specs use hmac_sha256 as mac256, hmac_sha512 as mac512
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌,
+    ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_or, replicate
+from native.Nat use le-min, min-le_left, min-le_right
+
+-- Everything pushed so far is `a`, then the first `i` bytes of `b`.
+abbrev pub cat {𝓁} : cat-given {𝓁, _}
+cat = record {
+  loop-i = λ now. now.out ≡ now.a.now ++ take now.i now.b.now
+    × now.i ≤ length now.b.now;
+  loop-i-measure = λ now. length now.b - now.i;
+}
+
+-- The bytes added so far are the first `i` of `more`, in order, after what the caller handed in
+-- (`out-initial`, which is `dst` moved).
+abbrev pub snoc_all {𝓁} : snoc_all-given {𝓁, _}
+snoc_all = record {
+  loop-i = λ now. now.out ≡ now.out-initial ++ take now.i now.more.now
+    × now.i ≤ length now.more.now;
+  loop-i-measure = λ now. length now.more - now.i;
+}
+
+-- The bytes copied so far are the first `i` of `src`, and `i` has stopped at whichever of `want`
+-- and `src`'s length came first -- which is the whole point: at that frontier the two
+-- `take`s coincide, `take (min want (length src)) src ≡ take want src`.
+abbrev pub prefix {𝓁} : prefix-given {𝓁, _}
+prefix = record {
+  loop-i = λ now. now.out ≡ take now.i now.src.now
+    × now.i ≤ min now.want (length now.src.now);
+  loop-i-measure = λ now. min now.want (length now.src) - now.i;
+}
+
+-- §2.3's chain, block by block. `out` is T(1) || ... || T(k) and `t` is T(k), the C's `t` with
+-- its `tlen` starting at zero (src/crypto/ntx_hkdf.c:25-26); the bound says the loop runs the
+-- counters 1 .. count and nothing else, which is what keeps the counter byte a single octet.
+-- `k` counts the blocks already appended, so the round whose HMAC is about to be taken is number
+-- `k + 1`.
+abbrev pub chain_256 {𝓁} : chain_256-given {𝓁, _}
+chain_256 = record {
+  loop-k = λ now. now.out ≡ chain_of mac256 now.prk.now now.info.now now.k
+    × now.t ≡ t_of mac256 now.prk.now now.info.now now.k
+    × now.k ≤ now.count;
+  loop-k-measure = λ now. now.count - now.k;
+}
+
+abbrev pub chain_512 {𝓁} : chain_512-given {𝓁, _}
+chain_512 = record {
+  loop-k = λ now. now.out ≡ chain_of mac512 now.prk.now now.info.now now.k
+    × now.t ≡ t_of mac512 now.prk.now now.info.now now.k
+    × now.k ≤ now.count;
+  loop-k-measure = λ now. now.count - now.k;
+}

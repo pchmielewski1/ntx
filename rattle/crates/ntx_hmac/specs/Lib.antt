@@ -1,0 +1,45 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_or, replicate
+from std.List use append-nil, append_assoc, map
+from Rattle.ntx_sha256.specs use final_bits as sha256_bits
+from Rattle.ntx_sha512.specs use final_bits as sha512_bits
+
+-- HMAC, RFC 2104 §2, over a hash written by another crate. `hash` is that hash's one-shot
+-- (ntx_sha256's or ntx_sha512's `final_bits`, the digest of a whole message) and `block` is its
+-- block length B: 64 for SHA-256, 128 for SHA-512 (RFC 2104 §3). Nothing here restates SHA: the
+-- compression, the padding and the iteration are those crates' specs, reached through `hash`.
+
+-- ---- §2's key, k' -----------------------------------------------------------
+
+-- The key the two pads are made from: `k` itself when it is no longer than the block, its own
+-- hash when it is longer (§2's `H(K)`), and then zeros out to B bytes either way. §2's `0 0 … 0`
+-- is `replicate b 0`, and `take b` is what makes both branches exactly B bytes long.
+abbrev pub keyed : List ℕ → List ℕ → ℕ → List ℕ
+keyed k h b = take b (cond (ltb b (length k)) h k ++ replicate b 0)
+
+-- ---- §2's two pads ----------------------------------------------------------
+
+-- A block with every byte xored by one byte: §2's `k' ⊕ ipad` (0x36) and `k' ⊕ opad` (0x5c).
+abbrev pub xor_byte : List ℕ → ℕ → List ℕ
+xor_byte [] _ = []
+xor_byte (x ∷ xs) pad = bit_xor x pad ∷ xor_byte xs pad
+
+-- ---- §2, the construction --------------------------------------------------
+
+-- H(k' ⊕ opad ∥ H(k' ⊕ ipad ∥ m)). The two `H`s are the same one-shot, so the inner one pads and
+-- iterates exactly as the outer one does, which is what §2 means by writing them identically.
+abbrev pub hmac : (List ℕ → List ℕ) → ℕ → List ℕ → List ℕ → List ℕ
+hmac hash b k m =
+    hash (xor_byte (keyed k (hash k) b) 0x5c
+         ++ hash (xor_byte (keyed k (hash k) b) 0x36 ++ m))
+
+-- The two the code promises, each with its hash and that hash's B from §3.
+abbrev pub hmac_sha256 : List ℕ → List ℕ → List ℕ
+hmac_sha256 k m = hmac sha256_bits 64 k m
+
+abbrev pub hmac_sha512 : List ℕ → List ℕ → List ℕ
+hmac_sha512 k m = hmac sha512_bits 128 k m

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac as _py_hmac
 import re
 import shutil
 import subprocess
@@ -61,6 +62,38 @@ HKDF_STRUCT = (
     "#[derive(Copy, Drop, Clone)]\n"
     "pub struct HkdfKat { pub salt: &'static [u8], pub ikm: &'static [u8], "
     "pub info: &'static [u8], pub okm: &'static [u8] }"
+)
+
+# An HMAC vector carries a key next to the message, so it cannot be a `Kat`: a test that mixed
+# the two by position would be checking an all-zero key without saying so.
+HMAC_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct HmacKat { pub key: &'static [u8], pub msg: &'static [u8], "
+    "pub want: &'static [u8] }"
+)
+
+# HKDF-Expand with the PRK handed to it directly, which is the shape
+# test/vectors/mac/vectors.txt records (`hkdf prk info L okm`). `okm`'s length *is* the `len`
+# argument, so a row cannot ask for one length and record another.
+EXPAND_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct ExpandKat { pub prk: &'static [u8], pub info: &'static [u8], "
+    "pub okm: &'static [u8] }"
+)
+
+# HKDF-Extract on its own (RFC 5869 sec. 2.2), so a wrong salt, a wrong ikm and a wrong
+# expansion are three distinguishable failures rather than one wrong okm.
+EXTRACT_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct ExtractKat { pub salt: &'static [u8], pub ikm: &'static [u8], "
+    "pub prk: &'static [u8] }"
+)
+
+# One length `expand` has to refuse. Deliberately no `okm` field: a refused call has no output,
+# and a field to fill is a field a bad vector could fill wrongly.
+REJECT_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct Reject { pub prk: &'static [u8], pub info: &'static [u8], pub len: usize }"
 )
 
 # SHAKE256 has no fixed digest width, so a vector records the bytes it squeezed. Same
@@ -169,9 +202,16 @@ def emit(family: str, blocks: list[Block], sources: list[str], notes: list[str] 
     head += [f"// source: {s}" for s in sources]
     head += [f"// {n}" for n in notes]
     out = ["", "// Known-answer vectors.", ""]
+    # One declaration per struct: the two widths of a family are the same record type, and a
+    # module has one thing under one name.
+    declared: set[str] = set()
     for blk in blocks:
+        if blk.struct_decl in declared:
+            continue
+        declared.add(blk.struct_decl)
         out.append(blk.struct_decl)
         out.append("")
+    for blk in blocks:
         out.append(f"pub const {blk.const_name}: &[{blk.struct_name}] = &[")
         for label, body in blk.items:
             out.append(f"    // {label}")
@@ -273,14 +313,10 @@ static void %(call)s(const uint8_t *d, size_t n, uint8_t *out) {
 }
 """
 
-def cc_digests(messages: list[bytes], *, impl: str, header: str, call: str, digest_len: int,
-               probe: int | None = None) -> list[bytes]:
-    """Compile the read-only C implementation into a throwaway driver and hash
-    every message with it. `impl`/`header` are paths under src/crypto. Scratch
-    dir lives under rattle/ and is named .fex-* so git ignores it. `probe` is the
-    squeezed length for a variable-output digest, and must equal `digest_len`."""
-    if probe is not None and probe != digest_len:
-        sys.exit(f"error: probe {probe} must equal digest_len {digest_len}")
+def _cc_run(src_text: str, impls: list[str], stdin_lines: list[str]) -> list[str]:
+    """Compile `src_text` together with the named src/crypto translation units, feed it
+    `stdin_lines` and return every stdout line, blank ones included. Scratch dir lives under
+    rattle/ and is named .fex-* so git ignores it. `src/` is only ever read."""
     cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     if not cc:
         sys.exit("error: no C compiler found for --check")
@@ -288,31 +324,43 @@ def cc_digests(messages: list[bytes], *, impl: str, header: str, call: str, dige
     scratch = Path(tempfile.mkdtemp(prefix=".fex-kat-", dir=REPO_ROOT / "rattle"))
     try:
         src = scratch / "driver.c"
-        src.write_text(
-            DRIVER_C % {
-                "header": header, "call": call, "digest_len": digest_len,
-                "probe": (PROBE_SHIM % {"call": call, "outlen": probe} if probe else ""),
-            },
-            encoding="utf-8",
-        )
+        src.write_text(src_text, encoding="utf-8")
         exe = scratch / "driver"
         cmd = [
             cc, "-O1", "-std=gnu11", "-I", str(crypto),
-            str(src), str(crypto / impl), "-o", str(exe),
+            str(src), *(str(crypto / impl) for impl in impls), "-o", str(exe),
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
             sys.exit(f"error: driver compile failed:\n{proc.stdout}{proc.stderr}")
-        stdin = "".join(m.hex() + "\n" for m in messages)
+        stdin = "".join(ln + "\n" for ln in stdin_lines)
         run = subprocess.run([str(exe)], input=stdin, capture_output=True, text=True)
         if run.returncode != 0:
             sys.exit(f"error: driver failed: {run.stderr}")
-        lines = [ln for ln in run.stdout.splitlines() if ln.strip()]
-        if len(lines) != len(messages):
-            sys.exit(f"error: driver returned {len(lines)} digests for {len(messages)} messages")
-        return [bytes.fromhex(ln.strip()) for ln in lines]
+        return run.stdout.splitlines()
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def cc_digests(messages: list[bytes], *, impl: str, header: str, call: str, digest_len: int,
+               probe: int | None = None, probe_text: str | None = None) -> list[bytes]:
+    """Compile the read-only C implementation into a throwaway driver and hash
+    every message with it. `impl`/`header` are paths under src/crypto. `probe` is the
+    squeezed length for a variable-output digest, and must equal `digest_len`.
+    `probe_text` replaces PROBE_SHIM with caller-written C (the HMAC and HKDF probes,
+    which have to bake a key into the driver and so need their own argument shape)."""
+    if probe is not None and probe != digest_len:
+        sys.exit(f"error: probe {probe} must equal digest_len {digest_len}")
+    shim = probe_text if probe_text is not None else (
+        PROBE_SHIM % {"call": call, "outlen": probe} if probe else "")
+    src_text = DRIVER_C % {
+        "header": header, "call": call, "digest_len": digest_len, "probe": shim,
+    }
+    lines = _cc_run(src_text, [impl], [m.hex() for m in messages])
+    lines = [ln for ln in lines if ln.strip()]
+    if len(lines) != len(messages):
+        sys.exit(f"error: driver returned {len(lines)} digests for {len(messages)} messages")
+    return [bytes.fromhex(ln.strip()) for ln in lines]
 
 
 # --- shared message corpus --------------------------------------------------
@@ -1276,12 +1324,1065 @@ def check_sha3(repo: Path, rt: Path) -> int:
     return 1 if fails else 0
 
 
+# --- hmac and hkdf ------------------------------------------------------------
+#
+# What the C tree actually has: HMAC-SHA-256 (src/crypto/ntx_hmac.c), HMAC-SHA-384 (the same
+# file, gated on NTX_WITH_SHA384), HKDF-SHA256 and HKDF-SHA384 (src/crypto/ntx_hkdf.c). It has
+# no HMAC-SHA-512 and no HKDF-SHA512 -- ntx_hmac.c's second width is SHA-384, and
+# test/t_hkdf384.c's HKDF384_* macros are 48-byte values. The 64-byte width these two files
+# emit therefore has no C function that can be asked for it, and writing
+# `ntx_hmac_sha512(...)` into a probe would be asking this tool to grade its own arithmetic.
+# So every case carries at least three oracles, each named for what it is:
+#
+#   c        the compiled C. Width 32 links src/crypto's own ntx_hmac_sha256,
+#            ntx_hkdf_extract and ntx_hkdf_expand. Width 64 runs RFC 2104 sec. 2 -- and
+#            RFC 5869 sec. 2.3's T(i) chain -- from the throwaway driver over
+#            ntx_sha512_oneshot: the pads, the xor and the concatenations are this tool's,
+#            the compressions are the C tree's.
+#   stdlib   CPython's `hmac` module over hashlib, an HMAC implementation of its own rather
+#            than a second reading of the construction above.
+#   openssl  the `openssl` CLI (`mac -digest ... HMAC`, `kdf ... HKDF`), another project
+#            entirely. `openssl kdf` only does extract-then-expand together, so an
+#            expand-only row reaches it through KdfVector.pair, a (salt, ikm) whose Extract
+#            is that row's prk.
+#   driver   the hex test/t_hmac_sha256.c, test/vectors/hkdf/*.expected or
+#            test/vectors/mac/vectors.txt itself records, where one does.
+#
+# `agree` is the gate: fewer than three opinions, or any two that differ, stops the tool with
+# every one of them printed. A disagreement is a bug in an oracle, never a vector to bend.
+
+HMAC_HASH = {32: hashlib.sha256, 64: hashlib.sha512}
+HMAC_NAME = {32: "sha256", 64: "sha512"}
+EXPAND_BLOCKS = 255             # RFC 5869 sec. 2.3: L <= 255 * HashLen
+
+
+@dataclass(frozen=True)
+class MacVector:
+    """One HMAC case. `want` is the MAC; `oracles` is what each implementation said, and a
+    name missing from it means that oracle has no opinion, never that it agreed."""
+
+    width: int  # 32 or 64: the underlying hash's output length
+    key: bytes
+    msg: bytes
+    want: bytes
+    name: str
+    origin: str
+    oracles: dict[str, bytes]
+
+
+@dataclass(frozen=True)
+class KdfVector:
+    """One HKDF case; `kind` picks the contract it exercises and which fields mean what.
+
+      extract -- key = salt, msg = ikm, want = the PRK       (RFC 5869 sec. 2.2)
+      expand  -- key = prk, info, want = the okm             (RFC 5869 sec. 2.3)
+      hkdf    -- key = salt, msg = ikm, info, want = the okm (sec. 2.2, then sec. 2.3)
+      reject  -- key = prk, info, length: a call `expand` must refuse, so no want
+
+    `pair`, on an expand row, is a (salt, ikm) whose Extract is `key`: it exists so that row
+    can be handed to `openssl kdf`, which has no expand-only mode."""
+
+    kind: str
+    width: int
+    key: bytes
+    msg: bytes
+    info: bytes
+    want: bytes
+    name: str
+    origin: str
+    oracles: dict[str, bytes]
+    pair: tuple[bytes, bytes] | None = None
+    length: int = 0
+    recorded: bytes = b""
+
+
+def agree(case: MacVector | KdfVector) -> None:
+    """Every oracle that spoke must say the emitted bytes, and at least three must have spoken.
+
+    The three-oracle floor is what keeps the 64-byte width honest: with no HMAC-SHA-512 in the
+    C tree, a case checked only against this tool's own RFC 2104 construction would be graded
+    by the code that produced it."""
+    said = sorted(case.oracles.items())
+    if len(said) < 3:
+        sys.exit(f"error: {case.origin}: {case.name}: only {len(said)} oracles spoke "
+                 f"({', '.join(who for who, _ in said) or 'none'}); refusing to emit a vector "
+                 f"fewer than three implementations agree on")
+    bad = [(who, got) for who, got in said if got != case.want]
+    if bad:
+        detail = "; ".join(f"{who} says {got.hex()}" for who, got in bad)
+        sys.exit(f"error: {case.origin}: {case.name}: no triple agreement -- emitting "
+                 f"{case.want.hex()} while {detail}")
+    if isinstance(case, MacVector) or case.kind == "extract":
+        if len(case.want) != case.width:
+            sys.exit(f"error: {case.origin}: {case.name}: {len(case.want)} bytes for a "
+                     f"{case.width}-byte HMAC-{HMAC_NAME[case.width]} output")
+    elif not 1 <= len(case.want) <= EXPAND_BLOCKS * case.width:
+        sys.exit(f"error: {case.origin}: {case.name}: {len(case.want)} output bytes is outside "
+                 f"1..{EXPAND_BLOCKS * case.width} for HashLen = {case.width}")
+
+
+def _c_bytes(data: bytes) -> str:
+    """`data` as a C braced initialiser; `0` for the empty one, which C has no spelling for."""
+    return ", ".join(f"0x{b:02x}" for b in data) or "0"
+
+
+# ntx_hmac_sha256 takes (key, klen, msg, n, out) while DRIVER_C's probe call passes one
+# message, so the key is baked into the probe: one compile per distinct key, one process per
+# key for all of its messages. `ntx_hkdf_extract` has the same shape with the salt in the
+# key's place, which is RFC 5869 sec. 2.2 saying so.
+HMAC_PROBE_256 = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+/* RFC 2104 sec. 2 as src/crypto/ntx_hmac.c implements it, under a baked-in key. */
+static void %(call)s(const uint8_t *msg, size_t n, uint8_t *out) {
+  static const uint8_t key[%(klen)d + 1] = { %(key)s };
+  %(fn)s(key, %(klen)d, msg, n, out);
+}
+"""
+
+# src/crypto has no HMAC-SHA-512, so this probe *is* RFC 2104 sec. 2: the pads, the xor and
+# the two concatenations are written here, and both compressions are ntx_sha512_oneshot. The
+# long-key branch (klen > B, hash the key first) is in here on purpose: it is the half of the
+# contract the 127/128/129-byte key cases exist to exercise, and a probe that got it wrong
+# would disagree with `stdlib` and `openssl`.
+HMAC_PROBE_512 = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+/* RFC 2104 sec. 2, written here because src/crypto has no HMAC-SHA-512. Both compressions
+ * are ntx_sha512_oneshot from src/crypto/ntx_sha512.c. */
+static void %(call)s(const uint8_t *msg, size_t n, uint8_t *out) {
+  static const uint8_t key[%(klen)d + 1] = { %(key)s };
+  uint8_t kb[128], pad[128], inner[64], *buf;
+  size_t i, kl = %(klen)d;
+  if (kl > 128) { ntx_sha512_oneshot(key, kl, kb); kl = 64; } else { memcpy(kb, key, kl); }
+  memset(kb + kl, 0, 128 - kl);
+  for (i = 0; i < 128; i++) pad[i] = (uint8_t)(kb[i] ^ 0x36);
+  buf = (uint8_t *)malloc(192 + n);
+  if (!buf) { fprintf(stderr, "oom\n"); exit(4); }
+  memcpy(buf, pad, 128); memcpy(buf + 128, msg, n);
+  ntx_sha512_oneshot(buf, 128 + n, inner);
+  for (i = 0; i < 128; i++) pad[i] = (uint8_t)(kb[i] ^ 0x5c);
+  memcpy(buf, pad, 128); memcpy(buf + 128, inner, 64);
+  ntx_sha512_oneshot(buf, 192, out);
+  free(buf);
+}
+"""
+
+
+def cc_hmac(key: bytes, msgs: list[bytes], width: int, extract: bool = False) -> list[bytes]:
+    """The compiled C's MAC for each message under one key.
+
+    Width 32 is the C tree's own code: `ntx_hmac_sha256`, or `ntx_hkdf_extract` when `extract`
+    asks for the function the HKDF contract is actually about. Width 64 is HMAC_PROBE_512's
+    reading of RFC 2104 sec. 2 over the C tree's SHA-512, which is also all that `extract` can
+    be at that width -- src/crypto has no SHA-512-width HKDF either."""
+    if not msgs:
+        return []
+    if width == 32:
+        # Whatever the probe does not #include has to be the translation unit cc_digests
+        # compiles alongside, or the link sees the symbol twice.
+        fn = "ntx_hkdf_extract" if extract else "ntx_hmac_sha256"
+        probe = '#include "ntx_sha256.c"\n' + ('#include "ntx_hmac.c"\n' if extract else "")
+        return cc_digests(
+            msgs,
+            impl="ntx_hkdf.c" if extract else "ntx_hmac.c",
+            header="ntx_hkdf.h" if extract else "ntx_hmac.h",
+            call="kat_hmac", digest_len=32,
+            probe_text=probe + HMAC_PROBE_256 % {"call": "kat_hmac", "fn": fn,
+                                                 "klen": len(key), "key": _c_bytes(key)})
+    return cc_digests(
+        msgs, impl="ntx_sha512.c", header="ntx_sha512.h", call="kat_hmac", digest_len=64,
+        probe_text=HMAC_PROBE_512 % {"call": "kat_hmac", "klen": len(key),
+                                     "key": _c_bytes(key)})
+
+
+def cc_batch_hmac(width: int, pairs: list[tuple[bytes, bytes]],
+                  extract: bool = False) -> dict[tuple[bytes, bytes], bytes]:
+    """{(key, msg): mac} for every pair, one compile per distinct key."""
+    groups: dict[bytes, list[bytes]] = {}
+    for key, msg in pairs:
+        groups.setdefault(key, []).append(msg)
+    out: dict[tuple[bytes, bytes], bytes] = {}
+    for key, msgs in groups.items():
+        uniq = list(dict.fromkeys(msgs))
+        for msg, mac in zip(uniq, cc_hmac(key, uniq, width, extract)):
+            out[(key, msg)] = mac
+    return out
+
+
+def py_hmac(key: bytes, msg: bytes, width: int) -> bytes:
+    """CPython's own HMAC (Lib/hmac.py over hashlib), not a second reading of RFC 2104: an
+    independent implementation is the whole point of a third oracle."""
+    return _py_hmac.new(key, msg, HMAC_HASH[width]).digest()
+
+
+def py_hkdf_expand(prk: bytes, info: bytes, length: int, width: int) -> bytes | None:
+    """RFC 5869 sec. 2.3 spelled out: T(0) = [], T(i) = HMAC(prk, T(i-1) ++ info ++ u8(i)),
+    okm = (T(1) ++ T(2) ++ ...) truncated to `length`.
+
+    This is the second of the two loop implementations an expand row is checked against; the
+    first is in the throwaway C driver. `None` is the refusal the Rattle contract makes too: a
+    prk that is not HashLen bytes, or a length outside 1..255*HashLen."""
+    if len(prk) != width or length < 1 or length > EXPAND_BLOCKS * width:
+        return None
+    out, t, i = b"", b"", 1
+    while len(out) < length:
+        t = py_hmac(prk, t + info + bytes([i]), width)
+        out += t
+        i += 1
+    return out[:length]
+
+
+def _openssl(args: list[str], stdin: bytes = b"") -> bytes:
+    exe = shutil.which("openssl")
+    if not exe:
+        sys.exit("error: no openssl on PATH, and it is one of the three oracles for a MAC")
+    run = subprocess.run([exe, *args], input=stdin, capture_output=True)
+    if run.returncode != 0:
+        sys.exit(f"error: openssl {' '.join(args[:4])}...: "
+                 f"{run.stderr.decode(errors='replace').strip()}")
+    return run.stdout
+
+
+def openssl_hmac(key: bytes, msg: bytes, width: int) -> bytes:
+    """OpenSSL's HMAC (`openssl mac -digest ... HMAC`), a third implementation from a project
+    that shares no code with the C tree or with CPython."""
+    out = _openssl(["mac", "-digest", HMAC_NAME[width], "-macopt", "hexkey:" + key.hex(),
+                    "HMAC"], msg)
+    hexed = re.sub(rb"[^0-9a-fA-F]", b"", out.rsplit(b"=", 1)[-1]).decode()
+    if len(hexed) != 2 * width:
+        sys.exit(f"error: openssl HMAC said {out!r}, which is not {width} bytes")
+    return bytes.fromhex(hexed)
+
+
+def openssl_hkdf(salt: bytes, ikm: bytes, info: bytes, length: int, width: int) -> bytes:
+    """OpenSSL's whole HKDF (`openssl kdf ... HKDF`). This OpenSSL has no expand-only mode --
+    `-kdfopt mode:2` is refused by its hkdf.c -- which is why an expand-only row has to reach
+    it as the (salt, ikm) whose Extract is that row's prk."""
+    return _openssl(["kdf", "-keylen", str(length), "-kdfopt",
+                     f"digest:{HMAC_NAME[width].upper()}", "-kdfopt", "hexkey:" + ikm.hex(),
+                     "-kdfopt", "hexsalt:" + salt.hex(), "-kdfopt", "hexinfo:" + info.hex(),
+                     "-binary", "HKDF"])
+
+
+# HKDF-Expand takes (prk, info, L) and answers with L bytes, neither of which DRIVER_C's
+# fixed-width three-argument call can carry, so the expand rows get this driver instead --
+# the same reason SHAKE256 has PROBE_SHIM. One prk baked in per compile; a row is
+# `info_hex:L`, and an empty answer means the implementation refused it (RFC 5869 sec. 2.3's
+# limit), which is how --check reads the C tree's own answer to the two refusals the Rattle
+# contract has to match.
+EXPAND_DRIVER_C = r"""
+/* Written by gen_vectors.py into a throwaway file; src/ is read-only. */
+#include "%(header)s"
+%(probe)s
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int hx(int c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+int main(void) {
+  char *line = NULL;
+  size_t cap = 0;
+  ssize_t len;
+  while ((len = getline(&line, &cap, stdin)) != -1) {
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+    char *colon = strchr(line, ':');
+    if (!colon) { fprintf(stderr, "bad row\n"); return 2; }
+    *colon++ = 0;
+    size_t L = (size_t)strtoul(colon, NULL, 10);
+    size_t il = strlen(line) / 2;
+    if (strlen(line) != 2 * il) { fprintf(stderr, "odd hex\n"); return 2; }
+    uint8_t *info = (uint8_t *)malloc(il ? il : 1);
+    uint8_t *okm = (uint8_t *)malloc(L ? L : 1);
+    if (!info || !okm) { fprintf(stderr, "oom\n"); return 3; }
+    for (size_t i = 0; i < il; i++) {
+      int hi = hx(line[2 * i]), lo = hx(line[2 * i + 1]);
+      if (hi < 0 || lo < 0) { fprintf(stderr, "bad hex\n"); return 2; }
+      info[i] = (uint8_t)((hi << 4) | lo);
+    }
+    if (%(expand)s) {
+      for (size_t i = 0; i < L; i++) printf("%%02x", okm[i]);
+    }
+    putchar('\n');
+    fflush(stdout);
+    free(okm);
+    free(info);
+  }
+  free(line);
+  return 0;
+}
+"""
+
+# Width 64 has no ntx_hkdf_expand_sha512 to call, so the T(i) chain is written here as well,
+# on top of the same RFC 2104 construction the MAC probe uses. Refusing L = 0 and L over 255
+# blocks is this driver's answer to those two refusals; py_hkdf_expand is the second opinion
+# on them and the Rattle contract the third.
+EXPAND_LOOP_512 = r"""
+static int %(fn)s(const uint8_t *info, size_t il, size_t L, uint8_t *okm) {
+  uint8_t t[64], *buf;
+  size_t tlen = 0, done = 0;
+  unsigned i;
+  if (L == 0 || L > 255u * 64u) return 0;
+  for (i = 1; done < L; i++) {
+    buf = (uint8_t *)malloc(tlen + il + 1);
+    if (!buf) { fprintf(stderr, "oom\n"); exit(4); }
+    memcpy(buf, t, tlen);
+    memcpy(buf + tlen, info, il);
+    buf[tlen + il] = (uint8_t)i;
+    kat_hmac(buf, tlen + il + 1, t);
+    free(buf);
+    tlen = 64;
+    size_t n = L - done < 64 ? L - done : 64;
+    memcpy(okm + done, t, n);
+    done += n;
+  }
+  return 1;
+}
+"""
+
+
+def cc_expand(prk: bytes, rows: list[tuple[bytes, int]], width: int) -> list[bytes | None]:
+    """The compiled C's okm for each (info, L) under one prk; `None` where it refused.
+
+    Width 32 calls src/crypto's own ntx_hkdf_expand -- the function test/t_mac_kat.c:67 calls,
+    with the same `il ? info : NULL` argument shape it uses. Width 64 has nothing to call, so
+    EXPAND_LOOP_512 runs the chain over HMAC_PROBE_512."""
+    if not rows:
+        return []
+    stdin = [info.hex() + ":" + str(length) for info, length in rows]
+    if width == 32:
+        probe = ('#include "ntx_sha256.c"\n#include "ntx_hmac.c"\n'
+                 f'static const uint8_t kat_prk[32] = {{ {_c_bytes(prk)} }};\n')
+        expand = "(ntx_hkdf_expand(kat_prk, il ? info : NULL, il, L, okm) == 0)"
+        impl, header = "ntx_hkdf.c", "ntx_hkdf.h"
+    else:
+        probe = (HMAC_PROBE_512 % {"call": "kat_hmac", "klen": len(prk), "key": _c_bytes(prk)}
+                 + EXPAND_LOOP_512 % {"fn": "kat_expand"})
+        expand = "kat_expand(info, il, L, okm)"
+        impl, header = "ntx_sha512.c", "ntx_sha512.h"
+    lines = _cc_run(EXPAND_DRIVER_C % {"header": header, "probe": probe, "expand": expand},
+                    [impl], stdin)
+    if len(lines) != len(rows):
+        sys.exit(f"error: the expand driver answered {len(lines)} rows with {len(rows)}")
+    out: list[bytes | None] = []
+    for (info, length), line in zip(rows, lines):
+        line = line.strip()
+        if not line:
+            out.append(None)
+            continue
+        if len(line) != 2 * length:
+            sys.exit(f"error: the expand driver answered info={info.hex()} L={length} with "
+                     f"{len(line) // 2} bytes")
+        out.append(bytes.fromhex(line))
+    return out
+
+
+# --- the C tree's own HMAC and HKDF cases -------------------------------------
+
+# test/t_hmac_sha256.c builds its keys and messages in loops rather than tables, so the rule
+# in the loop is what the emitted case is built from; a fill rule neither of these reads stops
+# the tool instead of falling back to bytes typed in by hand here.
+FILL_CONST_RE = re.compile(
+    r"for\s*\(\s*int\s+(?P<i>\w+)\s*=\s*0;\s*(?P=i)\s*<\s*(?P<n>\d+);\s*(?P=i)\+\+\s*\)\s*"
+    r"(?P<buf>\w+)\s*\[\s*(?P=i)\s*\]\s*=\s*0x(?P<byte>[0-9a-fA-F]{1,2})\s*;")
+FILL_MOD_RE = re.compile(
+    r"for\s*\(\s*int\s+(?P<i>\w+)\s*=\s*0;\s*(?P=i)\s*<\s*(?P<n>\d+);\s*(?P=i)\+\+\s*\)\s*"
+    r"(?P<buf>\w+)\s*\[\s*(?P=i)\s*\]\s*=\s*\(uint8_t\)\s*\(\s*(?P=i)\s*%\s*(?P<mod>\d+)\s*\)"
+    r"\s*\+\s*(?P<base>\d+)\s*;")
+CSTR_RE = re.compile(r'const\s+char\s*\*\s*(?P<name>\w+)\s*=\s*"(?P<lit>[^"]*)"')
+HMAC_CALL_RE = re.compile(
+    r'ntx_hmac_sha256\((?P<args>[^;]*?)\)\s*;\s*hex_to_bytes\(\s*"(?P<hex>[0-9a-fA-F]+)"'
+    r'\s*,\s*exp\s*,\s*32\s*\)\s*;\s*check\(\s*"(?P<name>[^"]+)"', re.S)
+MAC_ROW_RE = re.compile(r"^(\S+)\s+(?P<fields>(?:\S+\s*)+)$")
+
+
+def split_args(text: str) -> list[str]:
+    """A C argument list split at commas of depth zero, ignoring anything inside quotes,
+    parentheses or braces -- `strlen("a, b")` is one argument, not two."""
+    out: list[str] = []
+    depth, quote, current = 0, "", ""
+    for ch in text:
+        if quote:
+            current += ch
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "\"'":
+            quote = ch
+            current += ch
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append(current)
+            current = ""
+            continue
+        current += ch
+    out.append(current)
+    return out
+
+
+def hmac_driver_cases(repo: Path) -> list[tuple[str, bytes, bytes, bytes]]:
+    """(name, key, message, mac) for every case test/t_hmac_sha256.c checks, in driver order.
+
+    `parse_case_table` does not fit: this driver has no `{"path", "name", "hex"}` table, it is
+    a sequence of `ntx_hmac_sha256(key, klen, msg, mlen, out)` calls each followed by the
+    `hex_to_bytes("<hex>", exp, 32)` it is checked against and the `check("name", ...)` that
+    names it."""
+    driver = repo / "test" / "t_hmac_sha256.c"
+    if not driver.is_file():
+        sys.exit(f"error: missing {driver}")
+    text = driver.read_text(encoding="utf-8", errors="replace")
+
+    buffers: dict[str, bytes] = {}
+    for m in FILL_CONST_RE.finditer(text):
+        buffers[m["buf"]] = bytes([int(m["byte"], 16)]) * int(m["n"])
+    for m in FILL_MOD_RE.finditer(text):
+        n, mod, base = int(m["n"]), int(m["mod"]), int(m["base"])
+        buffers[m["buf"]] = bytes(((i % mod) + base) % 256 for i in range(n))
+    strings = dict(CSTR_RE.findall(text))
+
+    def arg(expr: str, length: str) -> bytes:
+        """One call argument: a `uint8_t` buffer filled above, a `const char *`, or a string
+        written inline. The length that goes with it has to agree with what was read."""
+        expr, length = expr.strip(), length.strip()
+        inline = re.fullmatch(r'\(const uint8_t \*\)"([^"]*)"|"([^"]*)"', expr)
+        if inline:
+            return (inline.group(1) or inline.group(2)).encode()
+        sized = re.fullmatch(r"strlen\(\s*(\w+)\s*\)", length)
+        if sized and expr in strings:
+            return strings[sized.group(1)].encode()
+        if expr in buffers:
+            if length.isdigit() and int(length) != len(buffers[expr]):
+                sys.exit(f"error: {driver.name}: {expr} holds {len(buffers[expr])} bytes but "
+                         f"the call passes {length}")
+            return buffers[expr]
+        sys.exit(f"error: {driver.name}: cannot read the {expr!r} argument of an "
+                 f"ntx_hmac_sha256 call; the driver changed shape")
+
+    cases = []
+    for m in HMAC_CALL_RE.finditer(text):
+        parts = split_args(m["args"])
+        if len(parts) != 5 or parts[4].strip() != "out":
+            sys.exit(f"error: {driver.name}: cannot read the arguments of "
+                     f"ntx_hmac_sha256({m['args'].strip()[:60]}); the driver changed shape")
+        key, klen, msg, mlen = (p.strip() for p in parts[:4])
+        cases.append((m["name"], arg(key, klen), arg(msg, mlen), bytes.fromhex(m["hex"])))
+    if not cases:
+        sys.exit(f"error: {driver} has no ntx_hmac_sha256/hex_to_bytes/check triples")
+    return cases
+
+
+def mac_corpus(repo: Path) -> tuple[list[tuple[bytes, bytes, bytes]],
+                                    list[tuple[bytes, bytes, int, bytes]]]:
+    """The `hmac256` and `hkdf` rows of test/vectors/mac/vectors.txt, in file order.
+
+    test/t_mac_kat.c is the C consumer and so defines the shape: whitespace-separated fields,
+    a `-` meaning the empty octet string (its unhex()), and floors of 80 and 50 rows so a
+    truncated corpus fails there. A malformed hex field stops this tool too: the C driver
+    would have exited, and a silently dropped row is a missing edge case, not a smaller
+    corpus. The `tls-prf` and `hmac1` rows the file still carries belong to code deleted with
+    TLS 1.2 and the SHA-1 primitive (see t_mac_kat.c:1), so they are skipped."""
+    path = repo / "test" / "vectors" / "mac" / "vectors.txt"
+    if not path.is_file():
+        sys.exit(f"error: missing {path}")
+    macs: list[tuple[bytes, bytes, bytes]] = []
+    kdfs: list[tuple[bytes, bytes, int, bytes]] = []
+
+    def unhex(field: str, line: int, what: str) -> bytes:
+        if field == "-":
+            return b""
+        try:
+            return bytes.fromhex(field)
+        except ValueError:
+            sys.exit(f"error: {path.name}:{line}: malformed {what} {field[:20]!r}")
+
+    for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        m = MAC_ROW_RE.match(line)
+        if not m:
+            sys.exit(f"error: {path.name}:{lineno}: unparsed row")
+        fields = m["fields"].split()
+        if m[1] == "hmac256":
+            if len(fields) != 3:
+                sys.exit(f"error: {path.name}:{lineno}: hmac256 takes key msg mac")
+            macs.append((unhex(fields[0], lineno, "key"), unhex(fields[1], lineno, "msg"),
+                         unhex(fields[2], lineno, "mac")))
+        elif m[1] == "hkdf":
+            if len(fields) != 4:
+                sys.exit(f"error: {path.name}:{lineno}: hkdf takes prk info L okm")
+            if not fields[2].isdigit():
+                sys.exit(f"error: {path.name}:{lineno}: L is {fields[2]!r}")
+            kdfs.append((unhex(fields[0], lineno, "prk"), unhex(fields[1], lineno, "info"),
+                         int(fields[2]), unhex(fields[3], lineno, "okm")))
+    if len(macs) < 80 or len(kdfs) < 50:
+        sys.exit(f"error: {path.name} has {len(macs)} hmac256 and {len(kdfs)} hkdf rows; "
+                 f"test/t_mac_kat.c needs 80 and 50")
+    return macs, kdfs
+
+
+def hkdf_fixtures(repo: Path) -> dict[str, bytes]:
+    """test/vectors/hkdf/*.expected keyed by stem: the four RFC 5869 A.1 values the C driver
+    test/t_hkdf.c loads at run time instead of embedding, and so their only record in the tree."""
+    out: dict[str, bytes] = {}
+    for f in sorted((repo / "test" / "vectors" / "hkdf").glob("*.expected")):
+        hexed = re.sub(r"[^0-9a-fA-F]", "", f.read_text())
+        if len(hexed) % 2:
+            sys.exit(f"error: {f} is not a hex blob")
+        out[f.stem] = bytes.fromhex(hexed)
+    if len(out) != 4:
+        sys.exit(f"error: test/vectors/hkdf has {len(out)} .expected files, expected 4 "
+                 f"(extract1, expand1, expand1_64, expand1_32noinfo)")
+    return out
+
+
+# RFC 5869 A.1's inputs as test/t_hkdf.c builds them: :49 fills ikm with 22 x 0x0b, :51 fills
+# salt with 00..0c and :77 writes info out as f0..f9.
+IKM_0B = bytes([0x0B]) * 22
+SALT_13 = bytes(range(13))
+INFO_F0 = bytes(range(0xF0, 0xFA))
+
+
+def _ramp(n: int) -> bytes:
+    """n counting bytes from 1, the t_hmac_sha256.c:59 shape without the modulo: no two bytes
+    equal, so a stale T(i-1) or a pad XORed twice cannot hide behind repetition."""
+    return bytes((i % 251) + 1 for i in range(n))
+
+
+def hmac_cases(repo: Path) -> tuple[list[MacVector], list[str]]:
+    """Every HMAC case, with all of its oracles already in agreement (`agree`).
+
+    Width 32 is the C tree's family: the six cases test/t_hmac_sha256.c checks plus all 90
+    `hmac256` rows of test/vectors/mac/vectors.txt, every one recorded by a C driver. Width 64
+    has no C function at all, so it takes the two long-key cases of that driver (80 x 0xaa and
+    131 x ((i % 25) + 1), whose 32-byte MACs are recorded and whose 64-byte MACs are not), the
+    32-byte corpus's nine key lengths against three message lengths, and the 127/128/129-byte
+    keys that straddle SHA-512's 128-byte block -- a family with no C anchor is exactly the
+    family that needs RFC 2104's boundary cases spelled out rather than trusted.
+
+    Inputs are collected before any oracle runs, so the C compiles once per distinct key."""
+    macs, _ = mac_corpus(repo)
+    driver = hmac_driver_cases(repo)
+    wanted: list[tuple[int, bytes, bytes, str, str, bytes | None]] = []
+    seen: set[tuple[int, bytes, bytes]] = set()
+
+    def want(width: int, key: bytes, msg: bytes, name: str, origin: str,
+             recorded: bytes | None) -> None:
+        if (width, key, msg) not in seen:
+            seen.add((width, key, msg))
+            wanted.append((width, key, msg, name, origin, recorded))
+
+    for name, key, msg, value in driver:
+        want(32, key, msg, name, "test/t_hmac_sha256.c", value)
+        if name in ("hmac256-5", "hmac256-6"):
+            # RFC 4231 4.5/4.6 are the same key and message at every width; this driver only
+            # checks the SHA-256 half, so the 64-byte MAC has no recorded value and stands on
+            # the construction, CPython and OpenSSL.
+            want(64, key, msg, f"{name}-sha512", "test/t_hmac_sha256.c (key and message)", None)
+    for i, (key, msg, value) in enumerate(macs, start=1):
+        want(32, key, msg, f"mac-kat-{i}", "test/vectors/mac/vectors.txt", value)
+    for klen in (0, 1, 20, 32, 63, 64, 65, 100, 200):
+        for mlen in (0, 1, 127, 129, 1000):
+            want(64, _ramp(klen), _ramp(mlen), f"sha512-k{klen}m{mlen}",
+                 "gen_vectors.py (SHA-512 key and message boundaries)", None)
+    for klen in (127, 128, 129):
+        for mlen in (0, 128, 129):
+            want(64, _ramp(klen), _ramp(mlen), f"sha512-block{klen}m{mlen}",
+                 "gen_vectors.py (RFC 2104 sec. 3's B = 128 boundary)", None)
+
+    cc = {32: cc_batch_hmac(32, [(k, m) for w, k, m, *_ in wanted if w == 32]),
+          64: cc_batch_hmac(64, [(k, m) for w, k, m, *_ in wanted if w == 64])}
+
+    cases: list[MacVector] = []
+    for width, key, msg, name, origin, recorded in wanted:
+        oracles = {"stdlib": py_hmac(key, msg, width),
+                   "openssl": openssl_hmac(key, msg, width),
+                   "c": cc[width][(key, msg)]}
+        if recorded is not None:
+            oracles["driver"] = recorded
+        case = MacVector(width=width, key=key, msg=msg,
+                         want=recorded if recorded is not None else oracles["c"],
+                         name=name, origin=origin, oracles=oracles)
+        agree(case)
+        cases.append(case)
+    notes = [
+        "HMAC is RFC 2104 sec. 2: ipad 0x36, opad 0x5c, a key longer than the block hashed first.",
+        "width 32: the c oracle is ntx_hmac_sha256 from src/crypto, and every value is recorded",
+        "  by a C driver (test/t_hmac_sha256.c, test/vectors/mac/vectors.txt).",
+        "width 64: src/crypto has no HMAC-SHA-512, so the c oracle is RFC 2104 sec. 2 written in",
+        "  the throwaway driver over ntx_sha512_oneshot, while stdlib (hmac/hashlib) and openssl",
+        "  are two opinions that are not that construction. No 64-byte MAC here is C-recorded.",
+    ]
+    return cases, notes
+
+
+def hkdf_cases(repo: Path) -> tuple[list[KdfVector], list[str]]:
+    """The HKDF cases: the end-to-end `HkdfKat`s, the PRK-in-hand `ExpandKat`s, and the
+    lengths `expand` must refuse (that last family is `expand_rejects`, not this function).
+    `agree` has checked every emitted row against three oracles.
+
+    The kinds are one function because they are one RFC: the end-to-end rows are what a
+    consumer calls, the expand rows are what test/vectors/mac/vectors.txt records (prk in
+    hand, which no Extract of anything produces), and extract rows are sec. 2.2 on its own.
+
+    Inputs are collected before any oracle runs, so the C compiles once per distinct key."""
+    _, rows = mac_corpus(repo)
+    fx = hkdf_fixtures(repo)
+    wanted: list[KdfVector] = []
+    seen: set[tuple[str, int, bytes, bytes, bytes, int]] = set()
+
+    def want(kind: str, width: int, key: bytes, msg: bytes, info: bytes, name: str,
+             origin: str, *, recorded: bytes | None = None, length: int = 0,
+             pair: tuple[bytes, bytes] | None = None) -> None:
+        length = length or (len(recorded) if recorded else 0)
+        if (kind, width, key, msg, info, length) in seen:
+            return
+        seen.add((kind, width, key, msg, info, length))
+        wanted.append(KdfVector(kind=kind, width=width, key=key, msg=msg, info=info,
+                                want=b"", name=name, origin=origin, oracles={}, pair=pair,
+                                length=length, recorded=recorded or b""))
+
+    # RFC 5869 A.1, the case test/t_hkdf.c drives against test/vectors/hkdf/*.expected.
+    want("extract", 32, SALT_13, IKM_0B, b"", "rfc5869-a1-extract", "test/vectors/hkdf",
+         recorded=fx["extract1"])
+    for name, length, info, okm in (
+            ("rfc5869-a1-l42", 42, INFO_F0, fx["expand1"]),
+            ("rfc5869-a1-l64", 64, INFO_F0, fx["expand1_64"]),
+            ("rfc5869-a1-l32-noinfo", 32, b"", fx["expand1_32noinfo"])):
+        want("hkdf", 32, SALT_13, IKM_0B, info, name, "test/vectors/hkdf", recorded=okm)
+
+    # The 60 `hkdf` rows: prk in hand, L from 1 to 255 * 32, info 0, 1, 10, 100 or 300 bytes.
+    # The three lengths of several kilobytes are kept once each instead of five times -- those
+    # rows differ only in prk and info, and test/t_mac_kat.c still runs all sixty of them.
+    long_seen: set[int] = set()
+    for i, (prk, info, length, okm) in enumerate(rows, start=1):
+        if length > 500:
+            if length in long_seen:
+                continue
+            long_seen.add(length)
+        want("expand", 32, prk, b"", info, f"mac-kat-expand-{i}",
+             "test/vectors/mac/vectors.txt", recorded=okm, length=length)
+
+    # RFC 5869 sec. 2 at HashLen = 64, and at 32 for the shapes the fixture set does not
+    # cover: an absent salt, a salt over the block, an empty ikm, a 300-byte info, and outputs
+    # of exactly one block, two blocks, three blocks and the 255-block ceiling.
+    # One block, two blocks, three, and the 255-block ceiling. The ceiling is a single row:
+    # 16320 okm bytes is ~100 KB of generated source, and the ceiling with a non-empty info is
+    # covered at width 32 by test/vectors/mac/vectors.txt, whose 8160-byte row is recorded.
+    for length, infos in ((1, (b"", INFO_F0, _ramp(300))),
+                          (63, (b"", INFO_F0, _ramp(300))),
+                          (64, (b"", INFO_F0, _ramp(300))),
+                          (65, (b"", INFO_F0, _ramp(300))),
+                          (128, (b"", INFO_F0, _ramp(300))),
+                          (129, (b"", INFO_F0, _ramp(300))),
+                          (1000, (b"", INFO_F0)),
+                          (EXPAND_BLOCKS * 64, (b"",))):
+        for info in infos:
+            want("expand", 64, py_hmac(SALT_13, IKM_0B, 64), b"", info,
+                 f"sha512-expand-l{length}i{len(info)}",
+                 "gen_vectors.py (RFC 5869 sec. 2.3 boundaries at HashLen = 64)",
+                 length=length, pair=(SALT_13, IKM_0B))
+    for length in (1, 42, 80, 64, 65, 129, 1000):
+        for salt, ikm, info in ((SALT_13, IKM_0B, INFO_F0), (b"", IKM_0B, b""),
+                                (_ramp(129), IKM_0B, INFO_F0), (SALT_13, b"", INFO_F0)):
+            want("hkdf", 64, salt, ikm, info,
+                 f"sha512-hkdf-s{len(salt)}k{len(ikm)}i{len(info)}-l{length}",
+                 "gen_vectors.py (RFC 5869 sec. 2 at HashLen = 64)", length=length)
+    for length in (1, 42, 80, 64, 65, 129):
+        for salt, ikm, info in ((SALT_13, IKM_0B, INFO_F0), (b"", IKM_0B, b""),
+                                (_ramp(65), IKM_0B, INFO_F0), (SALT_13, _ramp(1000),
+                                                               _ramp(300))):
+            want("hkdf", 32, salt, ikm, info,
+                 f"sha256-hkdf-s{len(salt)}k{len(ikm)}i{len(info)}-l{length}",
+                 "gen_vectors.py (RFC 5869 sec. 2 at HashLen = 32)", length=length)
+    for salt in (SALT_13, b"", _ramp(64), _ramp(65)):
+        want("extract", 32, salt, IKM_0B, b"", f"sha256-extract-s{len(salt)}",
+             "gen_vectors.py (RFC 5869 sec. 2.2 at HashLen = 32)")
+    for salt in (SALT_13, b"", _ramp(128), _ramp(129)):
+        want("extract", 64, salt, IKM_0B, b"", f"sha512-extract-s{len(salt)}",
+             "gen_vectors.py (RFC 5869 sec. 2.2 at HashLen = 64)")
+
+    # One compile per distinct key: every Extract row shares its salt's batch, and every
+    # Expand row shares a driver run per prk, because that driver loops over its stdin rows.
+    extracts: dict[tuple[int, bytes, bytes], bytes] = {}
+    for width in (32, 64):
+        # Every Extract the rows need, not only the rows of kind "extract": an end-to-end row
+        # runs sec. 2.2 before sec. 2.3, so its (salt, ikm) has to be in the batch too.
+        pairs = [(case.key, case.msg) for case in wanted
+                 if case.kind in ("extract", "hkdf") and case.width == width]
+        for (salt, ikm), mac in cc_batch_hmac(width, pairs, extract=True).items():
+            extracts[(width, salt, ikm)] = mac
+
+    def prk_of(case: KdfVector) -> bytes:
+        """The key the T(i) chain runs under: the row's own prk, or Extract(salt, ikm).
+
+        Keyed by the pair, not the salt: three rows share SALT_13 and differ only in ikm, and
+        taking the batch's first answer for all of them makes every one of them derive from the
+        same PRK. `openssl` is the oracle that catches it."""
+        return case.key if case.kind == "expand" else extracts[(case.width, case.key, case.msg)]
+
+    by_prk: dict[tuple[int, bytes], list[tuple[bytes, int]]] = {}
+    for case in wanted:
+        if case.kind in ("expand", "hkdf"):
+            by_prk.setdefault((case.width, prk_of(case)), []).append((case.info, case.length))
+    expands: dict[bytes, dict[tuple[bytes, int], bytes]] = {}
+    for (width, prk), group in by_prk.items():
+        rows = list(dict.fromkeys(group))
+        expands[prk] = dict(zip(rows, cc_expand(prk, rows, width)))
+
+    cases: list[KdfVector] = []
+    for case in wanted:
+        oracles: dict[str, bytes] = {}
+        if case.recorded:
+            oracles["driver"] = case.recorded
+        if case.kind == "extract":
+            c = extracts[(case.width, case.key, case.msg)]
+            oracles.update(stdlib=py_hmac(case.key, case.msg, case.width), c=c,
+                           openssl=openssl_hmac(case.key, case.msg, case.width))
+            emitted = case.recorded or c
+        else:
+            prk = prk_of(case)
+            std = py_hkdf_expand(prk, case.info, case.length, case.width)
+            if std is None:
+                sys.exit(f"error: {case.origin}: {case.name}: the Python oracle refused a row "
+                         f"that asks for {case.length} bytes")
+            got = expands[prk][(case.info, case.length)]
+            if got is None:
+                sys.exit(f"error: {case.origin}: {case.name}: the C expand refused a row that "
+                         f"asks for {case.length} bytes")
+            oracles.update(stdlib=std, c=got)
+            salt, ikm = ((case.key, case.msg) if case.kind == "hkdf"
+                         else (case.pair or (b"", b"")))
+            if salt or ikm:
+                oracles["openssl"] = openssl_hkdf(salt, ikm, case.info, case.length,
+                                                  case.width)
+            emitted = case.recorded or got
+        filled = replace(case, want=emitted, oracles=oracles)
+        agree(filled)
+        cases.append(filled)
+
+    notes = [
+        "HKDF is RFC 5869 sec. 2: Extract = HMAC(salt, ikm) (sec. 2.2), and Expand = T(1) ++",
+        "T(2) ++ ... truncated to len, where T(i) = HMAC(prk, T(i-1) ++ info ++ u8(i)) and",
+        "T(0) = [] (sec. 2.3), for 1 <= len <= 255 * HashLen. A.1 is the extract1/expand1",
+        "fixture set, A.2 the no-salt no-info shape and A.3 the 100-byte ikm; the 48-byte",
+        "HKDF384_* values in test/t_hkdf384.c are SHA-384 and belong to no case here.",
+        "width 32: the c oracle is ntx_hkdf_extract and ntx_hkdf_expand from src/crypto, and the",
+        "  mac-kat-expand rows are recorded by test/vectors/mac/vectors.txt.",
+        "width 64: src/crypto has no SHA-512-width HKDF, so its c oracle is the T(i) chain in the",
+        "  throwaway driver over the RFC 2104 sec. 2 probe written there. Only a row whose prk is",
+        "  the Extract of a known (salt, ikm) can also be put to `openssl kdf`, which does",
+        "  extract and expand together and no more; for the expand rows that pair is the A.1 one.",
+        "An empty salt needs no special case: HMAC zero-pads a short key, which is RFC 5869's",
+        "all-zero salt and what src/crypto/ntx_hkdf.c:9 spells out by hand.",
+    ]
+    return cases, notes
+
+
+def expand_rejects(repo: Path) -> tuple[list[KdfVector], list[str]]:
+    """The lengths `expand` must refuse, and what the rest of the world says about them.
+
+    test/t_mac_kat.c:78 already pins SHA-256's side of this -- 255 * 32 works, 255 * 32 + 1 and
+    0 return -1 -- so at width 32 the C function itself has to refuse each row here, and a
+    Rattle contract that accepted either would be alone. At width 64 there is no C function to
+    refuse, so the rows stand on the driver's limit and the Python one; `agree` is not used,
+    because a refused call has no output for oracles to agree about."""
+    out: list[KdfVector] = []
+    for width in (32, 64):
+        prk = bytes([1]) * width if width == 32 else py_hmac(SALT_13, IKM_0B, 64)
+        rows = [(b"", 0), (INFO_F0, 0), (b"", EXPAND_BLOCKS * width + 1),
+                (_ramp(300), EXPAND_BLOCKS * width + 1)]
+        refused = cc_expand(prk, rows, width)
+        for (info, length), got in zip(rows, refused):
+            if got is not None:
+                sys.exit(f"error: width {width}: the C expand answered L={length} with "
+                         f"{len(got)} bytes; the contract being emitted says None")
+            if py_hkdf_expand(prk, info, length, width) is not None:
+                sys.exit(f"error: width {width}: the Python oracle accepted L={length}")
+            out.append(KdfVector(kind="reject", width=width, key=prk, msg=b"", info=info,
+                                 want=b"", name=f"reject-{width}-l{length}i{len(info)}",
+                                 origin=("test/t_mac_kat.c (HKDF-Expand limits)" if width == 32
+                                         else "RFC 5869 sec. 2.3 (no C implementation at this "
+                                              "width)"),
+                                 oracles={}, length=length))
+    notes = [
+        "expand returns None outside 1 <= len <= 255 * HashLen, both ends of that range, and for",
+        "a prk that is not HashLen bytes: src/crypto/ntx_hkdf.c takes prk as uint8_t[HashLen] and",
+        "would read past the end of a shorter one, so refusing is the only total reading of it.",
+    ]
+    return out, notes
+
+
+def hmac_case(label: str, key: bytes, msg: bytes, want: bytes) -> tuple[str, str]:
+    body = (
+        "HmacKat {\n"
+        f"     key: {byte_literal(key, ' ')},\n"
+        f"     msg: {byte_literal(msg, ' ')},\n"
+        f"     want: {byte_literal(want, ' ')},\n"
+        "    }"
+    )
+    return label, body
+
+
+def hkdf_case(label: str, salt: bytes, ikm: bytes, info: bytes, okm: bytes) -> tuple[str, str]:
+    body = (
+        "HkdfKat {\n"
+        f"     salt: {byte_literal(salt, ' ')},\n"
+        f"     ikm: {byte_literal(ikm, ' ')},\n"
+        f"     info: {byte_literal(info, ' ')},\n"
+        f"     okm: {byte_literal(okm, ' ')},\n"
+        "    }"
+    )
+    return label, body
+
+
+def expand_case(label: str, prk: bytes, info: bytes, okm: bytes) -> tuple[str, str]:
+    body = (
+        "ExpandKat {\n"
+        f"     prk: {byte_literal(prk, ' ')},\n"
+        f"     info: {byte_literal(info, ' ')},\n"
+        f"     okm: {byte_literal(okm, ' ')},\n"
+        "    }"
+    )
+    return label, body
+
+
+def extract_case(label: str, salt: bytes, ikm: bytes, prk: bytes) -> tuple[str, str]:
+    body = (
+        "ExtractKat {\n"
+        f"     salt: {byte_literal(salt, ' ')},\n"
+        f"     ikm: {byte_literal(ikm, ' ')},\n"
+        f"     prk: {byte_literal(prk, ' ')},\n"
+        "    }"
+    )
+    return label, body
+
+def reject_case(label: str, prk: bytes, info: bytes, length: int) -> tuple[str, str]:
+    body = (
+        "Reject {\n"
+        f"     prk: {byte_literal(prk, ' ')},\n"
+        f"     info: {byte_literal(info, ' ')},\n"
+        f"     len: {length},\n"
+        "    }"
+    )
+    return label, body
+
+
+def const_entries(text: str, const: str, struct: str, slices: list[str],
+                  ints: list[str] = ()) -> list[tuple[bytes | int, ...]]:
+    """The rows of one generated `pub const NAME: &[Struct] = &[ ... ];`, in file order.
+
+    The inverse of the `*_case` renderers above, and the check's read of the emitted file.
+    Slicing on the const's own name is what makes the check test the name the Rattle test
+    writes: a missing or empty const is an error, not a smaller set of cases. `byte_literal`
+    never nests a bracket, so one `\\[..\\]` per field name is enough and `rt_bytes` handles
+    both of its forms; the struct's own declaration is skipped by the `pub ` test below."""
+    m = re.search(rf"pub const {const}: &\[{struct}\] = &\[(.*?)\n\];", text, re.S)
+    if not m:
+        sys.exit(f"error: the generated file has no {const}: &[{struct}]")
+    out: list[tuple[bytes | int, ...]] = []
+    for body in re.findall(rf"\b{struct}\s*\{{([^{{}}]*)\}}", m.group(1), re.S):
+        if "pub " in body:  # the `pub struct HmacKat { pub key: .. }` declaration
+            continue
+        row: list[bytes | int] = []
+        for field in list(slices) + list(ints):
+            if field in ints:
+                hit = re.search(rf"\b{field}:\s*(\d+)", body)
+                if not hit:
+                    sys.exit(f"error: a {const} row has no {field}")
+                row.append(int(hit.group(1)))
+                continue
+            hit = re.search(rf"\b{field}:\s*&?\[([^\]]*)\]", body, re.S)
+            if not hit:
+                sys.exit(f"error: a {const} row has no {field} field")
+            row.append(rt_bytes(hit.group(1)))
+        out.append(tuple(row))
+    if not out:
+        sys.exit(f"error: {const} is empty")
+    return out
+
+
+def extract_hmac(repo: Path) -> tuple[list[Block], list[str]]:
+    cases, notes = hmac_cases(repo)
+    blocks: list[Block] = []
+    for width in (32, 64):
+        at = [c for c in cases if c.width == width]
+        if not at:
+            sys.exit(f"error: no HMAC-{HMAC_NAME[width]} cases")
+        blocks.append(Block(HMAC_STRUCT, "HmacKat", f"HMAC_{HMAC_NAME[width].upper()}_KATS",
+                            [hmac_case(c.name, c.key, c.msg, c.want) for c in at]))
+    return blocks, [
+        "test/t_hmac_sha256.c",
+        "test/vectors/mac/vectors.txt",
+        "src/crypto/ntx_hmac.c",
+        "src/crypto/ntx_sha512.c",
+        "hmac/hashlib (CPython), openssl mac",
+    ], notes
+
+
+def extract_hkdf(repo: Path) -> tuple[list[Block], list[str]]:
+    cases, notes = hkdf_cases(repo)
+    rejects, rnotes = expand_rejects(repo)
+    blocks: list[Block] = []
+    for width in (32, 64):
+        tag = HMAC_NAME[width].upper()
+        end = [c for c in cases if c.width == width and c.kind == "hkdf"]
+        extract = [c for c in cases if c.width == width and c.kind == "extract"]
+        expand = [c for c in cases if c.width == width and c.kind == "expand"]
+        refused = [c for c in rejects if c.width == width]
+        if not (end and extract and expand and refused):
+            sys.exit(f"error: HKDF-{tag} is missing end-to-end, extract, expand or rejection "
+                     f"cases")
+        blocks += [
+            Block(EXTRACT_STRUCT, "ExtractKat", f"EXTRACT_{tag}_KATS",
+                  [extract_case(c.name, c.key, c.msg, c.want) for c in extract]),
+            Block(HKDF_STRUCT, "HkdfKat", f"HKDF_{tag}_KATS",
+                  [hkdf_case(c.name, c.key, c.msg, c.info, c.want) for c in end]),
+            Block(EXPAND_STRUCT, "ExpandKat", f"EXPAND_{tag}_KATS",
+                  [expand_case(c.name, c.key, c.info, c.want) for c in expand]),
+            Block(REJECT_STRUCT, "Reject", f"EXPAND_{tag}_REJECTS",
+                  [reject_case(c.name, c.key, c.info, c.length) for c in refused]),
+        ]
+    return blocks, [
+        "test/t_hkdf.c",
+        "test/vectors/hkdf/*.expected",
+        "test/vectors/mac/vectors.txt",
+        "src/crypto/ntx_hkdf.c",
+        "src/crypto/ntx_sha512.c",
+        "hmac/hashlib (CPython), openssl kdf",
+    ], notes + rnotes
+
+
+def check_hmac(repo: Path, rt: Path) -> int:
+    if not rt.is_file():
+        sys.exit(f"error: {rt} missing -- run without --check first")
+    text = rt.read_text(encoding="utf-8")
+    cases, _ = hmac_cases(repo)
+    fails = 0
+    for width in (32, 64):
+        const = f"HMAC_{HMAC_NAME[width].upper()}_KATS"
+        parsed = const_entries(text, const, "HmacKat", ["key", "msg", "want"])
+        at = [c for c in cases if c.width == width]
+        if len(parsed) != len(at):
+            print(f"FAIL {const}: {len(parsed)} rows, {len(at)} cases")
+            return 1
+        for got, case in zip(parsed, at):
+            if got != (case.key, case.msg, case.want):
+                fails += 1
+                print(f"FAIL {const}/{case.name}: the file and the oracles disagree")
+            if len(got[2]) != width:
+                fails += 1
+                print(f"FAIL {const}/{case.name}: a {len(got[2])}-byte want in a "
+                      f"{width}-byte const")
+    keys = {len(c.key) for c in cases if c.width == 32}
+    for need in (0, 1, 20, 63, 64, 65, 80, 100, 131, 200):
+        if need not in keys:
+            fails += 1
+            print(f"FAIL no HMAC-SHA-256 case with a {need}-byte key")
+    # The message lengths that straddle each width's block, so a padding bug cannot hide in
+    # the one width the other does not already cover.
+    for width, need in ((32, (0, 1, 55, 56, 63, 64, 65, 119, 120, 1000)),
+                        (64, (0, 1, 127, 128, 129, 1000))):
+        msgs = {len(c.msg) for c in cases if c.width == width}
+        for n in need:
+            if n not in msgs:
+                fails += 1
+                print(f"FAIL width {width}: no case with a {n}-byte message")
+    print(f"{len(cases)} cases, {fails} failure(s)")
+    return 1 if fails else 0
+
+
+def check_hkdf(repo: Path, rt: Path) -> int:
+    if not rt.is_file():
+        sys.exit(f"error: {rt} missing -- run without --check first")
+    text = rt.read_text(encoding="utf-8")
+    cases, _ = hkdf_cases(repo)
+    rejects, _ = expand_rejects(repo)
+    fails = 0
+
+    for struct, kind, slices, pick, prefix in (
+            ("ExtractKat", "extract", ["salt", "ikm", "prk"],
+             lambda c: (c.key, c.msg, c.want), "EXTRACT"),
+            ("HkdfKat", "hkdf", ["salt", "ikm", "info", "okm"],
+             lambda c: (c.key, c.msg, c.info, c.want), "HKDF"),
+            ("ExpandKat", "expand", ["prk", "info", "okm"],
+             lambda c: (c.key, c.info, c.want), "EXPAND")):
+        for width in (32, 64):
+            const = f"{prefix}_{HMAC_NAME[width].upper()}_KATS"
+            parsed = const_entries(text, const, struct, slices)
+            at = [c for c in cases if c.kind == kind and c.width == width]
+            if len(parsed) != len(at):
+                print(f"FAIL {const}: {len(parsed)} rows, {len(at)} cases")
+                return 1
+            for got, case in zip(parsed, at):
+                if got != pick(case):
+                    fails += 1
+                    print(f"FAIL {const}/{case.name}: the file and the oracles disagree")
+                if kind == "extract" and len(got[2]) != width:
+                    fails += 1
+                    print(f"FAIL {const}/{case.name}: a {len(got[2])}-byte prk for HashLen "
+                          f"{width}")
+
+    for width in (32, 64):
+        const = f"EXPAND_{HMAC_NAME[width].upper()}_REJECTS"
+        parsed = const_entries(text, const, "Reject", ["prk", "info"], ["len"])
+        at = [c for c in rejects if c.width == width]
+        if len(parsed) != len(at):
+            print(f"FAIL {const}: {len(parsed)} rows, {len(at)} refusals expected")
+            return 1
+        for got, case in zip(parsed, at):
+            if got != (case.key, case.info, case.length):
+                fails += 1
+                print(f"FAIL {const}/{case.name}: the file says len={got[2]}")
+        lens = [c.length for c in at]
+        for need in (0, EXPAND_BLOCKS * width + 1):
+            if need not in lens:
+                fails += 1
+                print(f"FAIL {const}: nothing refuses len={need}")
+
+    # The edges the plan asks for, by name rather than by count: an expand row at one block,
+    # two blocks and the 255-block ceiling, and at least one truncated final block.
+    for width in (32, 64):
+        okm = [len(c.want) for c in cases if c.kind == "expand" and c.width == width]
+        if 1 not in okm:
+            fails += 1
+            print(f"FAIL width {width}: no expand case at len=1")
+        have = {(n + width - 1) // width for n in okm}
+        if not {1, 2, EXPAND_BLOCKS} <= have:
+            fails += 1
+            print(f"FAIL width {width}: expand is not exercised at one block, two blocks and "
+                  f"the ceiling (block counts seen: {sorted(have)})")
+        if not any(n % width for n in okm):
+            fails += 1
+            print(f"FAIL width {width}: every okm is a whole number of blocks, so the "
+                  f"truncation of the last one is never checked")
+        salts = {len(c.key) for c in cases if c.kind == "extract" and c.width == width}
+        for need in (0, 13, 129 if width == 64 else 65):
+            if need not in salts:
+                fails += 1
+                print(f"FAIL width {width}: no extract case with a {need}-byte salt "
+                      f"(salts seen: {sorted(salts)})")
+    print(f"{len(cases) + len(rejects)} cases ({len(rejects)} refusals), {fails} failure(s)")
+    return 1 if fails else 0
+
+
 FAMILIES: dict[str, Callable[[Path], Any]] = {
     "sha1": extract_sha1,
     "sha256": extract_sha256,
     "sha512": extract_sha512,
     "sha3": extract_sha3,
-    # Tasks 6-14 add: hmac, hkdf, bencode, magnet,
+    "hmac": extract_hmac,
+    "hkdf": extract_hkdf,
+    # Tasks 7-14 add: bencode, magnet,
     # torrent, bep52, ... — one function + one entry here, see EXTENSION POINT.
 }
 
@@ -1365,11 +2466,11 @@ CHECKS: dict[str, Callable[[Path, Path], int]] = {
     "sha256": check_sha256,
     "sha512": check_sha512,
     "sha3": check_sha3,
+    "hmac": check_hmac,
+    "hkdf": check_hkdf,
 }
 
-
 # --- main -------------------------------------------------------------------
-
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Extract C KAT vectors into Rattle source.")
@@ -1392,7 +2493,6 @@ def main(argv: list[str] | None = None) -> int:
     total = sum(len(b.items) for b in blocks)
     print(f"wrote {rt.relative_to(REPO_ROOT)} ({total} cases)")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

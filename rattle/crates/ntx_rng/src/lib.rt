@@ -1,0 +1,41 @@
+#![targets("x86_64-linux")]
+
+#[cfg(test)]
+mod tests;
+
+/// Fills `buffer` from the kernel's random source: one `getrandom(2)` with no flags, asked for
+/// `buffer.len()` bytes. The wrapper is deliberately thin -- two statements over
+/// `std::os::linux::getrandom` (library/std/src/os/linux.rt:2584) -- because everything about
+/// this crate has to stay provable, and the one thing no contract can say about random bytes is
+/// what they are.
+///
+/// `Some(())` means the syscall reported writing every byte; `None` is any other answer, which is
+/// how this says "no randomness" without panicking. An empty buffer is answered without the
+/// syscall at all: asking for nothing is already satisfied, and `getrandom`'s own contract
+/// requires a non-empty buffer (library/std/src/os/linux.rt:2585).
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn fill(buffer: &mut [u8]) -> Option<()>
+    ensures empty { length buffer.old ≡ 0 → result ≢ None }
+    ensures some {
+        0 < length buffer.old → result ≢ None →
+            specs.filled buffer.old buffer.new (length buffer.old)
+    }
+{
+    if buffer.len() == 0 {
+        return Some(());
+    }
+
+    // The length is read before the call: the syscall is allowed to write every byte of the
+    // buffer, and the answer is compared against what was asked for, not against whatever the
+    // slice looks like afterwards.
+    let asked = buffer.len();
+    prove! { 0 < length buffer.old };
+    let got = std::os::linux::getrandom(buffer, 0);
+    if got == asked as isize {
+        Some(())
+    } else {
+        None
+    }
+}

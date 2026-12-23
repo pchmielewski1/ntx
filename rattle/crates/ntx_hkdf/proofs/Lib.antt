@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_hkdf.specs use
+    chain, chain_256, chain_512, expand, expand_256, expand_512, extract, extract_256, extract_512, t_of
+from Rattle.ntx_hmac.specs use hmac, hmac_sha256 as mac256, hmac_sha512 as mac512
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌,
+    ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_same, at_set_other, at_take, drop_next, has_some,
+    take_next
+from native.List use
+    drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or,
+    get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-take, length-append,
+    length-drop, length-replicate, length-take, length-take_of_le, lengths, replicate,
+    take-append, take-append-drop, take_of_length-le, take-length, take-replicate, take-suc,
+    take-take
+from native.Nat use
+    div-add-mod, div-le_self, div-lt_iff_lt-mul, le-div_iff_mul-le, le-min, min-le_left,
+    min-le_right, min_comm, mod-add-div, mod-eq_of_lt, mod-lt, suc-min-suc, zero-min, min-zero
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- the spec's own facts ---------------------------------------------------
+
+-- §2.3's two defining equations, handed to the kernel as rules. `t_of` and `chain` are recursive
+-- definitions, so a goal about round `suc i` only reaches the round's body through these.
+
+pub t_of-zero : (mac : List ℕ → List ℕ → List ℕ) (prk info : List ℕ) → t_of mac prk info zero ≡ []
+unfolding t_of
+t_of-zero _ _ _ = refl
+
+pub t_of-suc : (mac : List ℕ → List ℕ → List ℕ) (prk info : List ℕ) (i : ℕ) →
+    t_of mac prk info (suc i) ≡ mac prk (t_of mac prk info i ++ info ++ [ suc i % 256 ])
+unfolding t_of
+t_of-suc _ _ _ _ = refl
+
+pub chain-zero : (mac : List ℕ → List ℕ → List ℕ) (prk info : List ℕ) → chain mac prk info zero ≡ []
+unfolding chain
+chain-zero _ _ _ = refl
+
+pub chain-suc : (mac : List ℕ → List ℕ → List ℕ) (prk info : List ℕ) (i : ℕ) →
+    chain mac prk info (suc i) ≡ chain mac prk info i ++ t_of mac prk info (suc i)
+unfolding chain
+chain-suc _ _ _ _ = refl
+
+-- Taking no more than a list has is taking everything: `prefix` stops at `min want (length src)`
+-- and its contract has to say it stopped at `want`.
+pub take-of_min : (want : ℕ) (src : List ℕ) → take (min want (length src)) src ≡ take want src
+take-of_min want src =
+  sym (take-take want (length src) src) ∙ ap (λ k. take want k) (take-length src)
+
+pub ruleset default_tactic =
+  (auto, with_elements, with_lists, with_powers, append-nil, append_assoc, elements, lengths,
+   at_take, take_next, drop_next, drop-take, at_set, at_set_same, at_set_other, at_bound,
+   get_or-append, get_or-append_right, get_or-take, get_or-drop, get_or-replicate, length-append,
+   length-replicate, length-take, length-take_of_le, take-append, take-append-drop,
+   take_of_length-le, take-length, take-replicate, take-suc, take-take, take-of_min, ext_get_or,
+   get_elem?-eq-get_or, get_elem?-eq-none, t_of-zero, t_of-suc, chain-zero, chain-suc,
+   le-min, min-le_left, min-le_right, min_comm, suc-min-suc, zero-min, min-zero, div-add-mod,
+   mod-add-div, mod-eq_of_lt, mod-lt, div-le_self, div-lt_iff_lt-mul, le-div_iff_mul-le)

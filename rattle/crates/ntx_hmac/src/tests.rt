@@ -1,0 +1,70 @@
+use crate::{sha256, sha512};
+use testdata::hmac::{HMAC_SHA256_KATS, HMAC_SHA512_KATS};
+
+/// Every HMAC-SHA-256 vector rattle/tools/gen_vectors.py took from test/t_hmac_sha256.c and the
+/// `hmac256` rows of test/vectors/mac/vectors.txt: keys of 0, 1, 20, 32, 63, 64, 65, 80, 100,
+/// 131 and 200 bytes, so both sides of §2's "longer than the block" line and the line itself,
+/// and empty and non-block-multiple messages. A swapped ipad/opad, or a key hashed when it
+/// should only be padded, fails here.
+#[test]
+fn sha256_matches_the_c_tree() {
+    for kat in HMAC_SHA256_KATS {
+        assert!(&sha256(kat.key, kat.msg)[..] == kat.want);
+    }
+}
+
+/// The same family at SHA-512's 128-byte block. The C tree has no HMAC-SHA-512, so what makes
+/// this a test and not a tautology is how the file's values were obtained: the construction in
+/// the generator's throwaway C driver, CPython's `hmac` and `openssl mac` all had to agree
+/// before a row was written. Keys straddle 128 (127, 128, 129, 200) and messages straddle it
+/// (0, 1, 127, 128, 129, 1000).
+#[test]
+fn sha512_matches_the_three_oracles() {
+    for kat in HMAC_SHA512_KATS {
+        assert!(&sha512(kat.key, kat.msg)[..] == kat.want);
+    }
+}
+
+/// The driver's own first two cases, spelled out. test/t_hmac_sha256.c:28 asks for 20 x 0x0b
+/// over "Hi There" and records :30's MAC, and :53 asks for 80 x 0xaa over the long-key message
+/// and records :55's; the 64-byte value below is the same key and message at SHA-512, which is
+/// the row that makes the long-key branch visible at the width the C tree does not implement.
+#[test]
+fn the_two_cases_the_driver_names() {
+    let key0b: [u8; 20] = [0x0b; 20];
+    assert!(sha256(&key0b, b"Hi There") == [
+        0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b, 0xf1,
+        0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c, 0x2e, 0x32,
+        0xcf, 0xf7,
+    ]);
+
+    let keyaa80: [u8; 80] = [0xaa; 80];
+    assert!(sha256(&keyaa80, b"Test Using Larger Than Block-Size Key - Hash Key First") == [
+        0x69, 0x53, 0x02, 0x5e, 0xd9, 0x6f, 0x0c, 0x09, 0xf8, 0x0a, 0x96, 0xf7, 0x8e, 0x65, 0x38,
+        0xdb, 0xe2, 0xe7, 0xb8, 0x20, 0xe3, 0xdd, 0x97, 0x0e, 0x7d, 0xdd, 0x39, 0x09, 0x1b, 0x32,
+        0x35, 0x2f,
+    ]);
+    assert!(sha512(&keyaa80, b"Test Using Larger Than Block-Size Key - Hash Key First") == [
+        0x13, 0x2c, 0x9e, 0xbc, 0x32, 0x53, 0x10, 0x71, 0xf6, 0xc4, 0xd9, 0xe8, 0x84, 0x22, 0x91,
+        0xe9, 0x40, 0x3e, 0x59, 0x40, 0xf8, 0x13, 0x17, 0x0a, 0x3b, 0xa3, 0xa0, 0xdd, 0x6c, 0x05,
+        0x5c, 0x8b, 0x8c, 0xa5, 0x87, 0xb2, 0x4c, 0x56, 0xc4, 0x7f, 0x3c, 0x1f, 0x2f, 0xb8, 0xee,
+        0x8f, 0x9f, 0xbc, 0x8d, 0x92, 0xde, 0xed, 0x0f, 0x83, 0x42, 0x6b, 0xe3, 0xe8, 0xa2, 0xe9,
+        0x05, 0x67, 0x78, 0xb3,
+    ]);
+}
+
+/// A MAC is not a function of the message alone, and not a function of the key alone: the two
+/// half-empty pairs below are each other's mirror image, and both differ from the MAC of the
+/// empty pair. This is where a `keyed` that ignored `key`, or an `xored` that dropped the
+/// message, would still pass the vector files.
+#[test]
+fn key_and_message_both_matter() {
+    let key: [u8; 16] = [0x0a; 16];
+    let msg: [u8; 16] = [0x0b; 16];
+    assert!(sha256(&key, &[]) != sha256(&key, &msg));
+    assert!(sha256(&[], &msg) != sha256(&key, &msg));
+    assert!(sha256(&[], &[]) != sha256(&key, &msg));
+    assert!(sha512(&key, &[]) != sha512(&key, &msg));
+    assert!(sha512(&[], &msg) != sha512(&key, &msg));
+    assert!(sha512(&key, &msg) != sha512(&msg, &key));
+}

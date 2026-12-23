@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "ntx_hkdf",
+    deps = [
+        "@rattle//library/std",
+        "//crates/ntx_hmac",
+        "//crates/ntx_sha256",
+        "//crates/ntx_sha512",
+    ],
+    test_deps = [
+        "//testdata",
+    ],
+)
+
+rattle_test(
+    name = "ntx_hkdf_test",
+    crate = ":ntx_hkdf",
+)

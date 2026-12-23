@@ -1,0 +1,47 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_hmac.specs use hmac, hmac_sha256, hmac_sha512, keyed, xor_byte
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_same, at_set_other, at_take, drop_next, has_some,
+    take_next
+from native.List use
+    drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or,
+    get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-take, length-append,
+    length-drop, length-replicate, length-take, length-take_of_le, lengths, replicate,
+    take-append, take-append-drop, take_of_length-le, take-length, take-replicate, take-suc,
+    take-take
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- the spec's own facts ---------------------------------------------------
+
+-- A key block is exactly the block's length long, whichever branch of §2's key rule was taken:
+-- §2's `0 0 … 0` alone reaches B, so `take` never cuts anything the contract promises.
+pub keyed-length : (k h : List ℕ) (b : ℕ) → length (keyed k h b) ≡ b
+unfolding keyed
+keyed-length k h b = grind (length-append, length-replicate, length-take)
+
+-- One byte more at the end is one more xored byte: the step `xored`'s loop takes.
+pub xor_byte-snoc : (xs : List ℕ) (x pad : ℕ) →
+    xor_byte (xs ++ [ x ]) pad ≡ xor_byte xs pad ++ [ bit_xor x pad ]
+unfolding xor_byte
+xor_byte-snoc [] x pad = refl
+xor_byte-snoc (y ∷ ys) x pad = ap (λ r. bit_xor y pad ∷ r) (xor_byte-snoc ys x pad)
+
+pub xor_byte-nil : (pad : ℕ) → xor_byte [] pad ≡ []
+unfolding xor_byte
+xor_byte-nil _ = refl
+
+pub ruleset default_tactic =
+  (auto, with_elements, with_powers, append-nil, append_assoc, elements, lengths, at_take,
+   take_next, drop_next, drop-take, at_set, at_set_same, at_set_other, at_bound, get_or-append,
+   get_or-append_right, get_or-take, get_or-drop, get_or-replicate, length-append,
+   length-replicate, length-take, length-take_of_le, take-append, take-append-drop,
+   take_of_length-le, take-length, take-replicate, take-suc, take-take, ext_get_or,
+   get_elem?-eq-get_or, get_elem?-eq-none, keyed-length, xor_byte-snoc, xor_byte-nil)

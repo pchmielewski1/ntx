@@ -1,0 +1,140 @@
+use crate::{expand, expand_512, extract, extract_512};
+use testdata::hkdf::{
+    EXPAND_SHA256_KATS, EXPAND_SHA256_REJECTS, EXPAND_SHA512_KATS, EXPAND_SHA512_REJECTS,
+    EXTRACT_SHA256_KATS, EXTRACT_SHA512_KATS, HKDF_SHA256_KATS, HKDF_SHA512_KATS,
+};
+
+/// Every Extract the generator took from test/t_hkdf.c and the `hkdf-extract` rows of
+/// test/vectors/hkdf/*.expected: salts of 0, 13 and 65 bytes -- the last longer than SHA-256's
+/// block, so RFC 2104 §2's key hashing is inside the case -- and the empty salt, which RFC 5869
+/// §2.2 says is the 32-zero salt and src/crypto/ntx_hkdf.c:9 therefore spells out by hand.
+#[test]
+fn extract_matches_the_c_tree() {
+    for kat in EXTRACT_SHA256_KATS {
+        assert!(&extract(kat.salt, kat.ikm)[..] == kat.prk);
+    }
+}
+
+/// Expand at every length the C tree pins: 1, the C's 8160 = 255 x 32 ceiling
+/// (src/crypto/ntx_hkdf.h:4), the 1000 and 4096 of test/t_hkdf.c, and lengths that are not
+/// multiples of 32 so the last block has to be cut. Each row's `okm` is what the C's
+/// `ntx_hkdf_expand` wrote for it.
+#[test]
+fn expand_matches_the_c_tree() {
+    for kat in EXPAND_SHA256_KATS {
+        assert!(expand(kat.prk, kat.info, kat.okm.len()) == Some(Vec::from(kat.okm)));
+    }
+}
+
+/// The refusals: `len` of 0 and 255 x 32 + 1 at both widths -- RFC 5869 §2.3's L <= 255 HashLen
+/// checked at both ends, which is the `L == 0 || L > NTX_HKDF_MAX_OKM` of
+/// src/crypto/ntx_hkdf.c:20 that makes its drivers print -1 -- and a prk that is not HashLen
+/// bytes, which that file's `const uint8_t prk[32]` cannot read without running past its end.
+#[test]
+fn expand_refuses_what_the_c_returns_minus_one_for() {
+    for kat in EXPAND_SHA256_REJECTS {
+        assert!(expand(kat.prk, kat.info, kat.len) == None);
+    }
+    for kat in EXPAND_SHA512_REJECTS {
+        assert!(expand_512(kat.prk, kat.info, kat.len) == None);
+    }
+}
+
+/// RFC 5869 Appendix A.1, spelled out: the salt, IKM and info of A.1, the PRK it records (which
+/// test/t_hkdf.c:39 records as well), and the 42 octets its Expand gives. 42 is the interesting
+/// length -- one block plus 10 octets -- so a chain that never cut, or cut at the wrong place,
+/// fails on a byte rather than on a position in a table.
+#[test]
+fn the_rfc_appendix_a1_case() {
+    let salt: [u8; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    let ikm: [u8; 22] = [0x0b; 22];
+    let info: [u8; 10] = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+    let want: [u8; 42] = [
+        0x3c, 0xb2, 0x5f, 0x25, 0xfa, 0xac, 0xd5, 0x7a, 0x90, 0x43, 0x4f, 0x64, 0xd0, 0x36, 0x2f,
+        0x2a, 0x2d, 0x2d, 0x0a, 0x90, 0xcf, 0x1a, 0x5a, 0x4c, 0x5d, 0xb0, 0x2d, 0x56, 0xec, 0xc4,
+        0xc5, 0xbf, 0x34, 0x00, 0x72, 0x08, 0xd5, 0xb8, 0x87, 0x18, 0x58, 0x65,
+    ];
+
+    let prk = extract(&salt, &ikm);
+    assert!(prk == [
+        0x07, 0x77, 0x09, 0x36, 0x2c, 0x2e, 0x32, 0xdf, 0x0d, 0xdc, 0x3f, 0x0d, 0xc4, 0x7b, 0xba,
+        0x63, 0x90, 0xb6, 0xc7, 0x3b, 0xb5, 0x0f, 0x9c, 0x31, 0x22, 0xec, 0x84, 0x4a, 0xd7, 0xc2,
+        0xb3, 0xe5,
+    ]);
+    assert!(expand(&prk[..], &info, 42) == Some(Vec::from(&want[..])));
+}
+
+/// §2.3's `T(i-1)` prefix, seen from the side. The 42 and 64 octet outputs of A.1's prk and info
+/// are both recorded -- 64 is two whole blocks, 42 is one and 10 -- and every shorter output is
+/// then the prefix of the 64. Drop the `T(i-1)` from the chain and T(2) is a different block, so
+/// the 33rd byte disagrees; append the counter to the wrong end and both recorded rows disagree.
+#[test]
+fn every_output_is_the_prefix_of_the_next() {
+    let salt: [u8; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    let ikm: [u8; 22] = [0x0b; 22];
+    let info: [u8; 10] = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+    let want64: [u8; 64] = [
+        0x3c, 0xb2, 0x5f, 0x25, 0xfa, 0xac, 0xd5, 0x7a, 0x90, 0x43, 0x4f, 0x64, 0xd0, 0x36, 0x2f,
+        0x2a, 0x2d, 0x2d, 0x0a, 0x90, 0xcf, 0x1a, 0x5a, 0x4c, 0x5d, 0xb0, 0x2d, 0x56, 0xec, 0xc4,
+        0xc5, 0xbf, 0x34, 0x00, 0x72, 0x08, 0xd5, 0xb8, 0x87, 0x18, 0x58, 0x65, 0xb4, 0xb0, 0xa8,
+        0x5a, 0x99, 0x3b, 0x89, 0xb9, 0xb6, 0x56, 0x83, 0xd6, 0x0f, 0x01, 0x06, 0xd2, 0x8f, 0xff,
+        0x03, 0x9d, 0x0b, 0x6f,
+    ];
+
+    let prk = extract(&salt, &ikm);
+    let long = expand(&prk[..], &info, 64).unwrap_or(Vec::new());
+    assert!(&long[..] == &want64[..]);
+    // Every shorter output is the prefix of this one, at the block edges and the byte past each:
+    // 32 is T(1) alone, 33 is T(1) and one byte of T(2), 42 is A.1's own length.
+    assert!(expand(&prk[..], &info, 1) == Some(Vec::from(&want64[..1])));
+    assert!(expand(&prk[..], &info, 32) == Some(Vec::from(&want64[..32])));
+    assert!(expand(&prk[..], &info, 33) == Some(Vec::from(&want64[..33])));
+    assert!(expand(&prk[..], &info, 42) == Some(Vec::from(&want64[..42])));
+    assert!(expand(&prk[..], &info, 63) == Some(Vec::from(&want64[..63])));
+}
+
+/// The two ceilings, exactly: 255 x 32 and 255 x 64 are accepted and one past each is refused
+/// (RFC 5869 §2.3's L <= 255 HashLen). The accepted 8160-byte output is also a recorded row, the
+/// `mac-kat-expand` one of test/vectors/mac/vectors.txt, and test/t_mac_kat.c:78 pins that call
+/// at -1 for 8161.
+#[test]
+fn the_two_ceilings() {
+    let prk = extract(&[3u8; 13], &[4u8; 22]);
+    assert!(expand(&prk[..], &[], 255 * 32).unwrap_or(Vec::new()).len() == 255 * 32);
+    assert!(expand(&prk[..], &[], 255 * 32 + 1) == None);
+
+    let prk512 = extract_512(&[3u8; 13], &[4u8; 22]);
+    assert!(expand_512(&prk512[..], &[], 255 * 64).unwrap_or(Vec::new()).len() == 255 * 64);
+    assert!(expand_512(&prk512[..], &[], 255 * 64 + 1) == None);
+}
+
+/// The same two vector families at SHA-512's HashLen. src/crypto has no HKDF at this width -- its
+/// second width is SHA-384, and test/t_hkdf384.c's `HKDF384_*` are 48-byte SHA-384 values that
+/// belong to no case here -- so what makes these rows evidence rather than a tautology is the
+/// generator's `agree`: each one had to come out the same from the chain in its throwaway C
+/// driver, from CPython's `hmac`, and from `openssl kdf ... HKDF`.
+#[test]
+fn the_512_width_families() {
+    for kat in EXTRACT_SHA512_KATS {
+        assert!(&extract_512(kat.salt, kat.ikm)[..] == kat.prk);
+    }
+    for kat in EXPAND_SHA512_KATS {
+        assert!(expand_512(kat.prk, kat.info, kat.okm.len()) == Some(Vec::from(kat.okm)));
+    }
+}
+
+/// Extract and Expand composed, which is what a caller does: RFC 5869 §2.4's
+/// `HKDF(salt, ikm, info, L)` with no keying material omitted. The C tree's own drivers do the
+/// same -- test/t_hkdf.c's `HKDF_*` values are the pair run together -- so these rows are
+/// recorded ones, at both widths.
+#[test]
+fn hkdf_as_the_callers_use_it() {
+    for kat in HKDF_SHA256_KATS {
+        let prk = extract(kat.salt, kat.ikm);
+        assert!(expand(&prk[..], kat.info, kat.okm.len()) == Some(Vec::from(kat.okm)));
+    }
+    for kat in HKDF_SHA512_KATS {
+        let prk = extract_512(kat.salt, kat.ikm);
+        assert!(expand_512(&prk[..], kat.info, kat.okm.len()) == Some(Vec::from(kat.okm)));
+    }
+}

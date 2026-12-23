@@ -1,0 +1,20 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌,
+    ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.std.specs.System.Linux use Made, request
+from RattleIntegers.Integer use pos as of_nat
+
+-- One syscall's worth of the io log: the kernel answered this buffer's `getrandom` -- the one
+-- asked for `want` bytes with no flags -- by returning `want` itself, which is the only answer
+-- `fill` calls success. `request` and `Made` are std's own shape for a syscall
+-- (library/std/specs/System/Linux.antt), reached here rather than restated: `getrandom` is
+-- declared with them at library/std/src/os/linux.rt:2586, so this is the very fact that call
+-- hands back, named.
+--
+-- Nothing here says *what* the bytes are. That is deliberate: the bytes are the point of the
+-- call, and the only honest claim about them is the one `fill` makes -- that some number of them
+-- arrived.
+abbrev pub filled : List ℕ → List ℕ → ℕ → Type 0
+filled before after want = Made (request "getrandom" [ want, 0 ] []) [ (before, after) ] (pos want)

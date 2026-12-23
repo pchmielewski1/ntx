@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_hmac.crate.given use cat-given, keyed-given, xored-given
+from Rattle.ntx_hmac.specs use keyed as keyed_of, xor_byte
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_or, replicate
+
+-- The bytes placed so far are the first `i` of the block `keyed` promises: `src`, which is the
+-- key or its hash, and then as many zeros as there are to `block`. The two bounds say the loop
+-- started at `src`'s own length -- which is why the byte it is about to push is always a zero --
+-- and stops at the block's.
+abbrev pub keyed {𝓁} : keyed-given {𝓁, _}
+keyed = record {
+  loop-i = λ now. now.out ≡ take now.i (now.src.now ++ replicate now.block 0)
+    × now.i-initial ≤ now.i × now.i ≤ now.block;
+  loop-i-measure = λ now. now.block - now.i;
+}
+
+-- The pad bytes already xored are the first `i` of the block's xored form.
+abbrev pub xored {𝓁} : xored-given {𝓁, _}
+xored = record {
+  loop-i = λ now. now.out ≡ xor_byte (take now.i now.block.now) now.pad
+    × now.i ≤ length now.block.now;
+  loop-i-measure = λ now. length now.block - now.i;
+}
+
+-- Everything pushed so far is `a`, then the first `i` bytes of `b`.
+abbrev pub cat {𝓁} : cat-given {𝓁, _}
+cat = record {
+  loop-i = λ now. now.out ≡ now.a.now ++ take now.i now.b.now
+    × now.i ≤ length now.b.now;
+  loop-i-measure = λ now. length now.b - now.i;
+}

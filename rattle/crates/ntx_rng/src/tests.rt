@@ -1,0 +1,51 @@
+use crate::fill;
+
+/// The empty request. It is answered without the syscall, so this is the one case whose answer
+/// does not depend on the kernel at all: `fill` says yes and leaves the caller's nothing alone.
+///
+/// `#[unconfined]` is what lets a test call `fill`: an unconfined call makes its caller too
+/// (`rattle/tests/runner/headers` has the same shape), and the plain harness is itself unconfined,
+/// so an unconfined test is the kind it runs. These three have no `io` clauses: `fill` does not
+/// use the io log, it asks the kernel directly, which is the thing there is no log of.
+#[test]
+#[unconfined]
+fn an_empty_request_is_answered() {
+    let mut nothing: [u8; 0] = [];
+    assert!(fill(&mut nothing) != None);
+}
+
+/// A whole buffer's worth of random bytes: the answer is `Some`, and that is the whole assertion.
+/// Nothing below says which bytes came back -- a contract about the value of a `getrandom` output
+/// would be a lie, so `fill` makes none, and a test that pinned a byte would fail on the next run.
+#[test]
+#[unconfined]
+fn a_whole_buffer_is_answered() {
+    let mut bytes: [u8; 32] = [0; 32];
+    assert!(fill(&mut bytes) != None);
+}
+
+/// The boundary the two clauses of `fill`'s contract meet at, checked by the compiler instead of
+/// by the kernel: the empty request is short enough that `some`'s premise fails, so only `empty`
+/// speaks for it, and one byte is enough for `some` to hold. `prove!` means these come from the
+/// definitions -- a run cannot sample a boundary, and this is the one fact about a random buffer
+/// that is not about its bytes.
+#[test]
+fn the_boundary_is_where_the_contract_says() {
+    let empty: [u8; 0] = [];
+    let one: [u8; 1] = [0];
+    prove! { length empty ≡ 0 × 0 < length one };
+}
+
+/// The wrapper over a buffer bigger than a block, and over calls in a row: each is a fresh
+/// syscall with a fresh buffer, and each is answered. The bytes are compared to nothing -- the
+/// only claim a random source has to keep is that it answers.
+#[test]
+#[unconfined]
+fn repeated_calls_are_answered() {
+    let mut page: [u8; 4096] = [0; 4096];
+    assert!(fill(&mut page) != None);
+
+    let mut again: [u8; 4096] = [0; 4096];
+    assert!(fill(&mut again) != None);
+    assert!(fill(&mut again) != None);
+}

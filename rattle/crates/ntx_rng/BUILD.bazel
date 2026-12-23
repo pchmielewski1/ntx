@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "ntx_rng",
+    deps = [
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "ntx_rng_test",
+    crate = ":ntx_rng",
+)
