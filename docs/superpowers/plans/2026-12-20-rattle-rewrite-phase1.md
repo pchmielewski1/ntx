@@ -19,9 +19,11 @@ Branch `feat/rattle-rewrite`. Sibling plans: phase 2 `docs/superpowers/plans/202
 | 1 FEX harness + spike | done, review not required by the earlier Task-1-only turn | `34358a1` |
 | 2 `gen_vectors.py` + `testdata/sha1.rt` | done, review clean after fix round 1 | `b831d87`, `42a9e59` |
 | 3 `ntx_bits` | done, review clean after fix round 1 | `6bd92bc`, `eeeeabf` |
-| 4–16 | not started | — |
+| 4 `ntx_sha1`, `ntx_sha256` | done, review clean (Approved) | `5b8def2` |
+| 5–16 | not started | — |
 
 Task 3 closed 2026-12-22 (fix round 1/5): the four truncation asserts now pin the boundary — `be16(&[0xff], 0)` is `None`, the `be_at` cases are `None` at `at + n = len + 1` for every width and `Some` at `at + n = len` (`(4,4)`, `(5,3)`, `(6,2)`, `(7,1)`), so a reader too strict and a reader too lax both die. The asserts are now executed: `rattle/crates/ntx_bits/BUILD.bazel` has `rattle_test(name = "ntx_bits_test", crate = ":ntx_bits")` and `make -C rattle test CRATE=ntx_bits` runs them (9 passed; a flipped expectation fails the target, so the runner is real).
+Task 4 closed 2026-12-23: `digest`'s `ensures` is the spec-side Merkle–Damgård equation (`≡ specs.final_bits data.now` over spec-only `md`/`compress`), so a wrong round function cannot build — it refused a real one while writing. All 26 KAT digests were recomputed independently with `hashlib` and the published 0/3/56-byte and million-`a` values are exact; the length set covers 0, 1, 55, 56, 63, 64, 119, 120, 127, 128, 10⁶. The vectors are a `rattle_library` at `rattle/testdata` because `.rt` has no inclusion mechanism.
 - Deferred minors (do not block Task 4): `be16`/`be32` contracts use `% 2^width` rather than bare `be_of`; `fold_bits` has no `-- mirrors` cite; unused import of `count_byte-returns-then-stop-len-clause-misses-goal`; bare `make -C rattle test` (default `CRATE=spike`) has no `rattle_test` target yet — name `CRATE=` explicitly, or give `spike` a test target before the Task 16 gate.
 
 Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invariant recheck ~7 s; sabotage caught in ~12 s. Dev spike binary 86560 bytes (`.size-baseline`).
@@ -102,7 +104,7 @@ Every hash task consumes this, so it lands first. Reads the C drivers and `test/
   ```
   KDF families add `pub const HKDF_KATS: &[HkdfKat]` with `salt`/`ikm`/`info`/`okm`.
 
-- [x] **Step 1: write the extractor**, one subcommand per family, so `gen_vectors.py sha1` writes `testdata/sha1.rt`. Byte strings emit as `&[0x61u8, 0x62u8, ..]` literals (no `include_bytes!`), 16 bytes per line.
+- [x] **Step 1: write the extractor**, one subcommand per family, so `gen_vectors.py sha1` writes `testdata/sha1.rt`. Byte strings emit as `&[0x61u8, 0x62u8, ..]` literals (no `include_bytes!`), 16 bytes per line. Ruled 2026-12-23: a run of 64 or more identical bytes may emit as `&[0x61u8; 1000000]` — the prover refuses a million-element spelled-out literal — and `--check` must re-expand that form.
 - [x] **Step 2: `python3 rattle/tools/gen_vectors.py sha1`** — verify `testdata/sha1.rt` pairs the four `test/vectors/sha1/*.bin` messages with the digests in `t_sha1.c`. (Directory holds six fixtures; all six are in `t_sha1.c` and all six were extracted, in driver order.)
 - [x] **Step 3: add `--check`** re-deriving each digest by `cc`-compiling `src/crypto/ntx_sha1.c` into a throwaway driver, so bad extraction cannot pass review silently. Verify `--check` fails after hand-editing one digest byte.
 - [x] **Step 4: Commit** `feat(rattle): C-to-Rattle KAT vector extractor`
@@ -147,16 +149,16 @@ Base every codec uses; proves the overflow/index obligations once instead of in 
 
 **Interfaces:**
 - Consumes: `//crates/ntx_bits`.
-- Produces: `pub fn digest(data: &[u8]) -> [u8; 20]` (`ntx_sha1`), `-> [u8; 32]` (`ntx_sha256`), both `#[total]`; plus `pub fn compress(state: &mut [u32; 5|8], block: &[u8; 64])` for `ntx_merkle` and `ntx_tls13`.
+- Produces: `pub fn digest(data: &[u8]) -> [u8; 20]` (`ntx_sha1`), `-> [u8; 32]` (`ntx_sha256`), both `#[total]`; plus `pub fn compress(state: &[u32; 5|8], block: &[u8]) -> [u32; 5|8]` with `requires 64 \u2264 length block`, for `ntx_merkle` and `ntx_tls13`. Ruled 2026-12-23: pure return instead of the `&mut` in-place form this line first promised, matching the phase's total/pure architecture; the Task 10 and phase-2 briefs must carry the shipped signature.
   `ensures` is the round-function equation, not an equality to the implementation: `digest data ≡ specs.final_bits (specs.pad (u32len data))`, where `specs` give Merkle–Damgård over `specs.compress` from the FIPS text.
 
-- [ ] **Step 1: add `sha256`** to `gen_vectors.py` from `test/t_sha256.c` inline arrays, reusing the `test/vectors/sha1/*.bin` message set. Force the 55/56/63/64/119/120/127/128-byte and million-`a` cases into the output (Review Focus 5).
-- [ ] **Step 2: `specs/Lib.antt`** — `rotr`, `ch`, `maj`, `Σ0`, `Σ1`, `σ0`, `σ1` as `abbrev pub`, then `rounds`, `pad`, `final_bits`, `compress` from FIPS 180-4 §3.1/§3.2. Bit ops on `u32` read `bit_and a b`, `x * 2 ^ k % 2 ^ 32`, `x / 2 ^ k`, `2 ^ 32 - 1 - x`.
-- [ ] **Step 3: code + contracts**, then invariants for the round loop and the padding loop (each `while` needs a measure; `for i in 0..len` gives `now.i`/`now.i-end`).
-- [ ] **Step 4: `make -C rattle one CRATE=ntx_sha256 -- --only compress`**, close goals. `with_powers` for `2 ^ k`; `bit_laws`/`digit_laws` from `native.Bits`.
-- [ ] **Step 5: `src/tests.rt`** runs `testdata/sha256.rt::KATS` and `testdata/sha1.rt::KATS`; `make -C rattle prove && make -C rattle katest` exit 0.
-- [ ] **Step 6: sabotage** — flip one round constant and one `pad` length field; both must fail the build. If a mutant still builds, the contract is too weak: strengthen it, and say so in the commit.
-- [ ] **Step 7: Commit** `feat(rattle): proved SHA-1 and SHA-256`
+- [x] **Step 1: add `sha256`** to `gen_vectors.py` from `test/t_sha256.c` inline arrays, reusing the `test/vectors/sha1/*.bin` message set. Force the 55/56/63/64/119/120/127/128-byte and million-`a` cases into the output (Review Focus 5).
+- [x] **Step 2: `specs/Lib.antt`** — `rotr`, `ch`, `maj`, `Σ0`, `Σ1`, `σ0`, `σ1` as `abbrev pub`, then `rounds`, `pad`, `final_bits`, `compress` from FIPS 180-4 §3.1/§3.2. Bit ops on `u32` read `bit_and a b`, `x * 2 ^ k % 2 ^ 32`, `x / 2 ^ k`, `2 ^ 32 - 1 - x`.
+- [x] **Step 3: code + contracts**, then invariants for the round loop and the padding loop (each `while` needs a measure; `for i in 0..len` gives `now.i`/`now.i-end`).
+- [x] **Step 4: `make -C rattle one CRATE=ntx_sha256 -- --only compress`**, close goals. `with_powers` for `2 ^ k`; `bit_laws`/`digit_laws` from `native.Bits`.
+- [x] **Step 5: `src/tests.rt`** runs `testdata/sha256.rt::KATS` and `testdata/sha1.rt::KATS`; `make -C rattle prove && make -C rattle katest` exit 0.
+- [x] **Step 6: sabotage** — flip one round constant and one `pad` length field; both must fail the build. If a mutant still builds, the contract is too weak: strengthen it, and say so in the commit.
+- [x] **Step 7: Commit** `feat(rattle): proved SHA-1 and SHA-256`
 
 ---
 
