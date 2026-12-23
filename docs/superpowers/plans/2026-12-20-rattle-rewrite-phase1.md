@@ -20,10 +20,12 @@ Branch `feat/rattle-rewrite`. Sibling plans: phase 2 `docs/superpowers/plans/202
 | 2 `gen_vectors.py` + `testdata/sha1.rt` | done, review clean after fix round 1 | `b831d87`, `42a9e59` |
 | 3 `ntx_bits` | done, review clean after fix round 1 | `6bd92bc`, `eeeeabf` |
 | 4 `ntx_sha1`, `ntx_sha256` | done, review clean (Approved) | `5b8def2` |
-| 5–16 | not started | — |
+| 5 `ntx_sha512`, `ntx_sha3` | done, review clean after fix round 1 | `af65ccc`, `b83a77a` |
+| 6–16 | not started | — |
 
 Task 3 closed 2026-12-22 (fix round 1/5): the four truncation asserts now pin the boundary — `be16(&[0xff], 0)` is `None`, the `be_at` cases are `None` at `at + n = len + 1` for every width and `Some` at `at + n = len` (`(4,4)`, `(5,3)`, `(6,2)`, `(7,1)`), so a reader too strict and a reader too lax both die. The asserts are now executed: `rattle/crates/ntx_bits/BUILD.bazel` has `rattle_test(name = "ntx_bits_test", crate = ":ntx_bits")` and `make -C rattle test CRATE=ntx_bits` runs them (9 passed; a flipped expectation fails the target, so the runner is real).
 Task 4 closed 2026-12-23: `digest`'s `ensures` is the spec-side Merkle–Damgård equation (`≡ specs.final_bits data.now` over spec-only `md`/`compress`), so a wrong round function cannot build — it refused a real one while writing. All 26 KAT digests were recomputed independently with `hashlib` and the published 0/3/56-byte and million-`a` values are exact; the length set covers 0, 1, 55, 56, 63, 64, 119, 120, 127, 128, 10⁶. The vectors are a `rattle_library` at `rattle/testdata` because `.rt` has no inclusion mechanism.
+Task 5 closed 2026-12-23 (fix round 1): Keccak's π is anchored at theorem level — `pi_from-formula` is FIPS 202 Algorithm 3 verbatim and `permutations-zero-lane0` pins the published constant `0xf1258f7940e1dde7`, so the code-and-spec-wrong-together class that shipped the double-rotation bug can no longer re-prove clean. All 101 KAT digests re-derived against `hashlib` and the compiled C; the 128-bit SHA-512 length field is pinned in spec. Two of the original review's cite prescriptions were themselves wrong and the fix overruled them: FIPS 202 has no `ROTL` symbol (cite §3.2.2 Algorithm 2's rotation instead), and FIPS 180-4 §6.5 has no subsections ("§6.5, exception 2").
 - Deferred minors (do not block Task 4): `be16`/`be32` contracts use `% 2^width` rather than bare `be_of`; `fold_bits` has no `-- mirrors` cite; unused import of `count_byte-returns-then-stop-len-clause-misses-goal`; bare `make -C rattle test` (default `CRATE=spike`) has no `rattle_test` target yet — name `CRATE=` explicitly, or give `spike` a test target before the Task 16 gate.
 
 Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invariant recheck ~7 s; sabotage caught in ~12 s. Dev spike binary 86560 bytes (`.size-baseline`).
@@ -176,13 +178,13 @@ Base every codec uses; proves the overflow/index obligations once instead of in 
 - Consumes: `//crates/ntx_bits`.
 - Produces: as above; `ntx_sha512::digest_384` is what `ntx_https_pin`, `ntx_nsec`, `ntx_tls13` hash with.
 
-- [ ] **Step 1: add `sha512` and `sha3` subcommands** from `test/t_sha512_kat.c`, `test/t_sha3_kat.c`.
-- [ ] **Step 2: SHA-512** — Task 4's shape on `u64`. Keep `digest_384` as `take 48 (digest_512_with_iv IV_384 data)` so the IV is the only difference and one spec covers both.
-- [ ] **Step 3: SHA-3** — state `[u64; 25]` (flat), not `[[u64; 5]; 5]`, so the tactic does not walk two indices. `theta`, `rho`, `pi`, `chi`, `ιota` as separate `#[total]` functions with per-step `ensures` (small functions named after their clauses, `large.md` step 6).
-- [ ] **Step 4: invariants** for the 24-round and absorb loops, `loop-*-measure` on both.
-- [ ] **Step 5: KATs** incl. rate boundaries 135/136 (SHA3-256) and 104/105 (SHA3-384) — the `0x06`/`0x80` domain-byte edge is Review Focus 5 here.
-- [ ] **Step 6: `make prove`, `make katest`, then sabotage** — drop the domain-separation byte; must fail.
-- [ ] **Step 7: Commit** `feat(rattle): proved SHA-512/384 and SHA-3/SHAKE`
+- [x] **Step 1: add `sha512` and `sha3` subcommands** from `test/t_sha512_kat.c`, `test/t_sha3_kat.c`.
+- [x] **Step 2: SHA-512** — Task 4's shape on `u64`. Keep `digest_384` as `take 48 (digest_512_with_iv IV_384 data)` so the IV is the only difference and one spec covers both.
+- [x] **Step 3: SHA-3** — state `[u64; 25]` (flat), not `[[u64; 5]; 5]`, so the tactic does not walk two indices. `theta`, `rho`, `pi`, `chi`, `ιota` as separate `#[total]` functions with per-step `ensures` (small functions named after their clauses, `large.md` step 6).
+- [x] **Step 4: invariants** for the 24-round and absorb loops, `loop-*-measure` on both.
+- [x] **Step 5: KATs** incl. rate boundaries 135/136 (SHA3-256) and 104/105 (SHA3-384) — the `0x06`/`0x80` domain-byte edge is Review Focus 5 here.
+- [x] **Step 6: `make prove`, `make katest`, then sabotage** — drop the domain-separation byte; must fail.
+- [x] **Step 7: Commit** `feat(rattle): proved SHA-512/384 and SHA-3/SHAKE`
 
 ---
 
