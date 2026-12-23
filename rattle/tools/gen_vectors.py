@@ -1353,7 +1353,16 @@ def check_sha3(repo: Path, rt: Path) -> int:
 
 HMAC_HASH = {32: hashlib.sha256, 64: hashlib.sha512}
 HMAC_NAME = {32: "sha256", 64: "sha512"}
-EXPAND_BLOCKS = 255             # RFC 5869 sec. 2.3: L <= 255 * HashLen
+EXPAND_BLOCKS = 255             # RFC 5869 sec. 2.3's input constraint on L: (<= 255*HashLen)
+# The two PRK lengths `expand` has to refuse besides `L`: one octet under and one over HashLen,
+# each with an otherwise valid `len`. `prk` reaches Rattle as a slice, so nothing in a type or a
+# row count would notice these being deleted, which is why `check_hkdf` looks for them by length.
+# They are the corpus's only contract-sourced rows: `ntx_hkdf_expand` takes `const uint8_t
+# prk[32]` (src/crypto/ntx_hkdf.h:17) and reads all 32 of it (src/crypto/ntx_hkdf.c:24), so the
+# C has no answer for a 31- or 33-byte key -- an over-read, not a refusal -- and CPython's hmac
+# keys itself with one happily. What makes them true is ntx_hkdf's spec clause, quoted at the
+# rows themselves, and the `#[test]` that asserts `None` for every row of the const.
+WRONG_PRK_DELTAS = (-1, 1)
 
 
 @dataclass(frozen=True)
@@ -1571,8 +1580,9 @@ def openssl_hkdf(salt: bytes, ikm: bytes, info: bytes, length: int, width: int) 
 # fixed-width three-argument call can carry, so the expand rows get this driver instead --
 # the same reason SHAKE256 has PROBE_SHIM. One prk baked in per compile; a row is
 # `info_hex:L`, and an empty answer means the implementation refused it (RFC 5869 sec. 2.3's
-# limit), which is how --check reads the C tree's own answer to the two refusals the Rattle
-# contract has to match.
+# limit on L, spelled out at src/crypto/ntx_hkdf.c:20), which is how --check reads the C tree's
+# own answer to the L refusals the Rattle contract has to match. The prk refusals are never put
+# to this driver: see WRONG_PRK_DELTAS for why the C cannot be asked about them.
 EXPAND_DRIVER_C = r"""
 /* Written by gen_vectors.py into a throwaway file; src/ is read-only. */
 #include "%(header)s"
@@ -1790,7 +1800,7 @@ def mac_corpus(repo: Path) -> tuple[list[tuple[bytes, bytes, bytes]],
     truncated corpus fails there. A malformed hex field stops this tool too: the C driver
     would have exited, and a silently dropped row is a missing edge case, not a smaller
     corpus. The `tls-prf` and `hmac1` rows the file still carries belong to code deleted with
-    TLS 1.2 and the SHA-1 primitive (see t_mac_kat.c:1), so they are skipped."""
+    TLS 1.2 and the SHA-1 primitive (see t_mac_kat.c:3), so they are skipped."""
     path = repo / "test" / "vectors" / "mac" / "vectors.txt"
     if not path.is_file():
         sys.exit(f"error: missing {path}")
@@ -2073,9 +2083,16 @@ def hkdf_cases(repo: Path) -> tuple[list[KdfVector], list[str]]:
     notes = [
         "HKDF is RFC 5869 sec. 2: Extract = HMAC(salt, ikm) (sec. 2.2), and Expand = T(1) ++",
         "T(2) ++ ... truncated to len, where T(i) = HMAC(prk, T(i-1) ++ info ++ u8(i)) and",
-        "T(0) = [] (sec. 2.3), for 1 <= len <= 255 * HashLen. A.1 is the extract1/expand1",
-        "fixture set, A.2 the no-salt no-info shape and A.3 the 100-byte ikm; the 48-byte",
-        "HKDF384_* values in test/t_hkdf384.c are SHA-384 and belong to no case here.",
+        "T(0) = [] (sec. 2.3); sec. 2.3's inputs put L at (<= 255*HashLen). Of the appendix only",
+        "A.1 is here -- SHA-256, the 22-octet ikm of 0x0b, 13-octet salt, 10-octet info, L=42 --",
+        "as the four values test/t_hkdf.c loads: A.1's PRK and 42-octet OKM (:54, :81) and the",
+        "two more that driver records under the same key at L=64 and at L=32 with no info (:93,",
+        ":108). A.2 is SHA-256 with 80-octet salt, ikm and info at L=82 and A.3 the zero-length",
+        "salt/info case; neither is used here. Everything not named rfc5869-a1-* is a shape this",
+        "tool generated, listed by width and length in its own row comment, and checked against",
+        "the oracles in the source lines above. A.4 to A.7 are SHA-1, a width this file does not",
+        "carry, and the 48-byte HKDF384_* values in test/t_hkdf384.c are SHA-384 and belong to",
+        "no case here.",
         "width 32: the c oracle is ntx_hkdf_extract and ntx_hkdf_expand from src/crypto, and the",
         "  mac-kat-expand rows are recorded by test/vectors/mac/vectors.txt.",
         "width 64: src/crypto has no SHA-512-width HKDF, so its c oracle is the T(i) chain in the",
@@ -2089,13 +2106,21 @@ def hkdf_cases(repo: Path) -> tuple[list[KdfVector], list[str]]:
 
 
 def expand_rejects(repo: Path) -> tuple[list[KdfVector], list[str]]:
-    """The lengths `expand` must refuse, and what the rest of the world says about them.
+    """The calls `expand` must refuse, and what the rest of the world says about each.
 
-    test/t_mac_kat.c:78 already pins SHA-256's side of this -- 255 * 32 works, 255 * 32 + 1 and
-    0 return -1 -- so at width 32 the C function itself has to refuse each row here, and a
-    Rattle contract that accepted either would be alone. At width 64 there is no C function to
-    refuse, so the rows stand on the driver's limit and the Python one; `agree` is not used,
-    because a refused call has no output for oracles to agree about."""
+    Two kinds, with different provenance, which is why they are built separately.
+
+    * The two `L`s. test/t_mac_kat.c already pins SHA-256's side of this -- :78 that 255 * 32 is
+      answered, :79 that 255 * 32 + 1 and :80 that 0 both return -1 -- so at width 32 the compiled
+      C has to refuse each row here too, and a Rattle contract that accepted either would be
+      alone. At width 64 there is no C function to refuse, so the rows stand on the driver's
+      ceiling and the Python chain's.
+    * The two PRK lengths per width (WRONG_PRK_DELTAS), which no oracle is asked about: the C
+      takes `const uint8_t prk[32]` and reads it whole, so it cannot be shown a 31-byte key at
+      all, and Python would compute an answer for one. Those rows carry their provenance in the
+      `origin` string rather than in an `oracles` dict.
+
+    `agree` is not used for either kind: a refused call has no output for oracles to agree about."""
     out: list[KdfVector] = []
     for width in (32, 64):
         prk = bytes([1]) * width if width == 32 else py_hmac(SALT_13, IKM_0B, 64)
@@ -2110,14 +2135,35 @@ def expand_rejects(repo: Path) -> tuple[list[KdfVector], list[str]]:
                 sys.exit(f"error: width {width}: the Python oracle accepted L={length}")
             out.append(KdfVector(kind="reject", width=width, key=prk, msg=b"", info=info,
                                  want=b"", name=f"reject-{width}-l{length}i{len(info)}",
-                                 origin=("test/t_mac_kat.c (HKDF-Expand limits)" if width == 32
-                                         else "RFC 5869 sec. 2.3 (no C implementation at this "
-                                              "width)"),
+                                 origin=("test/t_mac_kat.c:79,:80 (the HKDF-Expand limits)"
+                                         if width == 32 else
+                                         "RFC 5869 sec. 2.3 (no C implementation at this "
+                                         "width)"),
                                  oracles={}, length=length))
+        # The PRK lengths, one octet under and one over HashLen, at a `len` that is otherwise
+        # accepted: the row is a refusal because of its key and nothing else. Nothing here asks
+        # the C or Python about them -- see WRONG_PRK_DELTAS for why neither can answer.
+        for delta in WRONG_PRK_DELTAS:
+            n = width + delta
+            out.append(KdfVector(
+                kind="reject", width=width, key=bytes([0xa5 if n < width else 0x5a]) * n,
+                msg=b"", info=INFO_F0, want=b"", name=f"reject-{width}-prk{n}",
+                origin=("contract: Rattle.ntx_hkdf.specs' eqb (length prk) h clause, executed by "
+                        "crates/ntx_hkdf/src/tests.rt; not C-recorded -- ntx_hkdf.h:17's "
+                        "const uint8_t prk[32] has no answer for a prk of this length"),
+                oracles={}, length=width))
     notes = [
-        "expand returns None outside 1 <= len <= 255 * HashLen, both ends of that range, and for",
-        "a prk that is not HashLen bytes: src/crypto/ntx_hkdf.c takes prk as uint8_t[HashLen] and",
-        "would read past the end of a shorter one, so refusing is the only total reading of it.",
+        "expand returns None for three things: len past 255 * HashLen, len of 0, and a prk that is",
+        "not HashLen bytes. The first two are the C's own `L == 0 || L > NTX_HKDF_MAX_OKM`",
+        "(src/crypto/ntx_hkdf.c:20), which test/t_mac_kat.c:79,:80 pins at width 32; the compiled",
+        "C refuses each of those four rows here as well, and refuses them in this tool's run.",
+        "The prk rows are labelled contract-sourced because there is nothing to compare them to:",
+        "ntx_hkdf.h:17 takes const uint8_t prk[32] and ntx_hkdf.c:24 reads all 32, so a 31-byte",
+        "prk is an over-read in the C rather than a refusal, and CPython's hmac keys itself with",
+        "one without complaint. What makes them true is the spec's `eqb (length prk) h` clause",
+        "and the #[test] that asks for None on every row of the const. RFC 5869 sec. 2.3 asks for",
+        "a PRK 'of at least HashLen octets', so refusing a longer one is this crate's own",
+        "tightening: the alternative is a partial function over a C array it cannot size.",
     ]
     return out, notes
 
@@ -2348,6 +2394,25 @@ def check_hkdf(repo: Path, rt: Path) -> int:
             if need not in lens:
                 fails += 1
                 print(f"FAIL {const}: nothing refuses len={need}")
+        # The PRK-length refusals, looked for by length rather than by count. `prk` is a slice in
+        # both languages, so a set emptied of them still has its two `len` rows and every other
+        # check here stays green while the wrong-key half of the contract goes untested. These are
+        # also the corpus's only rows with no oracle behind them, so they name themselves.
+        prks = [len(got[0]) for got in parsed]
+        for delta in WRONG_PRK_DELTAS:
+            if width + delta not in prks:
+                fails += 1
+                print(f"FAIL {const}: nothing refuses a {width + delta}-byte prk")
+        for got, case in zip(parsed, at):
+            if len(got[0]) != width and not 1 <= got[2] <= EXPAND_BLOCKS * width:
+                fails += 1
+                print(f"FAIL {const}/{case.name}: a prk-length refusal whose len={got[2]} the "
+                      f"length rule refuses too, so it proves nothing about the key")
+        asked = ("src/crypto's own ntx_hkdf_expand, which answers -1" if width == 32 else
+                 "the tool's T(i)-loop driver, which refuses (src/crypto has no SHA-512 HKDF)")
+        print(f"{const}: {sum(1 for n in prks if n == width)} L refusals, each put to {asked}; "
+              f"{sum(1 for n in prks if n != width)} contract-sourced prk refusals, put to no "
+              f"one ({', '.join(f'{n}-byte prk' for n in prks if n != width)})")
 
     # The edges the plan asks for, by name rather than by count: an expand row at one block,
     # two blocks and the 255-block ceiling, and at least one truncated final block.

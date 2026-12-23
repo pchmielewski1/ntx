@@ -8,9 +8,16 @@
 // source: hmac/hashlib (CPython), openssl kdf
 // HKDF is RFC 5869 sec. 2: Extract = HMAC(salt, ikm) (sec. 2.2), and Expand = T(1) ++
 // T(2) ++ ... truncated to len, where T(i) = HMAC(prk, T(i-1) ++ info ++ u8(i)) and
-// T(0) = [] (sec. 2.3), for 1 <= len <= 255 * HashLen. A.1 is the extract1/expand1
-// fixture set, A.2 the no-salt no-info shape and A.3 the 100-byte ikm; the 48-byte
-// HKDF384_* values in test/t_hkdf384.c are SHA-384 and belong to no case here.
+// T(0) = [] (sec. 2.3); sec. 2.3's inputs put L at (<= 255*HashLen). Of the appendix only
+// A.1 is here -- SHA-256, the 22-octet ikm of 0x0b, 13-octet salt, 10-octet info, L=42 --
+// as the four values test/t_hkdf.c loads: A.1's PRK and 42-octet OKM (:54, :81) and the
+// two more that driver records under the same key at L=64 and at L=32 with no info (:93,
+// :108). A.2 is SHA-256 with 80-octet salt, ikm and info at L=82 and A.3 the zero-length
+// salt/info case; neither is used here. Everything not named rfc5869-a1-* is a shape this
+// tool generated, listed by width and length in its own row comment, and checked against
+// the oracles in the source lines above. A.4 to A.7 are SHA-1, a width this file does not
+// carry, and the 48-byte HKDF384_* values in test/t_hkdf384.c are SHA-384 and belong to
+// no case here.
 // width 32: the c oracle is ntx_hkdf_extract and ntx_hkdf_expand from src/crypto, and the
 //   mac-kat-expand rows are recorded by test/vectors/mac/vectors.txt.
 // width 64: src/crypto has no SHA-512-width HKDF, so its c oracle is the T(i) chain in the
@@ -19,9 +26,17 @@
 //   extract and expand together and no more; for the expand rows that pair is the A.1 one.
 // An empty salt needs no special case: HMAC zero-pads a short key, which is RFC 5869's
 // all-zero salt and what src/crypto/ntx_hkdf.c:9 spells out by hand.
-// expand returns None outside 1 <= len <= 255 * HashLen, both ends of that range, and for
-// a prk that is not HashLen bytes: src/crypto/ntx_hkdf.c takes prk as uint8_t[HashLen] and
-// would read past the end of a shorter one, so refusing is the only total reading of it.
+// expand returns None for three things: len past 255 * HashLen, len of 0, and a prk that is
+// not HashLen bytes. The first two are the C's own `L == 0 || L > NTX_HKDF_MAX_OKM`
+// (src/crypto/ntx_hkdf.c:20), which test/t_mac_kat.c:79,:80 pins at width 32; the compiled
+// C refuses each of those four rows here as well, and refuses them in this tool's run.
+// The prk rows are labelled contract-sourced because there is nothing to compare them to:
+// ntx_hkdf.h:17 takes const uint8_t prk[32] and ntx_hkdf.c:24 reads all 32, so a 31-byte
+// prk is an over-read in the C rather than a refusal, and CPython's hmac keys itself with
+// one without complaint. What makes them true is the spec's `eqb (length prk) h` clause
+// and the #[test] that asks for None on every row of the const. RFC 5869 sec. 2.3 asks for
+// a PRK 'of at least HashLen octets', so refusing a longer one is this crate's own
+// tightening: the alternative is a partial function over a C array it cannot size.
 
 // Known-answer vectors.
 
@@ -2849,6 +2864,25 @@ pub const EXPAND_SHA256_REJECTS: &[Reject] = &[
  ],
      len: 8161,
     },
+    // reject-32-prk31
+    Reject {
+     prk: &[
+     0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8,
+     0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8,
+ ],
+     info: &[0xf0u8, 0xf1u8, 0xf2u8, 0xf3u8, 0xf4u8, 0xf5u8, 0xf6u8, 0xf7u8, 0xf8u8, 0xf9u8],
+     len: 32,
+    },
+    // reject-32-prk33
+    Reject {
+     prk: &[
+     0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8,
+     0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8,
+     0x5au8,
+ ],
+     info: &[0xf0u8, 0xf1u8, 0xf2u8, 0xf3u8, 0xf4u8, 0xf5u8, 0xf6u8, 0xf7u8, 0xf8u8, 0xf9u8],
+     len: 32,
+    },
 ];
 
 pub const EXTRACT_SHA512_KATS: &[ExtractKat] = &[
@@ -5313,6 +5347,23 @@ pub const EXPAND_SHA512_REJECTS: &[Reject] = &[
      0x26u8, 0x27u8, 0x28u8, 0x29u8, 0x2au8, 0x2bu8, 0x2cu8, 0x2du8, 0x2eu8, 0x2fu8, 0x30u8, 0x31u8,
  ],
      len: 16321,
+    },
+    // reject-64-prk63
+    Reject {
+     prk: &[
+     0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8,
+     0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8,
+     0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8,
+     0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8, 0xa5u8,
+ ],
+     info: &[0xf0u8, 0xf1u8, 0xf2u8, 0xf3u8, 0xf4u8, 0xf5u8, 0xf6u8, 0xf7u8, 0xf8u8, 0xf9u8],
+     len: 64,
+    },
+    // reject-64-prk65
+    Reject {
+     prk: &[0x5au8; 65],
+     info: &[0xf0u8, 0xf1u8, 0xf2u8, 0xf3u8, 0xf4u8, 0xf5u8, 0xf6u8, 0xf7u8, 0xf8u8, 0xf9u8],
+     len: 64,
     },
 ];
 

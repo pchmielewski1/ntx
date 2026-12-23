@@ -3,11 +3,12 @@
 #[cfg(test)]
 mod tests;
 
-/// RFC 2104 §2's key `k'`: the key itself when it is no longer than the block, its own hash
-/// when it is longer, and then zeros out to the block's length. mirrors ntx_hmac_sha256_init
-/// (src/crypto/ntx_hmac.c:8), whose `memset(k, 0, sizeof k)` (line 10), `if (klen > 64)
-/// ntx_sha256(key, klen, k)` (line 11) and `memcpy(k, key, klen)` (line 12) are these three
-/// steps in that order.
+/// The B-byte key block `k'` the two pads are made from (RFC 2104 §2's step (1), "append zeros
+/// to the end of K to create a B byte string"): the key itself when it is no longer than the
+/// block, its own hash when it is longer, and then zeros out to the block's length. mirrors
+/// ntx_hmac_sha256_init (src/crypto/ntx_hmac.c:8), whose `memset(k, 0, sizeof k)` (line 10),
+/// `if (klen > 64) ntx_sha256(key, klen, k)` (line 11) and `memcpy(k, key, klen)` (line 12) are
+/// these three steps in that order.
 ///
 /// `hashed` is the key's hash, computed by the caller because only the caller knows which hash
 /// this is. `requires` says it is no longer than the block, which is what lets the loop below
@@ -30,7 +31,8 @@ fn keyed(key: &[u8], hashed: &[u8], block: usize) -> Vec<u8>
     out
 }
 
-/// The block with every byte xored by one byte: §2's `k' ⊕ ipad` and `k' ⊕ opad`. mirrors the
+/// The block with every byte xored by one byte: the `K XOR ipad` and `K XOR opad` of §2's
+/// `H(K XOR opad, H(K XOR ipad, text))`, with `k'` in K's place. mirrors the
 /// two `for (int i = 0; i < 64; i++) pad[i] = k[i] ^ …` loops of ntx_hmac_sha256_init
 /// (src/crypto/ntx_hmac.c:14 and :17), which are one loop under the two constants.
 #[total]
@@ -63,10 +65,11 @@ fn cat(a: &[u8], b: &[u8]) -> Vec<u8>
     out
 }
 
-/// HMAC-SHA-256, RFC 2104 §2: `H(k' ⊕ opad ‖ H(k' ⊕ ipad ‖ msg))` with SHA-256 as H and §3's
-/// B = 64. mirrors ntx_hmac_sha256 (src/crypto/ntx_hmac.c:38): its `kb` is `keyed`, its `pad`
-/// is `xored`, its two init/update/final triples (lines 15-16 and 31-33) are the two `digest`
-/// calls, and 0x36 and 0x5c are the `^ 0x36` and `^ 0x5C` of lines 14 and 17.
+/// HMAC-SHA-256, RFC 2104 §2's `H(K XOR opad, H(K XOR ipad, text))` with SHA-256 as H and
+/// B = 64, SHA-256's own block: FIPS 180-4 §5.1.1 pads it to multiples of 512 bits. mirrors
+/// ntx_hmac_sha256 (src/crypto/ntx_hmac.c:38): its `kb` is `keyed`, its `pad` is `xored`, its two
+/// init/update/final triples (lines 15-16 and 31-33) are the two `digest` calls, and 0x36 and
+/// 0x5c are the `^ 0x36` and `^ 0x5C` of lines 14 and 17.
 #[total]
 pub fn sha256(key: &[u8], msg: &[u8]) -> [u8; 32]
     ensures { result ≡ specs.hmac_sha256 key.now msg.now }
@@ -77,7 +80,8 @@ pub fn sha256(key: &[u8], msg: &[u8]) -> [u8; 32]
     ntx_sha256::digest(&cat(&xored(&kb, 0x5c), &inner[..]))
 }
 
-/// HMAC-SHA-512, RFC 2104 §2 with SHA-512 as H and §3's B = 128. The C tree has no
+/// HMAC-SHA-512, RFC 2104 §2 with SHA-512 as H and B = 128, SHA-512's own block (FIPS 180-4
+/// §5.1.2 pads it to multiples of 1024 bits). The C tree has no
 /// HMAC-SHA-512: its second width is SHA-384, gated on NTX_WITH_SHA384
 /// (src/crypto/ntx_hmac.c:51), and that one's block is 128 too (lines 55, 60 and 63). So this
 /// is §2 over the already proved `ntx_sha512`, with the same three helpers at that block

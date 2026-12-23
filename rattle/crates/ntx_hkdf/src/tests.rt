@@ -16,9 +16,9 @@ fn extract_matches_the_c_tree() {
 }
 
 /// Expand at every length the C tree pins: 1, the C's 8160 = 255 x 32 ceiling
-/// (src/crypto/ntx_hkdf.h:4), the 1000 and 4096 of test/t_hkdf.c, and lengths that are not
-/// multiples of 32 so the last block has to be cut. Each row's `okm` is what the C's
-/// `ntx_hkdf_expand` wrote for it.
+/// (NTX_HKDF_MAX_OKM, src/crypto/ntx_hkdf.h:15), the 1000 and 4096 of test/t_hkdf.c, and
+/// lengths that are not multiples of 32 so the last block has to be cut. Each row's `okm` is
+/// what the C's `ntx_hkdf_expand` wrote for it.
 #[test]
 fn expand_matches_the_c_tree() {
     for kat in EXPAND_SHA256_KATS {
@@ -26,12 +26,17 @@ fn expand_matches_the_c_tree() {
     }
 }
 
-/// The refusals: `len` of 0 and 255 x 32 + 1 at both widths -- RFC 5869 §2.3's L <= 255 HashLen
-/// checked at both ends, which is the `L == 0 || L > NTX_HKDF_MAX_OKM` of
-/// src/crypto/ntx_hkdf.c:20 that makes its drivers print -1 -- and a prk that is not HashLen
-/// bytes, which that file's `const uint8_t prk[32]` cannot read without running past its end.
+/// Every row of both REJECTS consts asks for `None`, and the two kinds come from different
+/// places. The `len` rows -- 0 and 255 x HashLen + 1, at both widths -- are §2.3's ceiling on L
+/// plus the C's own `L == 0 || L > NTX_HKDF_MAX_OKM` (src/crypto/ntx_hkdf.c:20), which is what
+/// makes test/t_mac_kat.c print -1 there; the compiled C refuses exactly those four rows when
+/// gen_vectors.py asks it. The `prk` rows -- one octet under and one over HashLen at each width,
+/// at a `len` that is otherwise accepted -- are contract-sourced, not C-recorded:
+/// `const uint8_t prk[32]` (src/crypto/ntx_hkdf.h:17) has no answer for a key of that length, so
+/// the only thing they can be checked against is the spec's `eqb (length prk) h` clause, which
+/// this very loop is the executable form of.
 #[test]
-fn expand_refuses_what_the_c_returns_minus_one_for() {
+fn expand_refuses_the_lengths_and_the_wrong_sized_keys() {
     for kat in EXPAND_SHA256_REJECTS {
         assert!(expand(kat.prk, kat.info, kat.len) == None);
     }
@@ -41,7 +46,8 @@ fn expand_refuses_what_the_c_returns_minus_one_for() {
 }
 
 /// RFC 5869 Appendix A.1, spelled out: the salt, IKM and info of A.1, the PRK it records (which
-/// test/t_hkdf.c:39 records as well), and the 42 octets its Expand gives. 42 is the interesting
+/// test/t_hkdf.c:54 loads from test/vectors/hkdf/extract1.expected as well), and the 42 octets
+/// its Expand gives. 42 is the interesting
 /// length -- one block plus 10 octets -- so a chain that never cut, or cut at the wrong place,
 /// fails on a byte rather than on a position in a table.
 #[test]
@@ -95,8 +101,8 @@ fn every_output_is_the_prefix_of_the_next() {
 
 /// The two ceilings, exactly: 255 x 32 and 255 x 64 are accepted and one past each is refused
 /// (RFC 5869 §2.3's L <= 255 HashLen). The accepted 8160-byte output is also a recorded row, the
-/// `mac-kat-expand` one of test/vectors/mac/vectors.txt, and test/t_mac_kat.c:78 pins that call
-/// at -1 for 8161.
+/// `mac-kat-expand` one of test/vectors/mac/vectors.txt; test/t_mac_kat.c:78 pins that 8160 call
+/// as answered and :79 pins 8161 returning -1.
 #[test]
 fn the_two_ceilings() {
     let prk = extract(&[3u8; 13], &[4u8; 22]);

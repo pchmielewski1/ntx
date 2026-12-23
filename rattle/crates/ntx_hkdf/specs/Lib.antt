@@ -44,14 +44,18 @@ chain mac prk info (suc i) = chain mac prk info i ++ t_of mac prk info (suc i)
 -- §2.3's Expand in full, the truncation included: OKM is the first L octets of that chain.
 --
 -- Three refusals, all `None`:
---   * L > 255 × HashLen, §2.3's "if L > 255 × HashLen then output an error", which the C writes
---     `L > NTX_HKDF_MAX_OKM` (src/crypto/ntx_hkdf.h:4, src/crypto/ntx_hkdf.c:20);
---   * L == 0, §2.3's L ≥ 1, which is the same line's `L == 0` in the C (ntx_hkdf.c:20) and the
---     empty chain that would otherwise be indistinguishable from a one-block chain of nothing;
---   * a PRK that is not HashLen octets. §2.3 takes PRK from §2.2, where it is HashLen long by
---     HMAC's own output size, and the C fixes it too: `const uint8_t prk[32]` (ntx_hkdf.h:12)
---     is read as a 32-byte HMAC key unconditionally (ntx_hkdf.c:24), so a shorter caller array
---     is read past its end. `None` is that case's answer, not a partial function.
+--   * L > 255 × HashLen, outside §2.3's own input constraint on L, which is written
+--     `(<= 255*HashLen)`; the C spells it `L > NTX_HKDF_MAX_OKM` (src/crypto/ntx_hkdf.h:15,
+--     src/crypto/ntx_hkdf.c:20);
+--   * L == 0, which §2.3 does not refuse -- it bounds L only from above -- so this is ours: the
+--     C's same line says `L == 0` (ntx_hkdf.c:20), and a zero-length OKM would otherwise be the
+--     same answer as an empty chain;
+--   * a PRK that is not HashLen octets. §2.3 takes PRK from §2.2, where HMAC's own output size
+--     makes it HashLen long, and asks here for "a pseudorandom key of at least HashLen octets",
+--     so a longer PRK is allowed by the standard and refused by us: the C fixes the key at
+--     `const uint8_t prk[32]` (ntx_hkdf.h:17) and reads all 32 of it as the HMAC key
+--     (ntx_hkdf.c:24), which a shorter caller array cannot survive and a longer one cannot be
+--     handed over. `None` is that case's answer, which keeps the function total, not partial.
 abbrev pub expand : (List ℕ → List ℕ → List ℕ) → ℕ → List ℕ → List ℕ → ℕ → Option (List ℕ)
 expand mac h prk info len =
   cond (eqb (length prk) h && ltb zero len && leb len (255 * h))
@@ -73,7 +77,7 @@ abbrev pub chain_256 : List ℕ → List ℕ → ℕ → List ℕ
 chain_256 prk info count = chain mac256 prk info count
 
 -- SHA-512: HashLen = 64. Same two definitions, different HMAC and width; the C tree's second
--- width is SHA-384 (src/crypto/ntx_hkdf.c:33), which it has no HKDF for.
+-- width is SHA-384 (src/crypto/ntx_hkdf.c:49), which it has no HKDF for.
 abbrev pub extract_512 : List ℕ → List ℕ → List ℕ
 extract_512 salt ikm = extract mac512 salt ikm
 

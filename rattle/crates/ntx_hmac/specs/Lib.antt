@@ -10,34 +10,42 @@ from Rattle.ntx_sha512.specs use final_bits as sha512_bits
 
 -- HMAC, RFC 2104 §2, over a hash written by another crate. `hash` is that hash's one-shot
 -- (ntx_sha256's or ntx_sha512's `final_bits`, the digest of a whole message) and `block` is its
--- block length B: 64 for SHA-256, 128 for SHA-512 (RFC 2104 §3). Nothing here restates SHA: the
--- compression, the padding and the iteration are those crates' specs, reached through `hash`.
+-- block length B: §2 names B and nothing else ("We denote by B the byte-length of such
+-- blocks"), so the two numbers come from the hashes themselves -- FIPS 180-4 §5.1.1 pads
+-- SHA-256 to multiples of 512 bits and §5.1.2 pads SHA-512 to multiples of 1024, the 64 and
+-- 128 bytes of its Figure 1. Nothing here restates SHA: the compression, the padding and the
+-- iteration are those crates' specs, reached through `hash`.
 
--- ---- §2's key, k' -----------------------------------------------------------
+-- ---- §2's step (1): the key block, `k'` ------------------------------------
 
 -- The key the two pads are made from: `k` itself when it is no longer than the block, its own
--- hash when it is longer (§2's `H(K)`), and then zeros out to B bytes either way. §2's `0 0 … 0`
--- is `replicate b 0`, and `take b` is what makes both branches exactly B bytes long.
+-- hash when it is longer -- §2: "Applications that use keys longer than B bytes will first hash
+-- the key using H and then use the resultant L byte string as the actual key to HMAC" -- and then
+-- zeros out to B bytes either way, which is §2's step (1): "append zeros to the end of K to
+-- create a B byte string". Those zeros are `replicate b 0`, and `take b` is what makes both
+-- branches exactly B bytes long. `k'` is our name for that string; §2 gives it no symbol.
 abbrev pub keyed : List ℕ → List ℕ → ℕ → List ℕ
 keyed k h b = take b (cond (ltb b (length k)) h k ++ replicate b 0)
 
 -- ---- §2's two pads ----------------------------------------------------------
 
--- A block with every byte xored by one byte: §2's `k' ⊕ ipad` (0x36) and `k' ⊕ opad` (0x5c).
+-- A block with every byte xored by one byte. §2 defines `ipad = the byte 0x36 repeated B times`
+-- and `opad = the byte 0x5C repeated B times`, and its construction xors each with the key block.
 abbrev pub xor_byte : List ℕ → ℕ → List ℕ
 xor_byte [] _ = []
 xor_byte (x ∷ xs) pad = bit_xor x pad ∷ xor_byte xs pad
 
 -- ---- §2, the construction --------------------------------------------------
 
--- H(k' ⊕ opad ∥ H(k' ⊕ ipad ∥ m)). The two `H`s are the same one-shot, so the inner one pads and
--- iterates exactly as the outer one does, which is what §2 means by writing them identically.
+-- `H(K XOR opad, H(K XOR ipad, text))`, §2's own spelling, with `k'` in K's place and `++` for
+-- concatenation. The two `H`s are the same one-shot, so the inner one pads and iterates exactly
+-- as the outer one does, which is what writing them identically in §2 means.
 abbrev pub hmac : (List ℕ → List ℕ) → ℕ → List ℕ → List ℕ → List ℕ
 hmac hash b k m =
     hash (xor_byte (keyed k (hash k) b) 0x5c
          ++ hash (xor_byte (keyed k (hash k) b) 0x36 ++ m))
 
--- The two the code promises, each with its hash and that hash's B from §3.
+-- The two the code promises: each hash, and that hash's own block length (FIPS 180-4 Figure 1).
 abbrev pub hmac_sha256 : List ℕ → List ℕ → List ℕ
 hmac_sha256 k m = hmac sha256_bits 64 k m
 

@@ -22,7 +22,7 @@ from std.Path use ap, subst, sym, ◌∙◌
 -- ---- the spec's own facts ---------------------------------------------------
 
 -- A key block is exactly the block's length long, whichever branch of §2's key rule was taken:
--- §2's `0 0 … 0` alone reaches B, so `take` never cuts anything the contract promises.
+-- §2's step (1) zeros alone reach B, so `take` never cuts anything the contract promises.
 pub keyed-length : (k h : List ℕ) (b : ℕ) → length (keyed k h b) ≡ b
 unfolding keyed
 keyed-length k h b = grind (length-append, length-replicate, length-take)

@@ -5,7 +5,7 @@ mod tests;
 
 /// `a` followed by `b`, as one buffer. The chain needs it three times a round -- §2.3's
 /// `T(i-1) || info || i` -- where the C needs it zero times because it hands those three pieces
-/// to the same incremental HMAC one after another (src/crypto/ntx_hkdf.c:30, :32, :34).
+/// to the same incremental HMAC one after another (src/crypto/ntx_hkdf.c:30, :31, :32).
 #[total]
 fn cat(a: &[u8], b: &[u8]) -> Vec<u8>
     ensures { result ≡ a.now ++ b.now }
@@ -19,8 +19,9 @@ fn cat(a: &[u8], b: &[u8]) -> Vec<u8>
     out
 }
 
-/// `dst` with every byte of `more` added to the end. The C's equivalent is the `memcpy(okm + done,
-/// t, want)` of src/crypto/ntx_hkdf.c:40, which appends one round's HMAC to the growing OKM.
+/// `dst` with every byte of `more` added to the end. The C's equivalent is the
+/// `memcpy(okm + done, t, n)` of src/crypto/ntx_hkdf.c:36, which appends one round's HMAC --
+/// `n` of them, cut at :35 -- to the growing OKM.
 #[total]
 fn snoc_all(dst: Vec<u8>, more: &[u8]) -> Vec<u8>
     ensures { result ≡ dst ++ more.now }
@@ -49,7 +50,7 @@ fn chain_256(prk: &[u8], info: &[u8], count: usize) -> Vec<u8>
     ensures { result ≡ specs.chain_256 prk.now info.now count }
 {
     let mut out: Vec<u8> = Vec::new();
-    // The C's `uint8_t t[32]` with `size_t tlen = 0` to begin with (src/crypto/ntx_hkdf.c:25),
+    // The C's `uint8_t t[32]` with `size_t tlen = 0` to begin with (src/crypto/ntx_hkdf.c:25-26),
     // which is the empty `t` here: §2.3's T(0).
     let mut t: Vec<u8> = Vec::new();
     // `k` counts the blocks already appended, so the round about to be taken is §2.3's number
@@ -57,7 +58,7 @@ fn chain_256(prk: &[u8], info: &[u8], count: usize) -> Vec<u8>
     let mut k = 0;
     while k < count {
         // §2.3's T(i-1) || info || i, in that order, with `i` as the single octet §2.3 says. The
-        // C's `if (tlen)` and `if (info_len)` guards (ntx_hkdf.c:30, :32) skip empty pieces;
+        // C's `if (tlen)` and `if (info_len)` guards (ntx_hkdf.c:30, :31) skip empty pieces;
         // appending an empty piece is nothing, so they need no match here.
         let round = cat(&cat(&t, info), &[(k + 1) as u8]);
         let ti = ntx_hmac::sha256(prk, &round);
@@ -69,9 +70,10 @@ fn chain_256(prk: &[u8], info: &[u8], count: usize) -> Vec<u8>
     out
 }
 
-/// The first `want` bytes of `src`, or all of it when it is shorter: §2.3's "OKM is the first L
-/// octets of the chain", which the C does at `want = L - done` before its `memcpy`
-/// (src/crypto/ntx_hkdf.c:38-40). Here the whole chain is built first and this cuts it.
+/// The first `want` bytes of `src`, or all of it when it is shorter: §2.3's `OKM = first L
+/// octets of T`. The C cuts per round instead, at `size_t n = L - done < 32 ? L - done : 32`
+/// before its `memcpy` (src/crypto/ntx_hkdf.c:35-36). Here the whole chain is built first and
+/// this cuts it.
 #[total]
 fn prefix(src: &[u8], want: usize) -> Vec<u8>
     ensures { result ≡ take want src.now }
@@ -90,8 +92,8 @@ fn prefix(src: &[u8], want: usize) -> Vec<u8>
 ///
 /// The C's `if (!salt || salt_len == 0)` branch (ntx_hkdf.c:9) hands HMAC a 32-byte all-zero
 /// salt; an empty `salt` here is the same HMAC key, because RFC 2104 §2 zero pads a short key to
-/// the block and both salts are then the all-zero key. §2.2 says so itself: "If not provided, set
-/// salt to a string of HashLen zeros".
+/// the block and both salts are then the all-zero key. §2.2 says so itself: "if not provided, it
+/// is set to a string of HashLen zeros".
 #[total]
 pub fn extract(salt: &[u8], ikm: &[u8]) -> [u8; 32]
     ensures { result ≡ specs.extract_256 salt.now ikm.now }
@@ -102,11 +104,19 @@ pub fn extract(salt: &[u8], ikm: &[u8]) -> [u8; 32]
 /// HKDF-Expand with SHA-256, RFC 5869 §2.3: the first `len` octets of
 /// T(1) || T(2) || ..., each T(i) = HMAC-SHA-256(prk, T(i-1) || info || i).
 ///
-/// `None` is §2.3's "output an error": `len` over 255 × 32 (the C's `L > NTX_HKDF_MAX_OKM`,
-/// ntx_hkdf.c:20), `len` of zero (the same line's `L == 0`), or a `prk` that is not 32 bytes --
-/// §2.3's PRK comes from §2.2 and is HashLen long, and the C's `const uint8_t prk[32]`
-/// (ntx_hkdf.h:12) is read whole as an HMAC key (ntx_hkdf.c:24), so a short caller array would be
-/// read past its end.
+/// Three `None`s.
+///
+/// `len` over 255 × 32 is §2.3's own limit on L, whose input list reads `(<= 255*HashLen)`; the C
+/// writes it `L > NTX_HKDF_MAX_OKM` (ntx_hkdf.c:20, the define at ntx_hkdf.h:15). `len` of zero is
+/// not refused by §2.3 -- it only bounds L above -- so that one is ours, matching the same line's
+/// `L == 0` and keeping a zero-length output from being the same answer as an empty chain.
+///
+/// A `prk` that is not 32 bytes is a deliberate tightening, not §2.3 fidelity: §2.3 asks for "a
+/// pseudorandom key of at least HashLen octets", which a 40-byte key satisfies. Refusing longer
+/// ones too is what makes this function total over a slice while agreeing with
+/// `const uint8_t prk[32]` (ntx_hkdf.h:17), which ntx_hkdf.c:24 reads all 32 of as the HMAC key --
+/// a longer caller array is unreadable there and a shorter one is read past its end. A caller who
+/// follows §2.2 into §2.3 loses nothing: `extract` returns exactly HashLen octets.
 #[total]
 pub fn expand(prk: &[u8], info: &[u8], len: usize) -> Option<Vec<u8>>
     ensures { result ≡ specs.expand_256 prk.now info.now len }
@@ -115,7 +125,7 @@ pub fn expand(prk: &[u8], info: &[u8], len: usize) -> Option<Vec<u8>>
         None
     } else {
         // ceil(len / 32) blocks, the chain long enough for the cut to have something to take. The
-        // C stops mid-block instead, at `want = L - done` (ntx_hkdf.c:38).
+        // C stops mid-block instead, at `n = L - done` (ntx_hkdf.c:35).
         let blocks = chain_256(prk, info, (len + 31) / 32);
         Some(prefix(&blocks, len))
     }
@@ -143,7 +153,7 @@ fn chain_512(prk: &[u8], info: &[u8], count: usize) -> Vec<u8>
 }
 
 /// HKDF-Extract with SHA-512, RFC 5869 §2.2 with HashLen 64. The C tree has no HKDF at this
-/// width -- its SHA-384 is gated on NTX_WITH_SHA384 (src/crypto/ntx_hkdf.c:33) and has no
+/// width -- its SHA-384 is gated on NTX_WITH_SHA384 (src/crypto/ntx_hkdf.c:49) and has no
 /// Extract or Expand -- so this is §2.2 over the proved HMAC-SHA-512.
 #[total]
 pub fn extract_512(salt: &[u8], ikm: &[u8]) -> [u8; 64]
@@ -153,7 +163,7 @@ pub fn extract_512(salt: &[u8], ikm: &[u8]) -> [u8; 64]
 }
 
 /// HKDF-Expand with SHA-512, RFC 5869 §2.3 at HashLen 64, so the ceiling is 255 × 64 = 16320
-/// instead of the C's 8160 (ntx_hkdf.h:4).
+/// instead of the C's 8160 (NTX_HKDF_MAX_OKM, ntx_hkdf.h:15).
 #[total]
 pub fn expand_512(prk: &[u8], info: &[u8], len: usize) -> Option<Vec<u8>>
     ensures { result ≡ specs.expand_512 prk.now info.now len }
