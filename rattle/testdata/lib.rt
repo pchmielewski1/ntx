@@ -4,3 +4,5 @@
 /// Do not edit: each file names the driver and the implementation it came from.
 pub mod sha1;
 pub mod sha256;
+pub mod sha512;
+pub mod sha3;

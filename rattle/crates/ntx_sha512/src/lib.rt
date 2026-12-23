@@ -1,0 +1,245 @@
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem?, get_or };
+
+#[cfg(test)]
+mod tests;
+
+/// FIPS 180-4 §4.2.3, the round constants. mirrors K[] (src/crypto/ntx_sha512.c:6).
+const K: [u64; 80] = [
+    0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
+    0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64,
+    0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64,
+    0x72be5d74f27b896fu64, 0x80deb1fe3b1696b1u64, 0x9bdc06a725c71235u64, 0xc19bf174cf692694u64,
+    0xe49b69c19ef14ad2u64, 0xefbe4786384f25e3u64, 0x0fc19dc68b8cd5b5u64, 0x240ca1cc77ac9c65u64,
+    0x2de92c6f592b0275u64, 0x4a7484aa6ea6e483u64, 0x5cb0a9dcbd41fbd4u64, 0x76f988da831153b5u64,
+    0x983e5152ee66dfabu64, 0xa831c66d2db43210u64, 0xb00327c898fb213fu64, 0xbf597fc7beef0ee4u64,
+    0xc6e00bf33da88fc2u64, 0xd5a79147930aa725u64, 0x06ca6351e003826fu64, 0x142929670a0e6e70u64,
+    0x27b70a8546d22ffcu64, 0x2e1b21385c26c926u64, 0x4d2c6dfc5ac42aedu64, 0x53380d139d95b3dfu64,
+    0x650a73548baf63deu64, 0x766a0abb3c77b2a8u64, 0x81c2c92e47edaee6u64, 0x92722c851482353bu64,
+    0xa2bfe8a14cf10364u64, 0xa81a664bbc423001u64, 0xc24b8b70d0f89791u64, 0xc76c51a30654be30u64,
+    0xd192e819d6ef5218u64, 0xd69906245565a910u64, 0xf40e35855771202au64, 0x106aa07032bbd1b8u64,
+    0x19a4c116b8d2d0c8u64, 0x1e376c085141ab53u64, 0x2748774cdf8eeb99u64, 0x34b0bcb5e19b48a8u64,
+    0x391c0cb3c5c95a63u64, 0x4ed8aa4ae3418acbu64, 0x5b9cca4f7763e373u64, 0x682e6ff3d6b2b8a3u64,
+    0x748f82ee5defb2fcu64, 0x78a5636f43172f60u64, 0x84c87814a1f0ab72u64, 0x8cc702081a6439ecu64,
+    0x90befffa23631e28u64, 0xa4506cebde82bde9u64, 0xbef9a3f7b2c67915u64, 0xc67178f2e372532bu64,
+    0xca273eceea26619cu64, 0xd186b8c721c0c207u64, 0xeada7dd6cde0eb1eu64, 0xf57d4f7fee6ed178u64,
+    0x06f067aa72176fbau64, 0x0a637dc5a2c898a6u64, 0x113f9804bef90daeu64, 0x1b710b35131c471bu64,
+    0x28db77f523047d84u64, 0x32caab7b40c72493u64, 0x3c9ebe0a15c9bebcu64, 0x431d67c49c100d4cu64,
+    0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64
+];
+
+/// FIPS 180-4 §5.3.1, the initial hash value for SHA-512. mirrors H512 (src/crypto/ntx_sha512.c:63).
+const IV_512: [u64; 8] = [
+    0x6a09e667f3bcc908u64, 0xbb67ae8584caa73bu64, 0x3c6ef372fe94f82bu64, 0xa54ff53a5f1d36f1u64,
+    0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64, 0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64
+];
+
+/// FIPS 180-4 §5.3.2, the initial hash value for SHA-384. mirrors H384 (src/crypto/ntx_sha512.c:67).
+const IV_384: [u64; 8] = [
+    0xcbbb9d5dc1059ed8u64, 0x629a292a367cd507u64, 0x9159015a3070dd17u64, 0x152fecd8f70e5939u64,
+    0x67332667ffc00b31u64, 0x8eb44a8768581511u64, 0xdb0c2e0d64f98fa7u64, 0x47b5481dbefa4fa4u64
+];
+
+/// ROTR(k, x), FIPS 180-4 §4.1.2. mirrors ROR64 (src/crypto/ntx_sha512.c:29).
+#[total]
+fn rotr(x: u64, k: u64) -> u64
+    requires { 0 < k × k < 64 }
+    ensures { result ≡ specs.rotr x k }
+{
+    (x >> k) | (x << (64 - k))
+}
+
+/// The block's 80 schedule words, FIPS 180-4 §6.4.2 (a). mirrors the two `w[]` loops of
+/// compress (src/crypto/ntx_sha512.c:49). The C fills `w[0..16]` by hand and then extends it;
+/// one loop over the same two clauses, growing one Vec, says the same thing.
+#[total]
+fn schedule(block: &[u8]) -> Vec<u64>
+    requires { 128 ≤ length block.now }
+    ensures full { result ≡ specs.schedule_prefix 80 block.now }
+{
+    let mut w: Vec<u64> = Vec::new();
+    let mut i = 0;
+    while i < 80 {
+        let next: u64 = if i < 16 {
+            // (W[i]) the big-endian word of the block's bytes 8i .. 8i + 8
+            match ntx_bits::be_at(block, 8 * i, 8) {
+                Some(word) => word,
+                None => 0,
+            }
+        } else {
+            let s0 = rotr(w[i - 15], 1) ^ rotr(w[i - 15], 8) ^ (w[i - 15] >> 7);
+            let s1 = rotr(w[i - 2], 19) ^ rotr(w[i - 2], 61) ^ (w[i - 2] >> 6);
+            w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1)
+        };
+        w.push(next);
+        i += 1;
+    }
+    w
+}
+
+/// One block through the compression function, FIPS 180-4 §6.4.2. mirrors compress
+/// (src/crypto/ntx_sha512.c:47). The C takes `h` by pointer and adds the round's result into it
+/// in place; this returns the eight words instead, so the caller never has a half-updated state
+/// to reason about, and `ntx_merkle` can hold a block's digest in one binding.
+#[total]
+pub fn compress_512(state: &[u64; 8], block: &[u8]) -> [u64; 8]
+    requires { 128 ≤ length block.now }
+    ensures { result ≡ specs.compress state.now block.now }
+{
+    let w = schedule(block);
+    let mut st: [u64; 8] = *state;
+    let mut t = 0;
+    while t < 80 {
+        let a = st[0];
+        let b = st[1];
+        let c = st[2];
+        let d = st[3];
+        let e = st[4];
+        let f = st[5];
+        let g = st[6];
+        let h = st[7];
+        let s1 = rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41);
+        let cc = (e & f) ^ (!e & g);
+        let t1 = h.wrapping_add(s1).wrapping_add(cc).wrapping_add(K[t]).wrapping_add(w[t]);
+        let s0 = rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39);
+        let mj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(mj);
+        st = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
+        t += 1;
+    }
+    // §6.4.2 (e): H(i) + the round's a .. h, word by word. mirrors h[i] += … (line 58).
+    let mut out: [u64; 8] = [0; 8];
+    let mut i = 0;
+    while i < 8 {
+        out[i] = st[i].wrapping_add(state[i]);
+        i += 1;
+    }
+    out
+}
+
+/// How many zeros §4.1 pads with, for a message whose length after the 1 bit is `after`.
+/// mirrors the two memsets of ntx_sha512_final (src/crypto/ntx_sha512.c:102): it zeroes to the
+/// end of the block and starts a new one when the byte will not fit in the last 16, and either
+/// way ends up at byte 112, so the zeros are 112 - rest, or 240 - rest when rest is past 112.
+#[total]
+fn zero_count_of(after: usize) -> usize
+    ensures { result ≡ specs.zero_count after }
+{
+    let rest = after % 128;
+    if rest <= 112 { 112 - rest } else { 240 - rest }
+}
+
+/// FIPS 180-4 §4.1, the padded message: the bytes, a 1 bit, the zeros that leave the length
+/// ≡ 112 (mod 128), and the length in bits as sixteen bytes. mirrors what ntx_sha512_final
+/// (src/crypto/ntx_sha512.c:98) feeds to the last two compressions.
+#[total]
+fn pad(data: &[u8]) -> Vec<u8>
+    ensures bits { result ≡ specs.pad data.now }
+    ensures blocks { length result % 128 ≡ 0 }
+{
+    // The C copies the message into its buffer a byte at a time (ntx_sha512_update, line 86).
+    let mut padded: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        padded.push(data[i]);
+        i += 1;
+    }
+    padded.push(0x80);
+
+    // The C memsets up to byte 112 of a block, having finished the block first when the 1 bit did
+    // not leave room; that is this many zeros (line 103 and line 107).
+    let zeros = zero_count_of(padded.len());
+    let mut k = 0;
+    while k < zeros {
+        padded.push(0);
+        k += 1;
+    }
+
+    // §5.1.1's 128-bit length field: the C writes a zero word and then the bit count
+    // (put_be64(c->blk + 112, 0) and put_be64(c->blk + 120, bits), lines 108 and 109), so the
+    // first eight bytes of the field are zeros and cannot depend on the message at all.
+    let mut z: usize = 0;
+    while z < 8 {
+        padded.push(0);
+        z += 1;
+    }
+
+    // The low eight bytes, most significant first. The C shifts a byte at a time (put_be64,
+    // line 44); `to_be_bytes` is the same eight bytes in the same order.
+    let bits = 8u64.wrapping_mul(data.len() as u64);
+    let length_bytes = bits.to_be_bytes();
+    let mut j: usize = 0;
+    while j < 8 {
+        padded.push(length_bytes[j]);
+        j += 1;
+    }
+    padded
+}
+
+/// FIPS 180-4 §6.4.2's Merkle–Damgård iteration: the initial value through every 128-byte block
+/// of a padded message. mirrors the update loop of ntx_sha512_update (src/crypto/ntx_sha512.c:91),
+/// which calls compress once per full block it is given. `iv` is a parameter because SHA-384 runs
+/// the same iteration from a different start (§5.3.2).
+#[total]
+fn md_of(iv: &[u64; 8], bytes: &[u8]) -> [u64; 8]
+    requires { length bytes.now % 128 ≡ 0 }
+    ensures { result ≡ specs.md iv.now (specs.chunks bytes.now) }
+{
+    let mut st: [u64; 8] = *iv;
+    let mut blocks = 0;
+    while blocks * 128 < bytes.len() {
+        st = compress_512(&st, &bytes[128 * blocks..128 * blocks + 128]);
+        blocks += 1;
+    }
+    st
+}
+
+/// The eight words as 64 bytes, most significant byte first, from an initial value: §6.4.2 (f)
+/// and the `dn = 8` half of ntx_sha512_final (src/crypto/ntx_sha512.c:112).
+#[total]
+fn digest_512_with_iv(iv: &[u64; 8], data: &[u8]) -> [u8; 64]
+    ensures { result ≡ specs.final_bits_of iv.now data.now }
+{
+    let padded = pad(data);
+    let st = md_of(iv, &padded);
+    // §6.4.2 (f): the eight words, most significant byte first. mirrors put_be64(out + 8i, h[i]).
+    let mut out: [u8; 64] = [0; 64];
+    let mut i = 0;
+    while i < 8 {
+        let bs = st[i].to_be_bytes();
+        let mut j: usize = 0;
+        while j < 8 {
+            out[8 * i + j] = bs[j];
+            j += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The 64-byte SHA-512 digest, FIPS 180-4 §6.5.1. mirrors ntx_sha512_oneshot
+/// (src/crypto/ntx_sha512.c:115).
+#[total]
+pub fn digest_512(data: &[u8]) -> [u8; 64]
+    ensures { result ≡ specs.final_bits data.now }
+{
+    digest_512_with_iv(&IV_512, data)
+}
+
+/// The 48-byte SHA-384 digest, FIPS 180-4 §6.5.2. mirrors ntx_sha384_oneshot
+/// (src/crypto/ntx_sha512.c:122): the SHA-512 machine over §5.3.2's initial value, and then
+/// `dn = 6` of its eight words, which is the first 48 of its 64 bytes.
+#[total]
+pub fn digest_384(data: &[u8]) -> [u8; 48]
+    ensures { result ≡ specs.final_bits_384 data.now }
+{
+    let full = digest_512_with_iv(&IV_384, data);
+    let mut out: [u8; 48] = [0; 48];
+    let mut i = 0;
+    while i < 48 {
+        out[i] = full[i];
+        i += 1;
+    }
+    out
+}

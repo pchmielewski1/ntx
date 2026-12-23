@@ -5,7 +5,7 @@ ghost { from native.List use get_elem?, get_or };
 #[cfg(test)]
 mod tests;
 
-/// FIPS 180-4 §5.2.1, the initial hash value. mirrors ntx_sha1_init (src/crypto/ntx_sha1.c:29).
+/// FIPS 180-4 §5.3.1, the initial hash value. mirrors ntx_sha1_init (src/crypto/ntx_sha1.c:29).
 const IV: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
 
 /// ROTL(k, x), FIPS 180-4 §4.1.2. mirrors rotl (src/crypto/ntx_sha1.c:4).
@@ -17,7 +17,7 @@ fn rotl(x: u32, k: u32) -> u32
     (x << k) | (x >> (32 - k))
 }
 
-/// FIPS 180-4 §6.1.2 (b), the round constant. mirrors the `k` of sha1_block's four cases
+/// FIPS 180-4 §4.2.1, the round constant. mirrors the `k` of sha1_block's four cases
 /// (src/crypto/ntx_sha1.c:17).
 #[total]
 fn k_of(t: usize) -> u32
@@ -78,7 +78,7 @@ pub fn compress(state: &[u32; 5], block: &[u8]) -> [u32; 5]
         let c = st[2];
         let d = st[3];
         let e = st[4];
-        // §6.1.2 (a): f(t; B, C, D), by the four ranges of t.
+        // §4.1.1: f(t; B, C, D), by the four ranges of t.
         let f = if t < 20 {
             (b & c) | (!b & d)
         } else if t < 40 {

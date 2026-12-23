@@ -1,0 +1,372 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_sha512.specs use
+    add64, add_words, be_bytes, bitlen, blocks_of, ch, chunks, compress, final_bits, final_bits_384,
+    final_bits_of, gamma0, gamma1, iv_384, iv_384-length, iv_512, iv_512-length, k_list, k_list-length,
+    k_word, len_bytes, maj, md, next_word, pad, rotr, round, round_of, rounds, schedule_prefix, sigma0,
+    sigma1, w_of, word_at, word_bytes, zero_count
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.ntx_bits.specs use be_of
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    take_next, written_next
+from native.List use
+    drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append,
+    get_or-append_right, get_or-drop, get_or-replicate, get_or-set_same, get_or-set-ne, get_or-take,
+    length-append, length-drop, length-replicate, length-take, length-take_of_le, lengths, replicate,
+    replicate-append-replicate, set, take-append, take-append-drop, take_of_length-le, take-length,
+    take-replicate, take-suc, take-take
+from native.Nat use
+    add-mod, div-add-mod, mod-add-div, mod-eq_of_lt, mod-eq-zero_of_dvd, mod-lt, mod-mod, mul-mod_right,
+    pow-add, pow-suc
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.List use Perm, append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ntx_sha512.crate.needs use
+    compress_512-returns-goal, compress_512-loop-t-preserved-goal, digest_384-returns-goal,
+    digest_512-returns-goal, digest_512_with_iv-returns-goal, md_of-loop-blocks-preserved-goal,
+    pad-loop-k-init-goal, schedule-loop-i-preserved-goal
+
+-- ---- the spec's own facts ---------------------------------------------------
+
+-- The schedule's first `n` words are `n` long.
+pub schedule_prefix-length : (n : ℕ) (bs : List ℕ) → length (schedule_prefix n bs) ≡ n
+schedule_prefix-length zero _ = refl
+schedule_prefix-length (suc i) bs = grind (lengths, schedule_prefix-length i bs)
+
+-- One word more: the schedule's first `suc i` words are its first `i`, plus the next one.
+pub schedule_prefix-snoc : (i : ℕ) (bs : List ℕ) (w : List ℕ) → w ≡ schedule_prefix i bs →
+    w ++ [ next_word i bs w ] ≡ schedule_prefix (suc i) bs
+unfolding schedule_prefix
+schedule_prefix-snoc i bs w h =
+  ap (λ v. v ++ [ next_word i bs w ]) h
+  ∙ sym (ap (λ v. schedule_prefix i bs ++ [ next_word i bs v ]) (sym h))
+
+-- §6.4.2 (d): eight words in, eight words out, however many rounds have run.
+pub rounds-length : (st : List ℕ) (w k : ℕ → ℕ) (n : ℕ) → length st ≡ 8 →
+    length (rounds st w k n) ≡ 8
+rounds-length st w k zero h = h
+rounds-length st w k (suc i) h = refl
+
+-- §6.4.2 (e)'s word-wise addition, element by element.
+pub add_words-length : (x y : List ℕ) → length x ≡ length y → length (add_words x y) ≡ length x
+add_words-length [] y h = refl
+add_words-length (x ∷ xs) [] h = grind
+add_words-length (x ∷ xs) (y ∷ ys) h = ap suc (add_words-length xs ys (omega h))
+
+pub add_words-elt : (x y : List ℕ) (i : ℕ) → i < length x → length x ≡ length y →
+    get_or (add_words x y) i 0 ≡ add64 (get_or x i 0) (get_or y i 0)
+add_words-elt [] y i h _ = grind
+add_words-elt (x ∷ xs) [] zero h l = grind
+add_words-elt (x ∷ xs) [] (suc i) h l = grind
+add_words-elt (x ∷ xs) (y ∷ ys) zero h l = refl
+add_words-elt (x ∷ xs) (y ∷ ys) (suc i) h l = add_words-elt xs ys i (omega h) (omega l)
+
+-- One more copy of `a` at the end is one more `replicate`d `a`.
+pub replicate-snoc : (n : ℕ) (a : ℕ) → replicate n a ++ [ a ] ≡ replicate (suc n) a
+unfolding replicate
+replicate-snoc zero a = refl
+replicate-snoc (suc n) a = ap (λ r. a ∷ r) (replicate-snoc n a)
+
+-- The zeros §4.1 needs: with them, the length is congruent to 112 modulo 128.
+pub zeros-mod : (m : ℕ) → (m + zero_count m) % 128 ≡ 112
+zeros-mod m = grind only (add-mod m (zero_count m) 128, mod-eq_of_lt, with_powers)
+
+-- A big-endian encoding is `count` bytes long, and holds the digit at that weight.
+pub big_endian-length : (count n : ℕ) → length (big_endian count n) ≡ count
+big_endian-length zero _ = refl
+big_endian-length (suc count) n = ap suc (big_endian-length count n)
+
+pub big_endian-elt : (count n i : ℕ) → i < count →
+    get_or (big_endian count n) i 0 ≡ n / 2 ^ (8 * (count - 1 - i)) % 256
+big_endian-elt zero n i h = grind
+big_endian-elt (suc count) n zero h =
+  let e : 8 * (suc count - 1 - zero) ≡ 8 * count = omega (h) in
+  sym (ap (λ k. n / 2 ^ k % 256) e)
+big_endian-elt (suc count) n (suc i) h =
+  let e : 8 * (count - 1 - i) ≡ 8 * (suc count - 1 - suc i) = omega (h) in
+  big_endian-elt count n i (omega h) ∙ ap (λ k. n / 2 ^ k % 256) e
+
+-- The digest's bytes: word `i`'s byte `j` sits at `8 * i + j`.
+pub be_bytes-elt : (ws : List ℕ) (i j : ℕ) → i < length ws → j < 8 →
+    get_or (be_bytes ws) (8 * i + j) 0 ≡ get_or (word_bytes (get_or ws i 0)) j 0
+be_bytes-elt [] i j h _ = grind
+be_bytes-elt (w ∷ ws) zero j h l =
+  let e : 8 * zero + j ≡ j = omega in
+  ap (λ n. get_or (be_bytes (w ∷ ws)) n 0) e
+  ∙ get_or-append (word_bytes w) (be_bytes ws) 0 j
+      (omega (big_endian-length 8 w, l, with_powers))
+be_bytes-elt (w ∷ ws) (suc i) j h l =
+  let len-w : length (word_bytes w) ≡ 8 = big_endian-length 8 w in
+  let shift : 8 * suc i + j - 8 ≡ 8 * i + j = omega (with_powers) in
+  get_or-append_right (word_bytes w) (be_bytes ws) 0 (8 * suc i + j) (omega (len-w, with_powers))
+  ∙ ap (λ n. get_or (be_bytes ws) n 0) shift
+  ∙ be_bytes-elt ws i j (omega h) l
+
+-- Merkle–Damgård over a block appended on the right: the new state compresses the old one. The
+-- initial value is a parameter, because SHA-384 iterates from its own (§5.3.2).
+pub md-append_right : (s : List (List ℕ)) (h b : List ℕ) → md h (s ++ [ b ]) ≡ compress (md h s) b
+md-append_right [] h b = refl
+md-append_right (x ∷ t) h b = md-append_right t (compress h x) b
+
+-- All of a padded message's blocks, once its length is a multiple of 128.
+pub blocks_of-all : (n : ℕ) (bs : List ℕ) → 128 * n ≡ length bs → blocks_of n bs ≡ chunks bs
+blocks_of-all n bs h =
+  let q : length bs / 128 ≡ n =
+    omega (h, div-add-mod (length bs) 128, mul-mod_right 128 n) in
+  sym (ap (λ k. blocks_of k bs) q)
+
+-- One block more, said as a rewrite: what `md_of`'s step turns on.
+pub blocks_of-suc : (n : ℕ) (bs : List ℕ) →
+    blocks_of (suc n) bs ≡ blocks_of n bs ++ [ take 128 (drop (128 * n) bs) ]
+unfolding blocks_of
+blocks_of-suc _ _ = refl
+
+-- The words' bytes: eight apiece, so eight words are the digest's 64 bytes.
+pub be_bytes-length : (ws : List ℕ) → length (be_bytes ws) ≡ 8 * length ws
+unfolding be_bytes
+be_bytes-length [] = refl
+be_bytes-length (w ∷ ws) =
+  grind (length-append, big_endian-length 8 w, be_bytes-length ws, with_powers)
+
+-- A `Some` read of a list, however that list was renamed on the way, is its `get_or`.
+pub read-get_or : (s u t : List ℕ) (k v : ℕ) → u ≡ s → t ≡ u → get_elem? t k ≡ Some v →
+    k < length s → v ≡ get_or s k 0
+read-get_or s u t k v e1 e2 is lt =
+  cc (is, ap (λ x. get_elem? x k) (e2 ∙ e1) ∙ get_elem?-eq-get_or s 0 {n = k} lt)
+
+-- The `suc n`'th state is one round over the `n`'th: `rounds` said as a rewrite.
+pub rounds-suc : (st : List ℕ) (w k : ℕ → ℕ) (n : ℕ) →
+    rounds st w k (suc n) ≡ round (rounds st w k n) (w n) (k n)
+rounds-suc st w k zero = refl
+rounds-suc st w k (suc i) = refl
+
+-- No zeros at all is no list at all.
+pub replicate-zero : (a : ℕ) → replicate zero a ≡ []
+unfolding replicate
+replicate-zero _ = refl
+
+pub ruleset default_tactic =
+  (with_elements, with_powers, append-nil, append_assoc, elements, lengths, at_take, take_next,
+   drop_next,
+   drop-take, at_set, at_set_same, at_set_other, at_bound, get_or-append, get_or-append_right,
+   get_or-take, get_or-drop, get_or-replicate, get_or-set_same, get_or-set-ne, length-append,
+   length-replicate, length-take, length-take_of_le, take-append, take-append-drop,
+   take_of_length-le, take-length, take-replicate, take-suc, take-take, replicate-append-replicate,
+   replicate-snoc, replicate-zero, ext_get_or, get_elem?-eq-get_or, get_elem?-eq-none,
+   add_words-elt, add_words-length, schedule_prefix-length, schedule_prefix-snoc, rounds-length,
+   rounds-suc, big_endian-elt, big_endian-length, be_bytes-elt, be_bytes-length, zeros-mod,
+   md-append_right, blocks_of-all, mod-add-div, mul-mod_right, pow-add, pow-suc)
+
+-- ---- what the tactic leaves for us ----------------------------------------
+
+-- The schedule's `i + 1` words: the `i` it had, plus the one word §6.4.2 (a) says comes next.
+pub schedule-loop-i-preserved {𝓁} : schedule-loop-i-preserved-goal {𝓁}
+unfolding next_word word_at gamma0 gamma1 add64 rotr
+schedule-loop-i-preserved known =
+  let bs = known.args.block.now in
+  let w-list = known.loop-i.w in
+  let i = known.loop-i.i in
+  let pref = schedule_prefix i bs in
+  -- The word the branch just pushed, as the spec's next word of the schedule the invariant holds.
+  let next-eq : known.if-i-lt16.next ≡ next_word i bs pref =
+    elim known.if-i-lt16.branch [
+      | inl h ↦
+          -- In this branch the read is in range: `i < 16` puts byte `8 * i + 7` in the block.
+          let bound : 8 * i + 8 ≤ length bs =
+            omega (h.if-i-lt16.is, known.loop-i-test.is, known.requires, with_powers) in
+          elim h.match-be_at.branch [
+          | inl s ↦
+              grind (h.next-is, s.next-is, s.in-Some.is, s.ranges-word.word,
+                     h.be_at.ensures.value bound,
+                     h.if-i-lt16.is, known.loop-i.invariant.0, known.requires, with_powers)
+          | inr z ↦
+              -- The read is in range, so this arm cannot be the one taken.
+              grind (h.next-is, z.next-is, z.in-None.is, h.be_at.ensures.value bound,
+                     h.be_at.ensures.short, h.if-i-lt16.is, known.requires, with_powers)
+        ]
+      | inr h ↦
+          -- The extension clause: every `w[i - 15]` etc. is the schedule's word at that index.
+          let len-pref : length pref ≡ i = schedule_prefix-length i bs in
+          let b15 : i - 15 < length pref = omega (h.if-i-lt16.is, len-pref) in
+          let b2 : i - 2 < length pref = omega (h.if-i-lt16.is, len-pref) in
+          let b16 : i - 16 < length pref = omega (h.if-i-lt16.is, len-pref) in
+          let b7 : i - 7 < length pref = omega (h.if-i-lt16.is, len-pref) in
+          let w-eq = known.loop-i.invariant.0 in
+          let r1 = read-get_or pref w-list h.deref.result.now (i - 15)
+            h.element-value.value w-eq h.deref.ensures.value h.element-value.is b15 in
+          let r2 = read-get_or pref w-list h.deref-else-i-lt16.result.now (i - 15)
+            h.element-value-2.value w-eq h.deref-else-i-lt16.ensures.value h.element-value-2.is b15 in
+          let r3 = read-get_or pref w-list h.deref-else-i-lt16-2.result.now (i - 15)
+            h.element-value-3.value w-eq h.deref-else-i-lt16-2.ensures.value h.element-value-3.is b15 in
+          let r4 = read-get_or pref w-list h.deref-else-i-lt16-3.result.now (i - 2)
+            h.element-value-4.value w-eq h.deref-else-i-lt16-3.ensures.value h.element-value-4.is b2 in
+          let r5 = read-get_or pref w-list h.deref-else-i-lt16-4.result.now (i - 2)
+            h.element-value-5.value w-eq h.deref-else-i-lt16-4.ensures.value h.element-value-5.is b2 in
+          let r6 = read-get_or pref w-list h.deref-else-i-lt16-5.result.now (i - 2)
+            h.element-value-6.value w-eq h.deref-else-i-lt16-5.ensures.value h.element-value-6.is b2 in
+          let r7 = read-get_or pref w-list h.deref-else-i-lt16-6.result.now (i - 16)
+            h.element-value-7.value w-eq h.deref-else-i-lt16-6.ensures.value h.element-value-7.is b16 in
+          let r8 = read-get_or pref w-list h.deref-else-i-lt16-7.result.now (i - 7)
+            h.element-value-8.value w-eq h.deref-else-i-lt16-7.ensures.value h.element-value-8.is b7 in
+          grind only (h.if-i-lt16.is, h.next-is, r1, r2, r3, r4, r5, r6, r7, r8,
+            h.wrapping_add.ensures.value, h.wrapping_add-else-i-lt16.ensures.value,
+            h.wrapping_add-next.ensures.value, h.s0.is, h.s1.is, h.rotr.ensures.value,
+            h.rotr-else-i-lt16.ensures.value, h.rotr-else-i-lt16-2.ensures.value,
+            h.rotr-else-i-lt16-3.ensures.value, with_powers)
+    ]
+  in
+  let i-next : suc i ≡ known.i.result = omega (known.i.is) in
+  ( known.push.ensures.value ∙ ap (λ v. w-list ++ [ v ]) next-eq
+      ∙ ap (λ u. u ++ [ next_word i bs pref ]) known.loop-i.invariant.0
+      ∙ schedule_prefix-snoc i bs pref refl
+      ∙ ap (λ n. schedule_prefix n bs) i-next
+  , omega (known.i.is, known.loop-i-test.is) )
+
+-- Merkle–Damgård: one block more is `compress` over the state the loop holds, from the initial
+-- value the call was given.
+pub md_of-loop-blocks-preserved {𝓁} : md_of-loop-blocks-preserved-goal {𝓁}
+md_of-loop-blocks-preserved known =
+  let bs = known.args.bytes.now in
+  let h = known.args.iv.now in
+  let n = known.loop-blocks.blocks in
+  -- The slice is the block the spec takes: 128 bytes from `128 * n`, which the test leaves room for.
+  let sub : 128 * n + 128 - 128 * n ≡ 128 = omega (known.loop-blocks-test.is, known.len.ensures.value) in
+  let blk : known.index.result.now ≡ take 128 (drop (128 * n) bs) =
+    known.index.ensures.value
+    ∙ drop-take (128 * n) (128 * n + 128) bs
+    ∙ ap (λ e. take e (drop (128 * n) bs)) sub
+  in
+  let n-next : suc n ≡ known.blocks.result = omega (known.blocks.is) in
+  let step : compress (md h (blocks_of n bs)) known.index.result.now ≡ md h (blocks_of (suc n) bs) =
+    sym (md-append_right (blocks_of n bs) h known.index.result.now)
+    ∙ ap (λ b. md h (blocks_of n bs ++ [ b ])) blk
+    ∙ ap (md h) (sym (blocks_of-suc n bs))
+  in
+  ( known.compress_512-st.ensures.value
+      ∙ ap (λ s. compress s known.index.result.now) known.loop-blocks.invariant.0
+      ∙ step
+      ∙ ap (λ k. md h (blocks_of k bs)) n-next
+  , omega (known.blocks.is, known.loop-blocks.invariant.1, known.loop-blocks-test.is,
+           known.len.ensures.value, known.requires, div-add-mod (length bs) 128)
+  , omega (known.blocks.is, known.loop-blocks.invariant.2, known.loop-blocks-test.is,
+           known.len.ensures.value, known.requires, div-add-mod (length bs) 128) )
+
+-- §6.4.2 (c) and (d): one round's `t1` and `t2` over the state the loop holds, with the schedule
+-- the loop built and the constants `k_word`.
+pub compress_512-loop-t-preserved {𝓁} : compress_512-loop-t-preserved-goal {𝓁}
+-- The round's own shape, so the tactic can compare it to the code's eight assignments.
+unfolding rounds round round_of w_of k_word k_list sigma0 sigma1 ch maj add64
+compress_512-loop-t-preserved known =
+  let bs = known.args.block.now in
+  let st = known.loop-t.st in
+  let eight : length st ≡ 8 = known.ranges-loop-t.st-length in
+  let t-lt : known.loop-t.t < 80 = known.loop-t-test.is in
+  -- Stated as the rounds' output, so the tactic rewrites the left away from `rounds`.
+  let rounds-is-st : rounds known.args.state.now (w_of bs) k_word known.loop-t.t ≡ st =
+    sym known.loop-t.invariant.0 in
+  -- Every read as a `get_or`: `grind` splits cases around each `Some` it is handed, and there are
+  -- a dozen reads here -- the state's eight words and the schedule's and the constants' one each.
+  let w0 : known.element-st.value ≡ get_or st 0 0 =
+    cc (known.element-st.is, get_elem?-eq-get_or st 0 {n = 0} (omega eight)) in
+  let w1 : known.element-st-2.value ≡ get_or st 1 0 =
+    cc (known.element-st-2.is, get_elem?-eq-get_or st 0 {n = 1} (omega eight)) in
+  let w2 : known.element-st-3.value ≡ get_or st 2 0 =
+    cc (known.element-st-3.is, get_elem?-eq-get_or st 0 {n = 2} (omega eight)) in
+  let w3 : known.element-st-4.value ≡ get_or st 3 0 =
+    cc (known.element-st-4.is, get_elem?-eq-get_or st 0 {n = 3} (omega eight)) in
+  let w4 : known.element-st-5.value ≡ get_or st 4 0 =
+    cc (known.element-st-5.is, get_elem?-eq-get_or st 0 {n = 4} (omega eight)) in
+  let w5 : known.element-st-6.value ≡ get_or st 5 0 =
+    cc (known.element-st-6.is, get_elem?-eq-get_or st 0 {n = 5} (omega eight)) in
+  let w6 : known.element-st-7.value ≡ get_or st 6 0 =
+    cc (known.element-st-7.is, get_elem?-eq-get_or st 0 {n = 6} (omega eight)) in
+  let w7 : known.element-st-8.value ≡ get_or st 7 0 =
+    cc (known.element-st-8.is, get_elem?-eq-get_or st 0 {n = 7} (omega eight)) in
+  let wK : known.element-value.value ≡ get_or k_list known.loop-t.t 0 =
+    cc (known.element-value.is,
+        get_elem?-eq-get_or k_list 0 {n = known.loop-t.t} (omega (t-lt, k_list-length))) in
+  let wW : known.element-value-2.value ≡ get_or (schedule_prefix 80 bs) known.loop-t.t 0 =
+    read-get_or (schedule_prefix 80 bs) known.schedule-w.result known.deref.result.now
+      known.loop-t.t known.element-value-2.value known.loop-t.invariant.1
+      known.deref.ensures.value known.element-value-2.is
+      (omega (t-lt, schedule_prefix-length 80 bs)) in
+  -- The eight words the round produces, in the order the code writes them into `st`.
+  let new-st : rounds known.args.state.now (w_of bs) k_word (suc known.loop-t.t)
+      ≡ known.wrapping_add-4.result ∷ (known.element-st.value ∷ (known.element-st-2.value
+        ∷ (known.element-st-3.value ∷ (known.wrapping_add-5.result ∷ (known.element-st-5.value
+        ∷ (known.element-st-6.value ∷ (known.element-st-7.value ∷ []))))))) =
+    grind only (rounds-is-st, rounds-suc, w0, w1, w2, w3, w4, w5, w6, w7, wK, wW,
+      known.rotr.ensures.value, known.rotr-2.ensures.value, known.rotr-3.ensures.value,
+      known.rotr-4.ensures.value, known.rotr-5.ensures.value, known.rotr-6.ensures.value,
+      known.s1.is, known.s0.is, known.cc.is, known.mj.is,
+      known.wrapping_add.ensures.value, known.wrapping_add-2.ensures.value,
+      known.wrapping_add-3.ensures.value, known.wrapping_add-t1.ensures.value,
+      known.wrapping_add-t2.ensures.value, known.wrapping_add-4.ensures.value,
+      known.wrapping_add-5.ensures.value, with_powers)
+  in
+  let t-next : suc known.loop-t.t ≡ known.t.result = omega (known.t.is) in
+  ( sym new-st ∙ ap (λ n. rounds known.args.state.now (w_of bs) k_word n) t-next
+  , known.loop-t.invariant.1
+  , omega (known.t.is, known.loop-t-test.is) )
+
+-- §6.4.2 (e): the eight sums, which is what `add_words` says.
+pub compress_512-returns {𝓁} : compress_512-returns-goal {𝓁}
+compress_512-returns known =
+  let t-80 : known.loop-t.t ≡ 80 = omega (known.loop-t-test.is, known.loop-t.invariant.2) in
+  let st : known.loop-t.st ≡ rounds known.args.state.now (w_of known.args.block.now) k_word 80 =
+    grind only (known.loop-t.invariant.0, t-80) in
+  let len : length (add_words known.args.state.now known.loop-t.st) ≡ 8 =
+    add_words-length known.args.state.now known.loop-t.st
+      (omega (known.ranges.state-length, known.ranges-loop-t.st-length))
+    ∙ known.ranges.state-length in
+  let each : (j : ℕ) → j < length known.loop-i.out →
+      get_or known.loop-i.out j 0 ≡ get_or (add_words known.args.state.now known.loop-t.st) j 0 =
+    λ j lt. known.loop-i.invariant.1 j (omega (known.ranges-loop-i.out-length, lt)) in
+  ext_get_or 0 known.loop-i.out (add_words known.args.state.now known.loop-t.st)
+    (omega (known.ranges-loop-i.out-length, len)) each
+    ∙ ap (λ s. add_words known.args.state.now s) st
+
+-- §4.1's zeros, before the first one is pushed: the message, its 1 bit, and no zeros.
+pub pad-loop-k-init {𝓁} : pad-loop-k-init-goal {𝓁}
+pad-loop-k-init known =
+  let taken : take known.loop-i.i known.args.data.now ≡ known.args.data.now =
+    take_of_length-le known.args.data.now
+      (omega (known.loop-i.invariant.1, known.loop-i-test.is, known.len.ensures.value)) in
+  ( grind (known.push-2.ensures.value, known.loop-i.invariant.0, taken, replicate-zero, append-nil)
+  , omega )
+
+-- §6.4.2 (f): the 64 bytes of the eight words, which is what `be_bytes` says, from the initial
+-- value the call was given.
+pub digest_512_with_iv-returns {𝓁} : digest_512_with_iv-returns-goal {𝓁}
+unfolding md chunks pad
+digest_512_with_iv-returns known =
+  let bs = be_bytes known.md_of-st.result in
+  let st : known.md_of-st.result ≡ md known.args.iv.now (chunks (pad known.args.data.now)) =
+    grind only (known.md_of-st.ensures.value, known.deref.ensures.value,
+                known.pad-padded.ensures.bits) in
+  let len : length bs ≡ 64 =
+    omega (be_bytes-length known.md_of-st.result, known.md_of-st.range-length) in
+  let each : (n : ℕ) → n < length known.loop-i.out → get_or known.loop-i.out n 0 ≡ get_or bs n 0 =
+    λ n lt. known.loop-i.invariant.1 n (omega (known.ranges-loop-i.out-length, lt)) in
+  ext_get_or 0 known.loop-i.out bs (omega (known.ranges-loop-i.out-length, len)) each
+    ∙ ap be_bytes st
+
+-- The 48 bytes are the first 48 of the 64: §6.5.2's `dn = 6` words.
+pub digest_384-returns {𝓁} : digest_384-returns-goal {𝓁}
+unfolding final_bits_384
+digest_384-returns known =
+  let full = take 48 known.digest_512_with_iv-full.result in
+  let len : length full ≡ 48 =
+    grind only (known.digest_512_with_iv-full.range-length, length-take) in
+  let each : (n : ℕ) → n < length known.loop-i.out → get_or known.loop-i.out n 0 ≡ get_or full n 0 =
+    λ n lt. known.loop-i.invariant.1 n (omega (known.ranges-loop-i.out-length, lt))
+      ∙ sym (get_or-take 48 known.digest_512_with_iv-full.result n 0 (omega lt)) in
+  ext_get_or 0 known.loop-i.out full (omega (known.ranges-loop-i.out-length, len)) each
+    ∙ ap (λ h. take 48 h) known.digest_512_with_iv-full.ensures.value

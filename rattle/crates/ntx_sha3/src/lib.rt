@@ -1,0 +1,349 @@
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem?, get_or };
+
+#[cfg(test)]
+mod tests;
+
+/// FIPS 202 §3.3, ρ's offsets, indexed by x + 5y. mirrors RHO (src/crypto/ntx_sha3.c:23).
+const RHO: [u64; 25] = [
+    0, 1, 62, 28, 27,
+    36, 44, 6, 55, 20,
+    3, 10, 43, 25, 39,
+    41, 45, 15, 21, 8,
+    18, 2, 61, 56, 14,
+];
+
+/// FIPS 202 §3.4, ι's round constants. mirrors RC (src/crypto/ntx_sha3.c:13).
+const RC: [u64; 24] = [
+    0x0000000000000001u64, 0x0000000000008082u64, 0x800000000000808au64, 0x8000000080008000u64,
+    0x000000000000808bu64, 0x0000000080000001u64, 0x8000000080008081u64, 0x8000000000008009u64,
+    0x000000000000008au64, 0x0000000000000088u64, 0x0000000080008009u64, 0x000000008000000au64,
+    0x000000008000808bu64, 0x800000000000008bu64, 0x8000000000008089u64, 0x8000000000008003u64,
+    0x8000000000008002u64, 0x8000000000000080u64, 0x000000000000800au64, 0x800000008000000au64,
+    0x8000000080008081u64, 0x8000000000008080u64, 0x0000000080000001u64, 0x8000000080008008u64,
+];
+
+/// ROTL(x, n), FIPS 202 §3.2. mirrors ROL64 (src/crypto/ntx_sha3.c:10), including its guard for
+/// n = 0, which ρ needs for lane (0, 0) and which would otherwise shift a 64-bit word by 64.
+#[total]
+fn rotl(x: u64, n: u64) -> u64
+    requires { n < 64 }
+    ensures { result ≡ specs.rotl x n }
+{
+    if n == 0 { x } else { (x << n) | (x >> (64 - n)) }
+}
+
+/// θ, FIPS 202 §3.2. mirrors the two five-step loops and the XOR of their result into every lane
+/// (src/crypto/ntx_sha3.c:34).
+#[total]
+fn theta(st: &[u64; 25]) -> [u64; 25]
+    ensures { result ≡ specs.theta st.now }
+{
+    // C[x] = A[x] ^ A[x + 5] ^ A[x + 10] ^ A[x + 15] ^ A[x + 20]
+    let mut c: [u64; 5] = [0; 5];
+    let mut x = 0;
+    while x < 5 {
+        c[x] = st[x] ^ st[x + 5] ^ st[x + 10] ^ st[x + 15] ^ st[x + 20];
+        x += 1;
+    }
+    // D[x] = C[(x + 4) % 5] ^ ROTL(C[(x + 1) % 5], 1)
+    let mut d: [u64; 5] = [0; 5];
+    let mut z = 0;
+    while z < 5 {
+        d[z] = c[(z + 4) % 5] ^ rotl(c[(z + 1) % 5], 1);
+        z += 1;
+    }
+    // A[i] ^= D[i % 5]
+    let mut out: [u64; 25] = [0; 25];
+    let mut i = 0;
+    while i < 25 {
+        out[i] = st[i] ^ d[i % 5];
+        i += 1;
+    }
+    out
+}
+
+/// ρ, FIPS 202 §3.3: every lane rotated by its own offset. mirrors the ρ half of the B loop
+/// (src/crypto/ntx_sha3.c:41).
+#[total]
+fn rho_step(st: &[u64; 25]) -> [u64; 25]
+    ensures { result ≡ specs.rho_step st.now }
+{
+    let mut out: [u64; 25] = [0; 25];
+    let mut i = 0;
+    while i < 25 {
+        out[i] = rotl(st[i], RHO[i]);
+        i += 1;
+    }
+    out
+}
+
+/// π, FIPS 202 §3.4. The C writes `B[y + 5 * ((2x + 3y) % 5)] = ROTL(A[x + 5y], ρ[x + 5y])`, doing
+/// ρ and π together; read by destination instead of by source, the lane at (x, y) comes from
+/// ((x + 3y) % 5, x), so one loop over the twenty-five destinations says the same thing. The
+/// rotation is ρ's own step's, already applied, so this one only moves the lanes.
+#[total]
+fn pi_step(st: &[u64; 25]) -> [u64; 25]
+    ensures { result ≡ specs.pi st.now }
+{
+    let mut out: [u64; 25] = [0; 25];
+    let mut j = 0;
+    while j < 25 {
+        let from: usize = ((j % 5) + 3 * (j / 5)) % 5 + 5 * (j % 5);
+        out[j] = st[from];
+        j += 1;
+    }
+    out
+}
+
+/// χ, FIPS 202 §3.5. mirrors the A loop (src/crypto/ntx_sha3.c:44).
+#[total]
+fn chi_step(st: &[u64; 25]) -> [u64; 25]
+    ensures { result ≡ specs.chi st.now }
+{
+    let mut out: [u64; 25] = [0; 25];
+    let mut i = 0;
+    while i < 25 {
+        let x = i % 5;
+        let y = i / 5;
+        let a = st[i];
+        let b = st[(x + 1) % 5 + 5 * y];
+        let c = st[(x + 2) % 5 + 5 * y];
+        // The C's `a ^ (~b & c)`, with the complement written out: for each bit, `c ^ (b & c)`
+        // is `(~b & c)`, and this way the 64-bit complement never has to be reasoned about.
+        out[i] = a ^ c ^ (b & c);
+        i += 1;
+    }
+    out
+}
+
+/// ι, FIPS 202 §3.6: the round constant into lane (0, 0). mirrors `A[0] ^= RC[r]`
+/// (src/crypto/ntx_sha3.c:45).
+#[total]
+fn iota_step(st: &[u64; 25], r: usize) -> [u64; 25]
+    requires { r < 24 }
+    ensures { result ≡ specs.iota r st.now }
+{
+    let mut out: [u64; 25] = *st;
+    out[0] = st[0] ^ RC[r];
+    out
+}
+
+/// Keccak-f[1600], FIPS 202 §3.2: θ, ρ, π, χ and ι, twenty-four times. mirrors keccakf
+/// (src/crypto/ntx_sha3.c:31), which the C runs in place over a `uint64_t[25]`.
+#[total]
+pub fn permutations(start: &[u64; 25]) -> [u64; 25]
+    ensures { result ≡ specs.permutations start.now }
+{
+    let mut st: [u64; 25] = *start;
+    let mut t = 0;
+    while t < 24 {
+        let after_theta = theta(&st);
+        let after_rho = rho_step(&after_theta);
+        let after_pi = pi_step(&after_rho);
+        let after_chi = chi_step(&after_pi);
+        st = iota_step(&after_chi, t);
+        t += 1;
+    }
+    st
+}
+
+/// The block's lanes XORed into the state, each lane the little-endian word of eight bytes.
+/// mirrors xor_block (src/crypto/ntx_sha3.c:49), whose inner loop builds that word from the top
+/// byte down; this builds it from the bottom up, which is the same sum.
+#[total]
+fn xor_lanes(state: &[u64; 25], block: &[u8], lanes: usize) -> [u64; 25]
+    requires { lanes ≤ 25 × 8 * lanes ≤ length block.now }
+    ensures { result ≡ specs.xor_lanes state.now block.now lanes }
+{
+    let mut out: [u64; 25] = [0; 25];
+    let mut i = 0;
+    while i < 25 {
+        // The lane's word, or zero for a lane past the block: those lanes the C leaves alone, and
+        // XORing zero is leaving them alone.
+        let word: u64 = if i < lanes {
+            let mut v: u64 = 0;
+            let mut k: usize = 8;
+            while 0 < k {
+                k -= 1;
+                v = (v << 8) | (block[8 * i + k] as u64);
+            }
+            v
+        } else {
+            0
+        };
+        out[i] = state[i] ^ word;
+        i += 1;
+    }
+    out
+}
+
+/// One block of the message: XORed in, then permuted. mirrors the body of the C's absorb loops
+/// (`xor_block` then `keccakf`, src/crypto/ntx_sha3.c:88).
+#[total]
+fn absorb_block(state: &[u64; 25], block: &[u8], rate: usize) -> [u64; 25]
+    requires { 2 ≤ rate × rate ≤ 200 × rate % 8 ≡ 0 × length block.now ≡ rate }
+    ensures { result ≡ specs.permutations (specs.xor_lanes state.now block.now (rate / 8)) }
+{
+    let xored = xor_lanes(state, block, rate / 8);
+    permutations(&xored)
+}
+
+/// The sponge's absorb: every whole block of `bytes`, in order. mirrors the `while (n >= rate)`
+/// loop of keccak_oneshot (src/crypto/ntx_sha3.c:87); the C's tail block is this loop's last,
+/// since `pad` hands it a whole number of blocks.
+#[total]
+fn absorb_blocks(state: &[u64; 25], bytes: &[u8], rate: usize) -> [u64; 25]
+    requires { 2 ≤ rate × rate ≤ 200 × rate % 8 ≡ 0 × length bytes.now % rate ≡ 0 }
+    ensures { result ≡ specs.absorb state.now bytes.now rate (length bytes.now / rate) }
+{
+    let mut st: [u64; 25] = *state;
+    let mut blocks = 0;
+    while blocks * rate < bytes.len() {
+        st = absorb_block(&st, &bytes[rate * blocks..rate * blocks + rate], rate);
+        blocks += 1;
+    }
+    st
+}
+
+/// FIPS 202 §5.1's padding: the message, the domain separator, the zeros, and the 1 bit in the
+/// last byte of the last block. mirrors the tail block of keccak_oneshot (line 92 above): it
+/// zeroes the block, copies what is left of the message in, and then sets `blk[n] |= pad` and
+/// `blk[rate - 1] |= 0x80`. When the message ends one byte before the block's end the two bits land
+/// in the same byte, which is the `else` branch.
+#[total]
+fn pad_msg(data: &[u8], rate: usize, sep: u8) -> Vec<u8>
+    requires { 2 ≤ rate × rate ≤ 200 }
+    ensures padded { result ≡ specs.pad_msg data.now rate sep }
+    ensures blocks { length result % rate ≡ 0 }
+{
+    // The C copies the rest of the message into the block a byte at a time (memcpy, line 93).
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        out.push(data[i]);
+        i += 1;
+    }
+
+    // How far into the block the 1 bit of the padding has to go, which is where `blk[n] |= pad`
+    // writes (line 94), and where `blk[rate - 1] |= 0x80` writes unless it is the same byte.
+    let rest = data.len() % rate;
+    if rest + 1 < rate {
+        out.push(sep);
+        let mut k = rest + 1;
+        while k < rate - 1 {
+            out.push(0);
+            k += 1;
+        }
+        out.push(0x80);
+    } else {
+        out.push(sep | 0x80);
+    }
+    out
+}
+
+/// A message's state: the zeroed sponge, with the padded message absorbed. mirrors the body of
+/// keccak_oneshot (src/crypto/ntx_sha3.c:83), whose `st[25] = {0}`, absorb loop and final padded
+/// block this is.
+#[total]
+fn state_of(data: &[u8], rate: usize, sep: u8) -> [u64; 25]
+    requires { 2 ≤ rate × rate ≤ 200 × rate % 8 ≡ 0 }
+    ensures { result ≡ specs.state_after data.now rate sep }
+{
+    let zero_state: [u64; 25] = [0; 25];
+    let padded = pad_msg(data, rate, sep);
+    absorb_blocks(&zero_state, &padded, rate)
+}
+
+/// The sponge's squeeze: the state's bytes, permuting once a rate's worth is used up. mirrors
+/// shake_squeeze (src/crypto/ntx_sha3.c:133), whose `if (s->pos == s->rate) keccakf()` is the
+/// permutation between the whole pulls below. The first pull needs none, which is what lets SHAKE
+/// squeeze more than a rate without the extra permutation the C's assert rules out for SHA3.
+#[total]
+fn squeeze(state: &[u64; 25], rate: usize, outlen: usize) -> Vec<u8>
+    requires { 2 ≤ rate × rate ≤ 200 }
+    ensures got { result ≡ specs.squeeze state.now rate outlen }
+    ensures filled { length result ≡ outlen }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut st: [u64; 25] = *state;
+
+    // The whole pulls: a rate's worth of bytes each, then the permutation that makes the next
+    // rate's worth. `out[i] = st_byte(st, i)` in the C, over the rate.
+    let full = outlen / rate;
+    let mut b = 0;
+    while b < full {
+        let mut j = 0;
+        while j < rate {
+            out.push(st[j / 8].to_le_bytes()[j % 8]);
+            j += 1;
+        }
+        st = permutations(&st);
+        b += 1;
+    }
+
+    // The last pull, when the output does not end on a block: the bytes it still wants, from the
+    // state the loop above left. No permutation after it, because nothing reads them.
+    let tail = outlen % rate;
+    let mut k = 0;
+    while k < tail {
+        out.push(st[k / 8].to_le_bytes()[k % 8]);
+        k += 1;
+    }
+    out
+}
+
+/// The sponge on one message: pad, absorb, squeeze. mirrors keccak_oneshot
+/// (src/crypto/ntx_sha3.c:81) and ntx_shake256_oneshot (src/crypto/ntx_sha3.c:152), which are the
+/// same three steps with the rate and the separator left to the caller.
+#[total]
+fn sponge(data: &[u8], rate: usize, outlen: usize, sep: u8) -> Vec<u8>
+    requires { 2 ≤ rate × rate ≤ 200 × rate % 8 ≡ 0 }
+    ensures { result ≡ specs.sha3 data.now rate outlen sep }
+    ensures filled { length result ≡ outlen }
+{
+    let st = state_of(data, rate, sep);
+    squeeze(&st, rate, outlen)
+}
+
+/// SHA3-256, FIPS 202 §7 with c = 512: rate 136, separator 0x06, 32 bytes out. mirrors
+/// ntx_sha3_256 (src/crypto/ntx_sha3.c:101).
+#[total]
+pub fn sha3_256(data: &[u8]) -> [u8; 32]
+    ensures { result ≡ specs.sha3_256 data.now }
+{
+    let bytes = sponge(data, 136, 32, 0x06);
+    let mut out: [u8; 32] = [0; 32];
+    let mut i = 0;
+    while i < 32 {
+        out[i] = bytes[i];
+        i += 1;
+    }
+    out
+}
+
+/// SHA3-384, FIPS 202 §7 with c = 768: rate 104, separator 0x06, 48 bytes out. mirrors
+/// ntx_sha3_384 (src/crypto/ntx_sha3.c:104).
+#[total]
+pub fn sha3_384(data: &[u8]) -> [u8; 48]
+    ensures { result ≡ specs.sha3_384 data.now }
+{
+    let bytes = sponge(data, 104, 48, 0x06);
+    let mut out: [u8; 48] = [0; 48];
+    let mut i = 0;
+    while i < 48 {
+        out[i] = bytes[i];
+        i += 1;
+    }
+    out
+}
+
+/// SHAKE256, FIPS 202 §6.2: rate 136, separator 0x1f, any length out. mirrors
+/// ntx_shake256_oneshot (src/crypto/ntx_sha3.c:152), whose squeeze loop is `squeeze`'s.
+#[total]
+pub fn shake256(data: &[u8], outlen: usize) -> Vec<u8>
+    ensures { result ≡ specs.shake256 data.now outlen }
+{
+    sponge(data, 136, outlen, 0x1f)
+}

@@ -1,0 +1,167 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_sha3.crate.given use
+    absorb_blocks-given, absorb_block-given, chi_step-given, iota_step-given, pad_msg-given, permutations-given,
+    pi_step-given, rho_step-given, sha3_256-given, sha3_384-given, shake256-given, squeeze-given,
+    state_of-given, theta-given, xor_lanes-given
+from Rattle.ntx_sha3.specs use
+    absorb, blocks_bytes, chi, lane, lane_at, le_bytes8, le_prefix, le_word, pi_from, pulled, rho,
+    rotl, rounds, tabulated, theta_col, theta_d
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- One byte of a state: lane `i / 8`'s little-endian byte `i % 8`, which is the C's st_byte.
+abbrev pull_elt : List ℕ → ℕ → ℕ
+pull_elt st i = get_or (le_bytes8 (lane_at st (i / 8))) (i % 8) 0
+
+-- χ's lane, spelled out so the invariant above fits on a line.
+abbrev chi_row : List ℕ → ℕ → ℕ
+chi_row st j =
+  bit_xor (bit_xor (lane_at st j) (lane_at st (lane (((j % 5) + 2) % 5) (j / 5))))
+    (bit_and (lane_at st (lane (((j % 5) + 1) % 5) (j / 5)))
+      (lane_at st (lane (((j % 5) + 2) % 5) (j / 5))))
+
+
+-- θ's D[x] the way the code makes it: from the parities in `c`, not from the state again.
+abbrev theta_c : List ℕ → ℕ → ℕ
+theta_c cs j = bit_xor (get_or cs ((j + 4) % 5) 0) (rotl (get_or cs ((j + 1) % 5) 0) 1)
+
+-- θ. `c` carries the parities of the columns already done, and the zeros it started with past
+-- them; then `d` the same, over the finished `c` — which, once `c` is whole, is the standard's
+-- D[x] read off the state. Then the state's lanes XORed with `d`.
+abbrev pub theta {𝓁} : theta-given {𝓁, _}
+theta = record {
+  loop-x = λ now. now.x ≤ 5
+    × ((j : ℕ) → j < now.x → get_or now.c j 0 ≡ theta_col now.st.now j)
+    × ((j : ℕ) → now.x ≤ j → j < 5 → get_or now.c j 0 ≡ 0);
+  loop-x-measure = λ now. 5 - now.x;
+  loop-z = λ now. now.z ≤ 5
+    × ((j : ℕ) → j < now.z → get_or now.d j 0 ≡ theta_c now.c j)
+    × ((j : ℕ) → j < now.z → get_or now.d j 0 ≡ theta_d now.st.now j)
+    × ((j : ℕ) → now.z ≤ j → j < 5 → get_or now.d j 0 ≡ 0);
+  loop-z-measure = λ now. 5 - now.z;
+  loop-i = λ now. now.i ≤ 25
+    × ((j : ℕ) → j < now.i
+        → get_or now.out j 0 ≡ bit_xor (lane_at now.st.now j) (theta_d now.st.now (j % 5)))
+    × ((j : ℕ) → now.i ≤ j → j < 25 → get_or now.out j 0 ≡ 0);
+  loop-i-measure = λ now. 25 - now.i;
+}
+
+-- ρ: the rotated lanes, in order.
+abbrev pub rho_step {𝓁} : rho_step-given {𝓁, _}
+rho_step = record {
+  loop-i = λ now. now.i ≤ 25
+    × ((j : ℕ) → j < now.i → get_or now.out j 0 ≡ rotl (lane_at now.st.now j) (rho j))
+    × ((j : ℕ) → now.i ≤ j → j < 25 → get_or now.out j 0 ≡ 0);
+  loop-i-measure = λ now. 25 - now.i;
+}
+
+-- π: the same for the lane each destination reads, `pi_from j`.
+abbrev pub pi_step {𝓁} : pi_step-given {𝓁, _}
+pi_step = record {
+  loop-j = λ now. now.j ≤ 25
+    × ((i : ℕ) → i < now.j
+        → get_or now.out i 0 ≡ lane_at now.st.now (pi_from i))
+    × ((i : ℕ) → now.j ≤ i → i < 25 → get_or now.out i 0 ≡ 0);
+  loop-j-measure = λ now. 25 - now.j;
+}
+
+-- χ: a lane with its row's two neighbours, as `a ⊕ c ⊕ (b ∧ c)`.
+abbrev pub chi_step {𝓁} : chi_step-given {𝓁, _}
+chi_step = record {
+  loop-i = λ now. now.i ≤ 25
+    × ((j : ℕ) → j < now.i → get_or now.out j 0 ≡ chi_row now.st.now j)
+    × ((j : ℕ) → now.i ≤ j → j < 25 → get_or now.out j 0 ≡ 0);
+  loop-i-measure = λ now. 25 - now.i;
+}
+
+-- Keccak-f: the state after `t` of the 24 rounds.
+abbrev pub permutations {𝓁} : permutations-given {𝓁, _}
+permutations = record {
+  loop-t = λ now. now.st ≡ rounds now.start.now now.t × now.t ≤ 24;
+  loop-t-measure = λ now. 24 - now.t;
+}
+
+-- The lanes XORed with their words: the ones below the frontier have their block's word, the rest
+-- still the zero they started with. Inside one lane, `v` is the little-endian value of the eight
+-- bytes below `k`, which is why it also says how big `v` is: the shift is exact while `k` is
+-- positive.
+abbrev pub xor_lanes {𝓁} : xor_lanes-given {𝓁, _}
+xor_lanes = record {
+  loop-i = λ now. now.i ≤ 25
+    × ((j : ℕ) → j < now.i
+        → get_or now.out j 0
+          ≡ bit_xor (lane_at now.state.now j)
+              (cond (ltb j now.lanes) (le_word now.block.now (8 * j)) 0))
+    × ((j : ℕ) → now.i ≤ j → j < 25 → get_or now.out j 0 ≡ 0);
+  loop-i-measure = λ now. 25 - now.i;
+  loop-k = λ now. now.k ≤ 8
+    × now.v ≡ le_prefix now.block.now (8 * now.i + now.k) (8 - now.k)
+    × now.v < 2 ^ (8 * (8 - now.k));
+  loop-k-measure = λ now. now.k;
+}
+
+-- Merkle–Damgård over the sponge: `rate`-sized blocks, each XORed in and permuted.
+abbrev pub absorb_blocks {𝓁} : absorb_blocks-given {𝓁, _}
+absorb_blocks = record {
+  loop-blocks = λ now.
+    now.st ≡ absorb now.state.now now.bytes.now now.rate now.blocks
+    × now.blocks ≤ length now.bytes.now / now.rate;
+  loop-blocks-measure = λ now. length now.bytes / now.rate - now.blocks;
+}
+
+-- The message, then the separator, then the zeros up to the block's last byte.
+abbrev pub pad_msg {𝓁} : pad_msg-given {𝓁, _}
+pad_msg = record {
+  loop-i = λ now. now.out ≡ take now.i now.data.now × now.i ≤ length now.data.now;
+  loop-i-measure = λ now. length now.data - now.i;
+  loop-k = λ now.
+    now.out ≡ now.data.now ++ [ now.sep ] ++ replicate (now.k - (now.rest + 1)) 0
+    × now.rest + 1 ≤ now.k × now.k ≤ now.rate - 1;
+  loop-k-measure = λ now. now.rate - 1 - now.k;
+}
+
+-- The squeeze: `b` whole pulls, then the tail. `out` is the bytes of the states already pulled,
+-- and `st` the state that is squeezed next.
+abbrev pub squeeze {𝓁} : squeeze-given {𝓁, _}
+squeeze = record {
+  loop-b = λ now.
+    now.out ≡ blocks_bytes now.state.now now.rate now.b
+    × now.st ≡ pulled now.state.now now.b
+    × now.b ≤ now.full;
+  loop-b-measure = λ now. now.full - now.b;
+  loop-j = λ now.
+    now.out ≡ now.out-initial ++ tabulated now.j (λ i. pull_elt now.st i)
+    × now.j ≤ now.rate;
+  loop-j-measure = λ now. now.rate - now.j;
+  loop-k = λ now.
+    now.out ≡ now.out-initial ++ tabulated now.k (λ i. pull_elt now.st i)
+    × now.k ≤ now.tail;
+  loop-k-measure = λ now. now.tail - now.k;
+}
+
+-- The thirty-two bytes, then the forty-eight: each is the sponge's output, copied a byte at a
+-- time into the array the caller sized.
+abbrev pub sha3_256 {𝓁} : sha3_256-given {𝓁, _}
+sha3_256 = record {
+  loop-i = λ now. now.i ≤ 32
+    × ((j : ℕ) → j < now.i → get_or now.out j 0 ≡ get_or now.bytes j 0)
+    × ((j : ℕ) → now.i ≤ j → j < 32 → get_or now.out j 0 ≡ 0);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub sha3_384 {𝓁} : sha3_384-given {𝓁, _}
+sha3_384 = record {
+  loop-i = λ now. now.i ≤ 48
+    × ((j : ℕ) → j < now.i → get_or now.out j 0 ≡ get_or now.bytes j 0)
+    × ((j : ℕ) → now.i ≤ j → j < 48 → get_or now.out j 0 ≡ 0);
+  loop-i-measure = λ now. 48 - now.i;
+}

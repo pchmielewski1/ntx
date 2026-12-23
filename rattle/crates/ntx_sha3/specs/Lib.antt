@@ -1,0 +1,222 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_or, replicate, set
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from std.List use append-nil, append_assoc
+
+-- FIPS 202: Keccak-f[1600] and the sponge above it. A lane is a number below 2 ^ 64; the state is
+-- the twenty-five of them in the order the C stores them, lane (x, y) at index x + 5y, and the
+-- bytes of a lane are its little-endian encoding. Shapes here are FIPS 202's, not the
+-- implementation's.
+
+-- ---- the list of a function's first `count` values ---------------------------
+
+-- The same list as the code's array fills: `[ f 0, f 1, .. , f (count - 1) ]`, built by
+-- recursion on the count. Rattle's own assembly theory has this (`tabulated`); the spec of a
+-- crate cannot lean on that module, so it is the twelve lines below.
+abbrev pub tabulated : ℕ → (ℕ → ℕ) → List ℕ
+tabulated zero _ = []
+tabulated (suc count) f = f 0 ∷ tabulated count (λ i. f (suc i))
+
+pub tabulated-length : (count : ℕ) (f : ℕ → ℕ) → length (tabulated count f) ≡ count
+unfolding tabulated
+tabulated-length zero f = refl
+tabulated-length (suc count) f = omega (tabulated-length count (λ i. f (suc i)))
+
+pub tabulated-elt : (count : ℕ) (f : ℕ → ℕ) (i : ℕ) → i < count →
+    get_or (tabulated count f) i 0 ≡ f i
+unfolding tabulated
+tabulated-elt zero f i h = absurd omega
+tabulated-elt (suc count) f zero h = refl
+tabulated-elt (suc count) f (suc i) h = tabulated-elt count (λ i. f (suc i)) i omega
+
+-- ---- the state, its lanes and the two tables --------------------------------
+
+-- The lane at an index. A state is always 25 long, so the default is never seen.
+abbrev pub lane_at : List ℕ → ℕ → ℕ
+lane_at st i = get_or st i 0
+
+-- The lane of coordinates (x, y), FIPS 202 §3.1: `A[x][y]`.
+abbrev pub lane : ℕ → ℕ → ℕ
+lane x y = x + 5 * y
+
+-- ROTL(x, n), FIPS 202 §3.2: the low n bits moved to the top of the 64-bit word. The standard
+-- gives it for 1 ≤ n ≤ 63; n = 0 says "the same word", which is what the C's ROL64 macro guards
+-- for, since a shift of 64 is undefined -- so the guard is written here too, and the two sides of
+-- it are one rotation for the offsets ρ uses.
+abbrev pub rotl : ℕ → ℕ → ℕ
+rotl x n =
+  cond (eqb n 0) x (bit_or ((x * 2 ^ n) % 2 ^ 64) (x / 2 ^ (64 - n)))
+
+-- ρ's offsets, FIPS 202 §3.3, indexed by x + 5y. The same twenty-five the C's RHO holds.
+abbrev pub rho_list : List ℕ
+rho_list = [
+      0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14 ]
+
+pub rho_list-length : length rho_list ≡ 25
+rho_list-length = refl
+
+abbrev pub rho : ℕ → ℕ
+rho i = get_or rho_list i 0
+
+-- ι's round constants, FIPS 202 §3.4 (the LFSR 0x71). The same twenty-four the C's RC holds.
+abbrev pub rc_list : List ℕ
+rc_list = [
+      0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+      0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+      0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+      0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+      0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+      0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008 ]
+
+pub rc_list-length : length rc_list ≡ 24
+rc_list-length = refl
+
+abbrev pub rc : ℕ → ℕ
+rc r = get_or rc_list r 0
+
+-- ---- FIPS 202 §3.2, the five steps of one round ------------------------------
+
+-- θ: every lane gets the parity of its own column, offset by the neighbouring columns' parities.
+-- C[x] of §3.2, the parity of column x.
+abbrev pub theta_col : List ℕ → ℕ → ℕ
+theta_col st x =
+  bit_xor (bit_xor (bit_xor (bit_xor (lane_at st x) (lane_at st (x + 5))) (lane_at st (x + 10)))
+    (lane_at st (x + 15))) (lane_at st (x + 20))
+
+-- D[x] of §3.2.
+abbrev pub theta_d : List ℕ → ℕ → ℕ
+theta_d st x = bit_xor (theta_col st ((x + 4) % 5)) (rotl (theta_col st ((x + 1) % 5)) 1)
+
+abbrev pub theta : List ℕ → List ℕ
+theta st = tabulated 25 (λ i. bit_xor (lane_at st i) (theta_d st (i % 5)))
+
+-- ρ: each lane rotated by its own offset, in place (§3.3).
+abbrev pub rho_step : List ℕ → List ℕ
+rho_step st = tabulated 25 (λ i. rotl (lane_at st i) (rho i))
+
+-- π: the lane that lands at (x, y) comes from ((x + 3y) % 5, x) (§3.4, the form that reads the
+-- destination by index instead of writing B[y + 5((2x+3y) % 5)] as the C does).
+abbrev pub pi_from : ℕ → ℕ
+pi_from j = lane (((j % 5) + 3 * (j / 5)) % 5) (j % 5)
+
+-- The permutation alone: ρ above already turned each lane, so π moves the turned lanes and does
+-- not rotate again. The C does the two in one step, rotating as it writes
+-- `B[y + 5 * ((2x + 3y) % 5)]`; splitting them, the rotation belongs to ρ.
+abbrev pub pi : List ℕ → List ℕ
+pi st = tabulated 25 (λ j. lane_at st (pi_from j))
+
+-- χ: a lane and the two lanes to its right in its row (§3.5). `a ⊕ (¬b ∧ c)` is written
+-- `a ⊕ c ⊕ (b ∧ c)`, which is the same for 64-bit words and needs no complement.
+abbrev pub chi : List ℕ → List ℕ
+chi st = tabulated 25 (λ i.
+  let a = lane_at st i in
+  let b = lane_at st (lane (((i % 5) + 1) % 5) (i / 5)) in
+  let c = lane_at st (lane (((i % 5) + 2) % 5) (i / 5)) in
+  bit_xor (bit_xor a c) (bit_and b c))
+
+-- ι: the round constant into lane (0, 0) (§3.6).
+abbrev pub iota : ℕ → List ℕ → List ℕ
+iota r st = set st 0 (bit_xor (lane_at st 0) (rc r))
+
+-- One round: θ, then ρ, then π, then χ, then ι.
+abbrev pub round : List ℕ → ℕ → List ℕ
+round st r = iota r (chi (pi (rho_step (theta st))))
+
+-- The 24 rounds of Keccak-f[1600], §3.2, counted by round.
+abbrev pub rounds : List ℕ → ℕ → List ℕ
+rounds st zero = st
+rounds st (suc n) = round (rounds st n) n
+
+-- Keccak-f[1600] itself: the whole permutation, the 24 rounds at once.
+abbrev pub permutations : List ℕ → List ℕ
+permutations st = rounds st 24
+
+-- ---- FIPS 202 §4, the sponge ------------------------------------------------
+
+-- The value of the `count` bytes of `bs` starting at `start`, read little-endian: the inner loop
+-- of the C's xor_block folds those bytes into a word from the top down.
+
+abbrev pub le_prefix : List ℕ → ℕ → ℕ → ℕ
+le_prefix bs start count = of_little_endian (take count (drop start bs))
+
+-- The little-endian word of the eight bytes of `bs` starting at `start`.
+abbrev pub le_word : List ℕ → ℕ → ℕ
+le_word bs start = le_prefix bs start 8
+
+-- A lane's bytes: the eight little-endian bytes of a word. The C's st_byte reads one of these.
+abbrev pub le_bytes8 : ℕ → List ℕ
+le_bytes8 w = little_endian 8 w
+
+-- The first `n` lanes, each XORed with the little-endian word of the block's bytes 8i .. 8i + 8:
+-- the C's xor_block over a block of 8n bytes.
+abbrev pub xor_lanes : List ℕ → List ℕ → ℕ → List ℕ
+xor_lanes st bs n =
+  tabulated 25 (λ i. bit_xor (lane_at st i) (cond (ltb i n) (le_word bs (8 * i)) 0))
+
+-- Absorb: the first `n` blocks of `bs`, each XORed into the state and then permuted. FIPS 202
+-- §3.1's sponge construction; the C does the same in keccak_oneshot's loop and its tail block.
+abbrev pub absorb : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+absorb st _ _ zero = st
+absorb st bs rate (suc n) =
+  permutations (xor_lanes (absorb st bs rate n) (take rate (drop (rate * n) bs)) (rate / 8))
+
+-- The padded message, FIPS 202 §5.1: the bytes, the domain separator, the zeros, and a 1 bit in
+-- the last byte of the last block. With only one byte of the block left the two bits share it,
+-- which is what the C's two `|=` on the same byte do.
+abbrev pub pad_msg : List ℕ → ℕ → ℕ → List ℕ
+pad_msg msg rate sep =
+  let r : ℕ = length msg % rate in
+  cond (leb r (rate - 2))
+    (msg ++ [ sep ] ++ replicate (rate - 2 - r) 0 ++ [ 128 ])
+    (msg ++ [ bit_or sep 128 ])
+
+-- The state after absorbing a whole message: zeroed, then the padded message's blocks.
+abbrev pub state_after : List ℕ → ℕ → ℕ → List ℕ
+state_after msg rate sep =
+  absorb (replicate 25 0) (pad_msg msg rate sep) rate (length (pad_msg msg rate sep) / rate)
+
+-- The `rate` bytes a state squeezes out before it is permuted again: the lanes' little-endian
+-- bytes in order, which is the C's st_byte over a whole rate. Lane `i / 8`'s byte `i % 8`.
+-- The C's one byte of state: lane `i / 8`'s little-endian byte `i % 8`, the C's st_byte.
+abbrev pub pull_elt : List ℕ → ℕ → ℕ
+pull_elt st i = get_or (le_bytes8 (lane_at st (i / 8))) (i % 8) 0
+
+abbrev pub pull : List ℕ → ℕ → List ℕ
+pull st rate = tabulated rate (λ i. pull_elt st i)
+
+-- The state `n` permutations on: what is squeezed after the first `n` whole blocks have been used
+-- up. The C's `if (s->pos == s->rate) keccakf()` in shake_squeeze, counted by whole block.
+abbrev pub pulled : List ℕ → ℕ → List ℕ
+pulled st zero = st
+pulled st (suc n) = permutations (pulled st n)
+
+-- The bytes of the first `n` states, each state's `rate` bytes after the next: the C's squeeze
+-- loop, which permutes only once a state's bytes are used up.
+abbrev pub blocks_bytes : List ℕ → ℕ → ℕ → List ℕ
+blocks_bytes st _ zero = []
+blocks_bytes st rate (suc n) = blocks_bytes st rate n ++ pull (pulled st n) rate
+
+-- The squeezed output: whole states first, then the part of the next one that is still wanted.
+abbrev pub squeeze : List ℕ → ℕ → ℕ → List ℕ
+squeeze st rate outlen =
+  let full : ℕ = outlen / rate in
+  blocks_bytes st rate full ++ take (outlen % rate) (pull (pulled st full) rate)
+
+-- The sponge: absorb the padded message, then squeeze `outlen` bytes.
+abbrev pub sha3 : List ℕ → ℕ → ℕ → ℕ → List ℕ
+sha3 msg rate outlen sep = squeeze (state_after msg rate sep) rate outlen
+
+-- The three oneshots the C exports. SHA3's rate is 200 - 2 * the digest length (FIPS 202 §7 with
+-- c = 512), its separator 0x06 (§6.1); SHAKE256's rate is 136 and its separator 0x1f (§6.2).
+abbrev pub sha3_256 : List ℕ → List ℕ
+sha3_256 msg = sha3 msg 136 32 0x06
+
+abbrev pub sha3_384 : List ℕ → List ℕ
+sha3_384 msg = sha3 msg 104 48 0x06
+
+abbrev pub shake256 : List ℕ → ℕ → List ℕ
+shake256 msg outlen = sha3 msg 136 outlen 0x1f

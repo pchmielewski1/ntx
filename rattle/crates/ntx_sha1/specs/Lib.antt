@@ -19,7 +19,7 @@ add32 x y = (x + y) % 2 ^ 32
 abbrev pub rotl : ℕ → ℕ → ℕ
 rotl x k = bit_or ((x * 2 ^ k) % 2 ^ 32) (x / 2 ^ (32 - k))
 
--- §6.1.2 (a): f(t; B, C, D), by the four ranges of t.
+-- §4.1.1 (equation 4.1): f(t; B, C, D), by the four ranges of t.
 abbrev pub f : ℕ → ℕ → ℕ → ℕ → ℕ
 f t b c d =
     cond (ltb t 20) (bit_or (bit_and b c) (bit_and (2 ^ 32 - 1 - b) d))
@@ -28,7 +28,7 @@ f t b c d =
                 (bit_or (bit_or (bit_and b c) (bit_and b d)) (bit_and c d))
                 (bit_xor (bit_xor b c) d)))
 
--- §6.1.2 (b): K(t), the four constants by the same ranges of t.
+-- §4.2.1 (equation 4.14): K(t), the four constants by the same ranges of t.
 abbrev pub k_word : ℕ → ℕ
 k_word t =
     cond (ltb t 20) 0x5A827999

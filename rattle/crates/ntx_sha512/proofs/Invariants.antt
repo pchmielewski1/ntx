@@ -1,0 +1,96 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_sha512.crate.given use
+    compress_512-given, digest_384-given, digest_512-given, digest_512_with_iv-given, md_of-given,
+    pad-given, schedule-given
+from Rattle.ntx_sha512.specs use
+    add_words, be_bytes, bitlen, blocks_of, iv_384, iv_512, k_word, len_bytes, md, rounds,
+    schedule_prefix, w_of
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.ntx_bits.specs use be_of
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The schedule holds the block's first `i` words, and the loop stops at 80.
+abbrev pub schedule {𝓁} : schedule-given {𝓁, _}
+schedule = record {
+  loop-i = λ now. now.w ≡ schedule_prefix now.i now.block.now × now.i ≤ 80;
+  loop-i-measure = λ now. 80 - now.i;
+}
+
+-- The rounds: `st` is the state after `t` of the block's 80, over the schedule `schedule` built.
+-- Then §6.4.2 (e): `out` carries the first `i` of the eight word-wise sums, and past them the
+-- zeros it started with.
+abbrev pub compress_512 {𝓁} : compress_512-given {𝓁, _}
+compress_512 = record {
+  loop-t = λ now.
+    now.st ≡ rounds now.state.now (w_of now.block.now) k_word now.t
+    × now.w ≡ schedule_prefix 80 now.block.now
+    × now.t ≤ 80;
+  loop-t-measure = λ now. 80 - now.t;
+  loop-i = λ now. now.i ≤ 8
+    × ((j : ℕ) → j < now.i → get_or now.out j 0 ≡ get_or (add_words now.state.now now.st) j 0)
+    × ((j : ℕ) → now.i ≤ j → j < 8 → get_or now.out j 0 ≡ 0);
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+-- The message, then its 1 bit, then the zeros the loop is still pushing, then the 128-bit length
+-- field: its eight zero bytes, then the eight bytes of the bit count.
+abbrev pub pad {𝓁} : pad-given {𝓁, _}
+pad = record {
+  loop-i = λ now. now.padded ≡ take now.i now.data.now × now.i ≤ length now.data.now;
+  loop-i-measure = λ now. length now.data - now.i;
+  loop-k = λ now.
+    now.padded ≡ now.data.now ++ [ 0x80 ] ++ replicate now.k 0 × now.k ≤ now.zeros;
+  loop-k-measure = λ now. now.zeros - now.k;
+  loop-z = λ now. now.padded
+    ≡ now.data.now ++ [ 0x80 ] ++ replicate now.zeros 0 ++ take now.z (replicate 8 0)
+    × now.z ≤ 8;
+  loop-z-measure = λ now. 8 - now.z;
+  loop-j = λ now. now.padded
+    ≡ now.data.now ++ [ 0x80 ] ++ replicate now.zeros 0 ++ replicate 8 0
+      ++ take now.j (big_endian 8 (bitlen (length now.data.now)))
+    × now.j ≤ 8;
+  loop-j-measure = λ now. 8 - now.j;
+}
+
+-- The state is the initial value through the blocks already consumed, with whole blocks still to
+-- come. The initial value is the loop's own parameter, which is what lets SHA-384 share it.
+abbrev pub md_of {𝓁} : md_of-given {𝓁, _}
+md_of = record {
+  loop-blocks = λ now. now.st ≡ md now.iv.now (blocks_of now.blocks now.bytes.now)
+    × 128 * now.blocks ≤ length now.bytes.now
+    × now.blocks ≤ length now.bytes.now / 128;
+  loop-blocks-measure = λ now. length now.bytes / 128 - now.blocks;
+}
+
+-- `out` carries the first `8 * i + j` digest bytes, and past them the zeros it started with.
+abbrev pub digest_512_with_iv {𝓁} : digest_512_with_iv-given {𝓁, _}
+digest_512_with_iv = record {
+  loop-i = λ now. now.i ≤ 8
+    × ((n : ℕ) → n < 8 * now.i → get_or now.out n 0 ≡ get_or (be_bytes now.st) n 0)
+    × ((n : ℕ) → 8 * now.i ≤ n → n < 64 → get_or now.out n 0 ≡ 0);
+  loop-i-measure = λ now. 8 - now.i;
+  loop-j = λ now. now.i < 8 × now.j ≤ 8
+    × ((n : ℕ) → n < 8 * now.i + now.j → get_or now.out n 0 ≡ get_or (be_bytes now.st) n 0)
+    × ((n : ℕ) → 8 * now.i + now.j ≤ n → n < 64 → get_or now.out n 0 ≡ 0);
+  loop-j-measure = λ now. 8 - now.j;
+}
+
+-- The same, for §6.5.2's `dn = 6`: `out` carries the first `i` of the 48 bytes of `full`, and
+-- past them the zeros it started with.
+abbrev pub digest_384 {𝓁} : digest_384-given {𝓁, _}
+digest_384 = record {
+  loop-i = λ now. now.i ≤ 48
+    × ((n : ℕ) → n < now.i → get_or now.out n 0 ≡ get_or now.full n 0)
+    × ((n : ℕ) → now.i ≤ n → n < 48 → get_or now.out n 0 ≡ 0);
+  loop-i-measure = λ now. 48 - now.i;
+}

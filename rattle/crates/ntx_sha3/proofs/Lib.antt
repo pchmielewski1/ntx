@@ -1,0 +1,393 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_sha3.specs use
+    absorb, blocks_bytes, chi, lane, lane_at, le_bytes8, le_prefix, le_word,
+    pad_msg, pi, pi_from, pull, rc, rc_list, rc_list-length, rho, rho_list, rho_list-length, rho_step,
+    permutations, pulled, pull, pull_elt, round, rounds, rotl, sha3, sha3_256, sha3_384, shake256, squeeze, state_after, tabulated,
+    tabulated-elt, tabulated-length, theta, theta_col, theta_d, xor_lanes
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append,
+    get_or-append_right, get_or-drop, get_or-eq_default, get_or-replicate, get_or-set_same, get_or-set-ne, get_or-take,
+    length-append, length-drop, length-replicate, length-take, length-take_of_le, lengths, replicate,
+    replicate-append-replicate, set, take-append, take-append-drop, take_of_length-le, take-length,
+    take-replicate, take-suc, take-take
+from native.Nat use
+    add_comm, div-lt_iff_lt-mul, div-mul-le_self, mod-eq_of_lt, mul-le-mul, mul-suc, mul_comm,
+    add-mod, div-add-mod, mod-add-div, mod-eq_of_lt, mod-eq-zero_of_dvd, mod-lt, mod-mod, mul-mod_right,
+    pow-add, pow-suc
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    take_next, written_next
+from std.List use Perm, append-nil, append_assoc, map, reverse
+from native.Bits use bit_and-two-pow-sub-one, mul-two-pow-bit_or, mul-two-pow-lt-two-pow, two-pow-le-two-pow, two-pow-pos
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ntx_sha3.crate.needs use
+    rotl-overflow_shl-result-goal, rotl-overflow_shr-result-goal, rotl-overflow_sub-result-goal,
+    rotl-returns-goal, chi_step-returns-goal, pad_msg-loop-k-preserved-goal, pad_msg-returns-clause-padded-goal,
+    squeeze-loop-b-preserved-goal, squeeze-loop-j-preserved-goal, squeeze-loop-k-preserved-goal,
+    sha3_256-returns-goal, sha3_384-returns-goal, pi_step-returns-goal, rho_step-returns-goal, theta-returns-goal,
+    xor_lanes-loop-k-preserved-goal, xor_lanes-returns-goal, absorb_blocks-loop-blocks-preserved-goal
+
+-- ---- the spec's own facts ---------------------------------------------------
+
+-- A list of its length is the table of its own elements: what the array fills leave to be said.
+pub tabulated-eta : (xs : List ℕ) (n : ℕ) → length xs ≡ n →
+    xs ≡ tabulated n (λ i. get_or xs i 0)
+tabulated-eta [] zero h = refl
+tabulated-eta [] (suc n) h = absurd (omega (lengths, h))
+tabulated-eta (x ∷ rest) zero h = absurd (omega (lengths, h))
+tabulated-eta (x ∷ rest) (suc n) h =
+  ap (λ r. x ∷ r) (tabulated-eta rest n (omega (lengths, h))) ∙ refl
+
+-- The first `m` of a table is the table of the first `m`.
+pub take-tabulated : (m n : ℕ) (f : ℕ → ℕ) → m ≤ n →
+    take m (tabulated n f) ≡ tabulated m f
+unfolding tabulated
+take-tabulated zero n f h = refl
+take-tabulated (suc m) zero f h = absurd (omega h)
+take-tabulated (suc m) (suc n) f h =
+  ap (λ r. f 0 ∷ r) (take-tabulated m n (λ i. f (suc i)) (omega h))
+
+-- No zeros at all is no list at all, and one more zero is the list with a zero appended.
+pub replicate-zero : (a : ℕ) → replicate zero a ≡ []
+unfolding replicate
+replicate-zero _ = refl
+
+pub replicate-snoc : (n : ℕ) (a : ℕ) → replicate n a ++ [ a ] ≡ replicate (suc n) a
+unfolding replicate
+replicate-snoc zero a = refl
+replicate-snoc (suc n) a = ap (λ r. a ∷ r) (replicate-snoc n a)
+
+-- A table grown by one is the old table with the next element appended.
+pub tabulated-snoc : (n : ℕ) (f : ℕ → ℕ) → tabulated (suc n) f ≡ tabulated n f ++ [ f n ]
+unfolding tabulated
+tabulated-snoc zero f = refl
+tabulated-snoc (suc n) f = ap (λ r. f 0 ∷ r) (tabulated-snoc n (λ i. f (suc i)))
+
+-- An array the code filled one element at a time is the table of the elements the invariant says
+-- it wrote. Every step of Keccak-f ends with this, the array being the state.
+pub tabulated-by-loop : (xs : List ℕ) (n : ℕ) (f : ℕ → ℕ) → length xs ≡ n →
+    ((j : ℕ) → j < n → get_or xs j 0 ≡ f j) → xs ≡ tabulated n f
+unfolding tabulated
+tabulated-by-loop [] zero f ln h = refl
+tabulated-by-loop (x ∷ rest) zero f ln h = absurd (omega (lengths, ln))
+tabulated-by-loop [] (suc n) f ln h = absurd (omega (lengths, ln))
+tabulated-by-loop (x ∷ rest) (suc n) f ln h =
+  ap (λ r. x ∷ r) (tabulated-by-loop rest n (λ i. f (suc i)) (omega (lengths, ln))
+    (λ j lt. h (suc j) (omega lt)))
+  ∙ ap (λ y. y ∷ tabulated n (λ i. f (suc i))) (h zero (omega (lengths, ln)))
+
+-- A state's `rate` bytes, and the bytes of `n` whole pulls: the lengths the copy loops read.
+pub pull-length : (st : List ℕ) (rate : ℕ) → length (pull st rate) ≡ rate
+pull-length st rate = tabulated-length rate (λ i. get_or (le_bytes8 (lane_at st (i / 8))) (i % 8) 0)
+
+-- One more whole pull is what the last one appended to the rest.
+pub blocks_bytes-suc : (st : List ℕ) (rate n : ℕ) →
+    blocks_bytes st rate (suc n) ≡ blocks_bytes st rate n ++ pull (pulled st n) rate
+unfolding blocks_bytes
+blocks_bytes-suc st rate n = refl
+
+-- A whole pull more: `rate` bytes more than the `n` pulls before it. Spelled as paths, since the
+-- append is under `length` and the tactic will not open it on its own.
+pub blocks_bytes-length-suc : (st : List ℕ) (rate n : ℕ) →
+    length (blocks_bytes st rate (suc n)) ≡ rate + length (blocks_bytes st rate n)
+blocks_bytes-length-suc st rate n =
+  ap length (blocks_bytes-suc st rate n)
+  ∙ length-append (blocks_bytes st rate n) (pull (pulled st n) rate)
+  ∙ ap (λ y. length (blocks_bytes st rate n) + y) (pull-length (pulled st n) rate)
+  ∙ add_comm (length (blocks_bytes st rate n)) rate
+
+pub blocks_bytes-length : (st : List ℕ) (rate n : ℕ) → length (blocks_bytes st rate n) ≡ rate * n
+blocks_bytes-length st rate zero = omega
+blocks_bytes-length st rate (suc n) =
+  blocks_bytes-length-suc st rate n ∙ ap (λ y. rate + y) (blocks_bytes-length st rate n)
+  ∙ add_comm rate (rate * n) ∙ sym (mul-suc rate n)
+
+-- The squeezed output, split where the tactic can see it: the whole pulls, then the part of the
+-- next one. The definition's `let` hides this from a goal that has to count the bytes.
+pub squeeze-split : (st : List ℕ) (rate n : ℕ) →
+    squeeze st rate n
+    ≡ blocks_bytes st rate (n / rate) ++ take (n % rate) (pull (pulled st (n / rate)) rate)
+unfolding squeeze
+squeeze-split st rate n = refl
+
+-- The length of a squeezed output: what the copy loops need to know they read in range.
+pub squeeze-length : (st : List ℕ) (rate n : ℕ) → 0 < rate → length (squeeze st rate n) ≡ n
+squeeze-length st rate n h =
+  let full : ℕ = n / rate in
+  let less : n % rate ≤ length (pull (pulled st full) rate) =
+    omega (mod-lt n h, pull-length (pulled st full) rate) in
+  let part : length (take (n % rate) (pull (pulled st full) rate)) ≡ n % rate =
+    length-take_of_le (n % rate) (pull (pulled st full) rate) less in
+  grind only (squeeze-split st rate n, length-append, blocks_bytes-length st rate full, part,
+              div-add-mod n rate, mul_comm rate full)
+
+-- ---- what the tactic leaves for us ----------------------------------------
+
+-- θ hands back the state's lanes, each with its column's parity: the table the spec builds in one
+-- step, which the code built with three loops.
+pub theta-returns {𝓁} : theta-returns-goal {𝓁}
+unfolding theta theta_d theta_col lane_at
+theta-returns known =
+  let f : ℕ → ℕ = λ i. bit_xor (lane_at known.args.st.now i) (theta_d known.args.st.now (i % 5)) in
+  let i-25 : known.loop-i.i ≡ 25 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+  let ln : length (theta known.args.st.now) ≡ 25 = tabulated-length 25 f in
+  let each : (j : ℕ) → j < length known.loop-i.out →
+      get_or known.loop-i.out j 0 ≡ get_or (theta known.args.st.now) j 0 =
+    λ j lt.
+      known.loop-i.invariant.1 j (omega (known.ranges-loop-i.out-length, lt, i-25))
+      ∙ sym (tabulated-elt 25 f j (omega (lt, ln))) in
+  ext_get_or 0 known.loop-i.out (theta known.args.st.now)
+    (omega (known.ranges-loop-i.out-length, ln)) each
+
+-- ρ hands back the lanes, each rotated by its own offset.
+pub rho_step-returns {𝓁} : rho_step-returns-goal {𝓁}
+unfolding rho_step
+rho_step-returns known =
+  let i-25 : known.loop-i.i ≡ 25 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+  tabulated-by-loop known.loop-i.out 25
+    (λ i. rotl (lane_at known.args.st.now i) (rho i)) known.ranges-loop-i.out-length
+    (λ j lt. known.loop-i.invariant.1 j (omega (known.ranges-loop-i.out-length, lt, i-25)))
+
+-- π hands back the lanes, each destination reading the one the standard sends it.
+pub pi_step-returns {𝓁} : pi_step-returns-goal {𝓁}
+unfolding pi
+pi_step-returns known =
+  let j-25 : known.loop-j.j ≡ 25 = omega (known.loop-j.invariant.0, known.loop-j-test.is) in
+  tabulated-by-loop known.loop-j.out 25
+    (λ i. lane_at known.args.st.now (pi_from i))
+    known.ranges-loop-j.out-length
+    (λ j lt. known.loop-j.invariant.1 j (omega (known.ranges-loop-j.out-length, lt, j-25)))
+
+-- χ's lane, the same shape the spec writes with three `let`s: a lane, the two to its right, and
+-- `a ⊕ c ⊕ (b ∧ c)` for `a ⊕ (¬b ∧ c)`.
+abbrev chi_elt : List ℕ → ℕ → ℕ
+chi_elt st j =
+  bit_xor (bit_xor (lane_at st j) (lane_at st (lane (((j % 5) + 2) % 5) (j / 5))))
+    (bit_and (lane_at st (lane (((j % 5) + 1) % 5) (j / 5)))
+      (lane_at st (lane (((j % 5) + 2) % 5) (j / 5))))
+
+-- χ hands back each lane with its row's two neighbours.
+pub chi_step-returns {𝓁} : chi_step-returns-goal {𝓁}
+unfolding chi
+chi_step-returns known =
+  let i-25 : known.loop-i.i ≡ 25 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+  tabulated-by-loop known.loop-i.out 25 (chi_elt known.args.st.now)
+    known.ranges-loop-i.out-length
+    (λ j lt. known.loop-i.invariant.1 j (omega (known.ranges-loop-i.out-length, lt, i-25)))
+
+-- The lane's word, one byte at a time: `v` was the value of the bytes from `k` up, so shifting it
+-- up a byte and putting the byte below `k` in front is the value of the bytes from `k - 1` up.
+pub xor_lanes-loop-k-preserved {𝓁} : xor_lanes-loop-k-preserved-goal {𝓁}
+unfolding le_prefix of_little_endian
+xor_lanes-loop-k-preserved known =
+  let e : 8 * (8 - known.loop-k.k) + 8 ≤ 64 = omega (known.loop-k-test.is) in
+  let small : known.loop-k.v * 2 ^ 8 < 2 ^ 64 =
+    grind (known.loop-k.invariant.2, e, pow-add, mul-le-mul, two-pow-le-two-pow, two-pow-pos,
+           with_powers) in
+  let exact : (known.loop-k.v * 2 ^ 8) % 2 ^ 64 ≡ known.loop-k.v * 2 ^ 8 =
+    grind (small, mod-eq_of_lt, with_powers) in
+  let or : bit_or (known.loop-k.v * 2 ^ 8) known.element-block.value
+      ≡ known.loop-k.v * 2 ^ 8 + known.element-block.value =
+    grind only (known.ranges-block.value, mul-two-pow-bit_or, with_powers) in
+  grind only (known.loop-k.invariant, known.k.is, known.element-block.is, known.if-i-lanes.is,
+              known.requires, known.ranges-block.value, known.v.is, known.loop-k-test.is, exact, or,
+              take-suc, drop_next, with_powers, with_elements, lengths)
+
+-- The lanes XORed with their words, all twenty-five of them.
+pub xor_lanes-returns {𝓁} : xor_lanes-returns-goal {𝓁}
+unfolding xor_lanes
+xor_lanes-returns known =
+  let i-25 : known.loop-i.i ≡ 25 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+  tabulated-by-loop known.loop-i.out 25
+    (λ j. bit_xor (lane_at known.args.state.now j)
+      (cond (ltb j known.args.lanes) (le_word known.args.block.now (8 * j)) 0))
+    known.ranges-loop-i.out-length
+    (λ j lt. known.loop-i.invariant.1 j (omega (known.ranges-loop-i.out-length, lt, i-25)))
+
+-- One block more: the state the loop had, XORed with the block it just read and permuted, is the
+-- absorb of one block more than the loop had done.
+pub absorb_blocks-loop-blocks-preserved {𝓁} : absorb_blocks-loop-blocks-preserved-goal {𝓁}
+absorb_blocks-loop-blocks-preserved known =
+  let bs = known.args.bytes.now in
+  let zero = known.args.state.now in
+  let r = known.args.rate in
+  let n = known.loop-blocks.blocks in
+  -- The slice the loop read is the block the spec takes: `r` bytes from `r * n`, which the test
+  -- leaves room for.
+  let sub : r * n + r - r * n ≡ r = omega (known.loop-blocks-test.is, known.len.ensures.value) in
+  let blk : known.index.result.now ≡ take r (drop (r * n) bs) =
+    known.index.ensures.value ∙ drop-take (r * n) (r * n + r) bs
+    ∙ ap (λ e. take e (drop (r * n) bs)) sub in
+  let n-next : suc n ≡ known.blocks.result = omega (known.blocks.is) in
+  let one-more : absorb zero bs r (suc n)
+      ≡ permutations (xor_lanes (absorb zero bs r n) (take r (drop (r * n) bs)) (r / 8)) = refl in
+  let step : permutations (xor_lanes (absorb zero bs r n) known.index.result.now (r / 8))
+      ≡ absorb zero bs r (suc n) =
+    ap (λ b. permutations (xor_lanes (absorb zero bs r n) b (r / 8))) blk ∙ sym one-more in
+  let fewer : n < length bs / r =
+    grind only (known.loop-blocks-test.is, known.len.ensures.value, known.requires,
+                div-lt_iff_lt-mul) in
+  ( known.absorb_block-st.ensures.value
+      ∙ ap (λ s. permutations (xor_lanes s known.index.result.now (r / 8))) known.loop-blocks.invariant.0
+      ∙ step ∙ ap (λ k. absorb zero bs r k) n-next
+  , omega (known.blocks.is, fewer) )
+
+-- The zeros the loop still has to push, one more at a time: a `replicate` grown by one is the
+-- old one with a zero appended.
+pub pad_msg-loop-k-preserved {𝓁} : pad_msg-loop-k-preserved-goal {𝓁}
+pad_msg-loop-k-preserved known =
+  let m : ℕ = known.loop-k.k - (known.rest.result + 1) in
+  let m-1 : suc m ≡ known.k-2.result - (known.rest.result + 1) =
+    omega (known.k-2.is, known.loop-k.invariant.1) in
+  let snoc : replicate m 0 ++ [ 0 ] ≡ replicate (known.k-2.result - (known.rest.result + 1)) 0 =
+    replicate-snoc m 0 ∙ ap (λ e. replicate e 0) m-1 in
+  grind only (known.push-then-rest-rate-2.ensures.value, known.loop-k.invariant, snoc, append_assoc,
+              known.k-2.is, known.loop-k-test.is)
+
+-- The two ways the padding ends: the separator on its own byte and zeros up to the block's last,
+-- or, when the message ends one byte short, the separator with the 1 bit already in it.
+pub pad_msg-returns-clause-padded {𝓁} : pad_msg-returns-clause-padded-goal {𝓁}
+unfolding pad_msg
+pad_msg-returns-clause-padded known =
+  -- The copy loop left the message in `out`, whole.
+  let copied : known.loop-i.out ≡ known.args.data.now =
+    known.loop-i.invariant.0
+    ∙ ap (λ i. take i known.args.data.now)
+      (omega (known.loop-i.invariant.1, known.loop-i-test.is, known.len.ensures.value))
+    ∙ take-length known.args.data.now in
+  elim known.if-rest-rate.branch [
+  | inl h ↦
+      grind only (h.if-rest-rate.is, h.out-is, h.loop-k.invariant, h.loop-k-test.is, h.k.is,
+                  h.push-then-rest-rate.ensures.value, h.push-then-rest-rate-3.ensures.value,
+                  known.rest.is, known.len-2.ensures.value, known.requires, replicate-snoc,
+                  append-nil, append_assoc, lengths)
+  | inr h ↦
+      grind only (h.if-rest-rate.is, h.out-is, h.push-else-rest-rate.ensures.value,
+                  known.rest.is, known.len-2.ensures.value, known.requires, copied, append-nil,
+                  append_assoc, lengths)
+  ]
+
+-- ---- the squeeze ----------------------------------------------------------
+
+-- One byte more at the end of a pull: the table the invariant had, grown by the byte this lane's
+-- little-endian encoding holds. `f` is the byte a state gives at a position.
+pub squeeze-loop-j-preserved {𝓁} : squeeze-loop-j-preserved-goal {𝓁}
+squeeze-loop-j-preserved known =
+  let lane : lane_at known.loop-b.st (known.loop-j.j / 8) ≡ known.element-st.value =
+    grind (known.element-st.is, known.loop-b.invariant.1, get_elem?-eq-get_or, with_elements,
+           with_lists, lengths) in
+  let byte : known.element-value.value ≡ pull_elt known.loop-b.st known.loop-j.j =
+    grind only (known.element-value.is, known.to_le_bytes.ensures.value, lane, get_elem?-eq-get_or,
+                with_elements, lengths) in
+  grind only (known.push.ensures.value, known.loop-j.invariant.0, known.j.is, known.loop-j-test.is,
+              known.requires, byte, tabulated-snoc, append_assoc, lengths)
+
+-- The same for the part of a pull the output still wants.
+pub squeeze-loop-k-preserved {𝓁} : squeeze-loop-k-preserved-goal {𝓁}
+squeeze-loop-k-preserved known =
+  let lane : lane_at known.loop-b.st (known.loop-k.k / 8) ≡ known.element-st.value =
+    grind (known.element-st.is, known.loop-b.invariant.1, get_elem?-eq-get_or, with_elements,
+           with_lists, lengths) in
+  let byte : known.element-value.value ≡ pull_elt known.loop-b.st known.loop-k.k =
+    grind only (known.element-value.is, known.to_le_bytes-2.ensures.value, lane, get_elem?-eq-get_or,
+                with_elements, lengths) in
+  grind only (known.push-2.ensures.value, known.loop-k.invariant.0, known.k.is,
+              known.loop-k-test.is, known.requires, byte, tabulated-snoc, append_assoc, lengths)
+
+-- One block more squeezed: the state's `rate` bytes, then the permutation that makes the next.
+pub squeeze-loop-b-preserved {𝓁} : squeeze-loop-b-preserved-goal {𝓁}
+squeeze-loop-b-preserved known =
+  let st = known.args.state.now in
+  let r = known.args.rate in
+  let n = known.loop-b.b in
+  let j-rate : known.loop-j.j ≡ r = omega (known.loop-j.invariant.1, known.loop-j-test.is) in
+  let suc-b : suc n ≡ known.b.result = omega (known.b.is) in
+  let pull-is-tab : pull known.loop-b.st r ≡ tabulated r (λ i. pull_elt known.loop-b.st i) = refl in
+  let whole : known.loop-j.out ≡ blocks_bytes st r known.b.result =
+    known.loop-j.invariant.0
+    ∙ ap (λ j. known.loop-b.out ++ tabulated j (λ i. pull_elt known.loop-b.st i)) j-rate
+    ∙ ap (λ xs. known.loop-b.out ++ xs) (sym pull-is-tab)
+    ∙ ap (λ o. o ++ pull known.loop-b.st r) known.loop-b.invariant.0
+    ∙ ap (λ s. blocks_bytes st r n ++ pull s r) known.loop-b.invariant.1
+    ∙ sym (blocks_bytes-suc st r n)
+    ∙ ap (λ k. blocks_bytes st r k) suc-b in
+  let next-st : known.permutations-st.result ≡ pulled st known.b.result =
+    known.permutations-st.ensures.value ∙ ap permutations known.loop-b.invariant.1 ∙ refl
+    ∙ ap (λ k. pulled st k) suc-b in
+  ( whole, next-st, omega (known.b.is, known.loop-b-test.is) )
+
+-- ---- the three hashes -----------------------------------------------------
+
+-- The copy loop filled the array with the squeezed bytes, which are the hash: equal index by
+-- index, and both are as long as the hash.
+pub sha3_256-returns {𝓁} : sha3_256-returns-goal {𝓁}
+unfolding sha3_256
+sha3_256-returns known =
+  let i : known.loop-i.i ≡ 32 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+  let len : length known.sponge-bytes.result ≡ 32 = known.sponge-bytes.ensures.filled in
+  let each : (j : ℕ) → j < length known.loop-i.out
+      → get_or known.loop-i.out j 0 ≡ get_or known.sponge-bytes.result j 0 =
+    λ j lt. grind (known.loop-i.invariant, i, len, lt, known.ranges-loop-i.out-length,
+                      get_elem?-eq-none, get_or-eq_default, get_elem?-eq-get_or, with_elements,
+                      lengths) in
+  ext_get_or 0 known.loop-i.out known.sponge-bytes.result (omega (known.ranges-loop-i.out-length, len)) each
+    ∙ known.sponge-bytes.ensures.value
+
+pub sha3_384-returns {𝓁} : sha3_384-returns-goal {𝓁}
+unfolding sha3_384
+sha3_384-returns known =
+  let i : known.loop-i.i ≡ 48 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+  let len : length known.sponge-bytes.result ≡ 48 = known.sponge-bytes.ensures.filled in
+  let each : (j : ℕ) → j < length known.loop-i.out
+      → get_or known.loop-i.out j 0 ≡ get_or known.sponge-bytes.result j 0 =
+    λ j lt. grind (known.loop-i.invariant, i, len, lt, known.ranges-loop-i.out-length,
+                      get_elem?-eq-none, get_or-eq_default, get_elem?-eq-get_or, with_elements,
+                      lengths) in
+  ext_get_or 0 known.loop-i.out known.sponge-bytes.result (omega (known.ranges-loop-i.out-length, len)) each
+    ∙ known.sponge-bytes.ensures.value
+
+-- ---- the rest -------------------------------------------------------------
+
+-- ROTL, FIPS 202 §3.2: the guard for n = 0 says the same thing as the shift would, since the
+-- low 0 bits moved to the top move nothing.
+pub rotl-returns {𝓁} : rotl-returns-goal {𝓁}
+unfolding rotl
+rotl-returns known =
+  elim known.if-n-eq0.branch [
+  | inl h ↦
+      grind only (h.if-n-eq0.is, h.value-is, known.ranges.x, known.requires, with_powers)
+  | inr h ↦
+      grind only (h.if-n-eq0.is, h.value-is, known.ranges.x, known.requires, with_powers)
+  ]
+
+-- The two shifts inside the rotation, each of which the machine will only do by a count it knows
+-- is a proper shift: the requires gives n < 64, and the branch that n is not zero turns `64 - n`
+-- into a count below 64 too.
+pub rotl-overflow_shl-result {𝓁} : rotl-overflow_shl-result-goal {𝓁}
+rotl-overflow_shl-result known = grind only (known.requires, known.if-n-eq0.is)
+
+pub rotl-overflow_sub-result {𝓁} : rotl-overflow_sub-result-goal {𝓁}
+rotl-overflow_sub-result known = grind only (known.requires, known.if-n-eq0.is)
+
+pub rotl-overflow_shr-result {𝓁} : rotl-overflow_shr-result-goal {𝓁}
+rotl-overflow_shr-result known = grind only (known.requires, known.if-n-eq0.is)
+
+pub ruleset default_tactic =
+  (with_elements, with_powers, append-nil, append_assoc, elements, lengths, at_take, take_next,
+   drop_next, drop-take, at_set, at_set_same, at_set_other, at_bound, get_or-append,
+   get_or-append_right, get_or-take, get_or-drop, get_or-replicate, get_or-set_same,
+   get_or-set-ne, length-append, length-replicate, length-take, length-take_of_le, take-append,
+   take-append-drop, take_of_length-le, take-length, take-replicate, take-suc, take-take,
+   replicate-append-replicate, replicate-snoc, ext_get_or, get_elem?-eq-get_or, get_elem?-eq-none, mod-add-div,
+   mul-mod_right, pow-add, pow-suc, div-add-mod, mod-lt, mul-suc, add_comm, mul_comm,
+   tabulated-elt, tabulated-length, take-tabulated, tabulated-eta, pull-length, blocks_bytes-suc,
+   blocks_bytes-length, squeeze-split, squeeze-length)
