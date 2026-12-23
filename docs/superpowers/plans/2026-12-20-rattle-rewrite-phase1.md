@@ -21,11 +21,13 @@ Branch `feat/rattle-rewrite`. Sibling plans: phase 2 `docs/superpowers/plans/202
 | 3 `ntx_bits` | done, review clean after fix round 1 | `6bd92bc`, `eeeeabf` |
 | 4 `ntx_sha1`, `ntx_sha256` | done, review clean (Approved) | `5b8def2` |
 | 5 `ntx_sha512`, `ntx_sha3` | done, review clean after fix round 1 | `af65ccc`, `b83a77a` |
-| 6–16 | not started | — |
+| 6 `ntx_hmac`, `ntx_hkdf`, `ntx_rng` | done, review clean after fix round 1 | `c03fe9b`, `5992a30` |
+| 7–16 | not started | — |
 
 Task 3 closed 2026-12-22 (fix round 1/5): the four truncation asserts now pin the boundary — `be16(&[0xff], 0)` is `None`, the `be_at` cases are `None` at `at + n = len + 1` for every width and `Some` at `at + n = len` (`(4,4)`, `(5,3)`, `(6,2)`, `(7,1)`), so a reader too strict and a reader too lax both die. The asserts are now executed: `rattle/crates/ntx_bits/BUILD.bazel` has `rattle_test(name = "ntx_bits_test", crate = ":ntx_bits")` and `make -C rattle test CRATE=ntx_bits` runs them (9 passed; a flipped expectation fails the target, so the runner is real).
 Task 4 closed 2026-12-23: `digest`'s `ensures` is the spec-side Merkle–Damgård equation (`≡ specs.final_bits data.now` over spec-only `md`/`compress`), so a wrong round function cannot build — it refused a real one while writing. All 26 KAT digests were recomputed independently with `hashlib` and the published 0/3/56-byte and million-`a` values are exact; the length set covers 0, 1, 55, 56, 63, 64, 119, 120, 127, 128, 10⁶. The vectors are a `rattle_library` at `rattle/testdata` because `.rt` has no inclusion mechanism.
 Task 5 closed 2026-12-23 (fix round 1): Keccak's π is anchored at theorem level — `pi_from-formula` is FIPS 202 Algorithm 3 verbatim and `permutations-zero-lane0` pins the published constant `0xf1258f7940e1dde7`, so the code-and-spec-wrong-together class that shipped the double-rotation bug can no longer re-prove clean. All 101 KAT digests re-derived against `hashlib` and the compiled C; the 128-bit SHA-512 length field is pinned in spec. Two of the original review's cite prescriptions were themselves wrong and the fix overruled them: FIPS 202 has no `ROTL` symbol (cite §3.2.2 Algorithm 2's rotation instead), and FIPS 180-4 §6.5 has no subsections ("§6.5, exception 2").
+Task 6 closed 2026-12-23 (fix round 1): HMAC's `ensures` is RFC 2104 §2's equation over the hash specs' own one-shots and HKDF's `expand` is §2.3 whole, so wrong pads, a missing long-key hash or a dropped `T(i-1)` cannot build — all three mutants died at the theorem check, including the 255->256 ceiling a test-only gate would have missed. All 291 KAT values re-derived against stdlib hmac plus an independent RFC 5869 chain; the 64-byte-width vectors are labelled derived (compiled `ntx_sha512_oneshot` + CPython + OpenSSL, three independent codebases) and the C-tree only offers sha384. The wrong-prk refusal rows are real, contract-sourced and labelled as such.
 - Deferred minors (do not block Task 4): `be16`/`be32` contracts use `% 2^width` rather than bare `be_of`; `fold_bits` has no `-- mirrors` cite; unused import of `count_byte-returns-then-stop-len-clause-misses-goal`; bare `make -C rattle test` (default `CRATE=spike`) has no `rattle_test` target yet — name `CRATE=` explicitly, or give `spike` a test target before the Task 16 gate.
 
 Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invariant recheck ~7 s; sabotage caught in ~12 s. Dev spike binary 86560 bytes (`.size-baseline`).
@@ -203,12 +205,12 @@ Base every codec uses; proves the overflow/index obligations once instead of in 
   - `ntx_hkdf::extract(salt: &[u8], ikm: &[u8]) -> [u8; 32|64]`, `expand(prk: &[u8], info: &[u8], len: usize) -> Option<Vec<u8>>` — `None` when `len > 255 · HashLen`
   - `ntx_rng::fill(&mut [u8]) -> Option<()>` — two-line `#[unconfined]` over `std::os::linux::getrandom`, kept a stub-thin wrapper so the crate stays provable.
 
-- [ ] **Step 1: add `hmac`, `hkdf`** to `gen_vectors.py` from `test/t_hmac_sha256.c`, `t_mac_kat.c`, `t_hkdf384.c`.
-- [ ] **Step 2: `ntx_hmac`** — `ensures { result ≡ specs.hmac hash block_len key msg }`, `hmac` defined in AnTT from RFC 2104 over `specs.compress`, covering key shorter and longer than the block.
-- [ ] **Step 3: `ntx_hkdf`** — `expand`'s `ensures` fixes `T(1) ++ T(2) ++ …` truncated to `len`; returns `None` past 255 blocks (Review Focus 2).
-- [ ] **Step 4: invariants + goals.** The `T(i)` chain is the only loop; give it a measure.
-- [ ] **Step 5: KATs green, `make prove` green, sabotage** — swap `opad`/`ipad`, drop the `T(i-1)` prefix; both must fail.
-- [ ] **Step 6: Commit** `feat(rattle): proved HMAC, HKDF and RNG wrapper`
+- [x] **Step 1: add `hmac`, `hkdf`** to `gen_vectors.py` from `test/t_hmac_sha256.c`, `t_mac_kat.c`, `t_hkdf384.c`.
+- [x] **Step 2: `ntx_hmac`** — `ensures { result ≡ specs.hmac hash block_len key msg }`, `hmac` defined in AnTT from RFC 2104 over `specs.compress`, covering key shorter and longer than the block.
+- [x] **Step 3: `ntx_hkdf`** — `expand`'s `ensures` fixes `T(1) ++ T(2) ++ …` truncated to `len`; returns `None` past 255 blocks (Review Focus 2).
+- [x] **Step 4: invariants + goals.** The `T(i)` chain is the only loop; give it a measure.
+- [x] **Step 5: KATs green, `make prove` green, sabotage** — swap `opad`/`ipad`, drop the `T(i-1)` prefix; both must fail.
+- [x] **Step 6: Commit** `feat(rattle): proved HMAC, HKDF and RNG wrapper`
 
 ---
 
