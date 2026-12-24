@@ -1,0 +1,290 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.ntx_bencode.crate.given as given
+from Rattle.ntx_bencode.crate.given use
+    all_digits-given, dict_get-given, dict_sorted-given, encode-given, find-given, key_lt-given,
+    number-given, pow10-given, push_all-given, push_bytes-given, push_entries-given, push_number-given,
+    scan-given, sorted_entries-given
+from Rattle.ntx_bencode.specs use
+    absent_from, all_digit_b, count_depth, count_nodes, digit_width, digits_nat, digits_span, digits_to_nat,
+    dict_of, encodes, encode_entries, encode_items, entries_of, items_of, key_at, loop_agrees, lookup,
+    number_of, nodes_of_build, nodes_of_entries, nodes_of_items, ploop, rev_entries, rev_of, sorted_by,
+    sorted_items, sorted_values, strip, value_at
+from Rattle.ntx_bencode.types use Bytes, Dict, Int, List as VList, Value
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌&&◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map, reverse, reverse-reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The sizes that make the encoder a recursion: `encode` calls `push_all` and `push_entries`, which call
+-- `encode` on a strict sub-tree, and `dict_sorted` walks the same tree. A value's node count falls at
+-- every one of those calls, so each is its recursive argument's node count plus one for the node the call
+-- itself stands on.
+
+abbrev pub scan-size {𝓁} : given.scan-size-type {𝓁}
+scan-size b start depth max_depth fuel nodes_left = fuel
+
+abbrev pub push_all-size {𝓁} : given.push_all-size-type {𝓁}
+push_all-size out xs = suc (2 * nodes_of_items xs.now)
+
+abbrev pub push_entries-size {𝓁} : given.push_entries-size-type {𝓁}
+push_entries-size out xs = suc (2 * nodes_of_entries xs.now)
+
+abbrev pub encode-size {𝓁} : given.encode-size-type {𝓁}
+encode-size v = 2 * count_nodes v.now
+
+-- The byte string's copy loop, the one arm of `encode` that walks rather than calls. `out` is a local
+-- vector, so the invariant sees it as a value with `out-initial` for the bytes the arm had already written
+-- (the count and the colon); `bs` is the borrowed payload, hence `bs.now`.
+abbrev pub encode {𝓁} : encode-given {𝓁, _}
+encode = record {
+  loop-i = λ now.
+      now.i ≤ length now.bs.now × now.out ≡ now.out-initial ++ take now.i now.bs.now;
+  loop-i-measure = λ now. length now.bs - now.i;
+}
+
+abbrev pub dict_sorted-size {𝓁} : given.dict_sorted-size-type {𝓁}
+dict_sorted-size v = suc (count_nodes v.now)
+
+-- The first match in `[from, to)`: `hit` is either it, with nothing earlier matching, or the sentinel `to`
+-- with nothing before `i` matching. Both halves are needed because the walk keeps going after a hit -- it
+-- is `specs.index_from`, which finds the first and keeps the first. A loop's invariant sees references as
+-- records with `.now`; its measure sees them already unwrapped.
+abbrev pub find {𝓁} : find-given {𝓁, _}
+find = record {
+  loop-i = λ now.
+      now.from ≤ now.i × now.i ≤ max now.from now.to × now.hit ≤ now.to
+    × (now.hit < now.to → now.from ≤ now.hit)
+    × (now.hit < now.to →
+          get_elem? now.b.now now.hit ≡ Some now.needle
+        × absent_from now.b.now now.from now.hit now.needle)
+    × (now.hit ≡ now.to → absent_from now.b.now now.from now.i now.needle);
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+-- `ok` is `specs.all_digit_b` over the part already walked, and a `true` there is `specs.digits_span` over
+-- the same span: the second is the shape `number`'s precondition is written in, so the walk has to carry it
+-- for the answer after the loop to say anything.
+abbrev pub all_digits {𝓁} : all_digits-given {𝓁, _}
+all_digits = record {
+  loop-i = λ now.
+      now.from ≤ now.i × now.i ≤ max now.from now.to
+    × now.ok ≡ all_digit_b (take (now.i - now.from) (drop now.from now.b.now))
+    × (now.ok ≡ true → digits_span now.b.now now.from now.i);
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+-- `acc` is the number the part already walked spells: the same recurrence as the C's
+-- `v = v * 10 + (buf[at++] - '0')` (src/proto/ntx_bencode.c:72), stopped at the same place. The third
+-- conjunct is that number's size, which the walk alone gets it: the run so far is at most `max_digits`
+-- characters, so `acc` is below `10 ^ max_digits` and the next `acc * 10` still fits a machine word.
+abbrev pub number {𝓁} : number-given {𝓁, _}
+number = record {
+  loop-i = λ now.
+      now.from ≤ now.i × now.i ≤ max now.from now.to
+    × now.acc ≡ digits_to_nat (take (now.i - now.from) (drop now.from now.b.now))
+    × now.acc < 10 ^ (now.i - now.from);
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+-- `out` is what it was, plus the bytes already copied.
+abbrev pub push_bytes {𝓁} : push_bytes-given {𝓁, _}
+push_bytes = record {
+  loop-i = λ now.
+      now.from ≤ now.i × now.i ≤ max now.from now.to
+    × now.acc ≡ now.acc-initial ++ take (now.i - now.from) (drop now.from now.b.now);
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+-- The container loop. `left` is `specs.ploop`'s fuel and `used` its node count; the two accumulators are
+-- Two bounds this record used to carry are gone, and both for the same reason: the code does not have them.
+-- `1 ≤ now.left` asked for a fuel the loop never promises. The only fuel test is `src/lib.rt:213`'s
+-- `if fuel == 0`, so `fuel = 1` reaches the loop with `left = 0`; `while left > 0` then runs no iteration and
+-- the fall-through at `src/lib.rt:371` answers None, which is benign and is what `specs.ploop zero` does too.
+-- The C has nothing to compare with: its container loop is `for (;;)` (src/proto/ntx_bencode.c:155) bounded
+-- only by `p->pos >= p->n` (:156), with no unit budget at all. `now.used ≤ now.nodes_left` asked for a
+-- budget the loop hands out too generously to hold: `used` is tested at the top (`src/lib.rt:328`) but each
+-- sibling is called with the caller's whole `nodes_left` (`src/lib.rt:345`, `:362`), so between a push and
+-- the next test `used` may pass it. The C caps no nodes either -- `max_size`'s only use is a declared string
+-- length (src/proto/ntx_bencode.c:131) and the `calloc` at :39 is uncapped -- so there is no budget to be
+-- faithful to. The refusals do not lose anything: `now.used ≡ nodes_of_build …` below is the true statement
+-- about `used`, and it is what the loop's own test at :328 compares against `nodes_left`.
+--
+-- The last conjunct is the arithmetic the overflow checks were missing, and it is a fact about the bytes,
+-- not about a budget: every node `used` counts stands on at least one byte of the buffer the walk has
+-- crossed, the container's opener itself included. A sibling's node count is at most the span it was read
+-- from (`specs.count_nodes` under `specs.pval`, and the C matches it by advancing `p->pos` by exactly what
+-- it parsed -- src/proto/ntx_bencode.c:155-160 with the sibling parsers advancing the position), and a
+-- dict's pair costs two bytes at least -- its key's count and colon -- for the one node it adds.
+--
+-- the spec's two lists turned around, because the loop appends and the spec prepends and reverses at the
+-- terminator. The biconditional is the point: whatever the rest of the loop reads from here, the spec's own
+-- loop from the beginning reads the same -- `all` stays at the loop's start, so the consumed count cannot
+-- depend on where the walk is. A refusal is therefore a refusal of the parse, not of a budget.
+--
+-- The last two conjuncts are the depth account, and they are there for one obligation: the container arm's
+-- `Some` clause at src/lib.rt:353, whose value is one container *deeper* than the siblings the loop holds.
+-- They bound the siblings rather than the value the run would build, because at the loop's first state that
+-- value is the empty container, which `specs.count_depth` counts as one (specs/Lib.rt:395) and the arm only
+-- tested `max_depth > depth` -- the built value's depth follows from these plus `count_depth-List-le`. They
+-- read the accumulators as the code holds them, oldest first, because that is the order `Value::List` and
+-- `Value::Dict` put in the value (`specs.count_depth`'s maximum does not care which way round they are).
+-- Each sibling came out of a recursive `scan` at `depth + 1` -- the `requires { depth ≤ max_depth }` at
+-- src/lib.rt:185 is what makes that call legal, and its contract answers `depth + 1 + count_depth v ≤
+-- max_depth` -- but at the terminator the siblings are only reachable through this record, so that is the
+-- one place the bound can be carried. `specs.count_depth` of what the loop builds is `suc` of the run's
+-- `items_depth`/`entries_depth` (specs/Lib.antt:392-405), a maximum, so an element's depth is inside the
+-- run's and the two conjuncts are the same claim read at the two accumulators. `src/lib.rt:322`'s
+-- `if max_depth <= depth` is what makes the empty run satisfy them at the start.
+--
+-- The last conjunct is the loop's budget told as a count: one unit for the container, then one per trip, so
+-- what is left is the caller's fuel less the siblings already read (`src/lib.rt:332` starts it at `fuel - 1`,
+-- and `src/lib.rt:366`, `:382` give one up per trip, each trip pushing exactly one sibling). It is what turns
+-- `specs.count_units`'s charge for the trips in front of a sibling into the bound that sibling's own call was
+-- given, and so into the only shape in which a sibling's refusal says anything about the whole container.
+--
+-- The two after it say a run is on one path or the other: `src/lib.rt:362`'s `if c == L` pushes items and
+-- `continue`s, `src/lib.rt:379` pushes entries, and nothing else ever pushes, so the other accumulator is the
+-- one `Vec::new()` made. It matters because `specs.count_units` of a list charges *every* sibling: the walk's
+-- budget is the caller's fuel less the trips made, and a trip that was never made cannot be charged against a
+-- sibling that was.
+abbrev pub scan {𝓁} : scan-given {𝓁, _}
+scan = record {
+  loop-left = λ now.
+      now.left ≤ now.fuel
+    × now.pos < now.at × now.at ≤ length now.b.now
+    × 1 ≤ now.used
+    × now.used ≡ nodes_of_build now.c (rev_of now.items) (rev_entries now.entries)
+    × loop_agrees now.b.now now.pos now.at now.items now.entries now.c now.left now.fuel
+    × now.used ≤ now.at - now.pos
+    × ((index : ℕ) (x : Value) → get_elem? now.items index ≡ Some x →
+         suc now.depth + count_depth x ≤ now.max_depth)
+    × ((index : ℕ) (p : List ℕ × Value) → get_elem? now.entries index ≡ Some p →
+         suc now.depth + count_depth p.1 ≤ now.max_depth)
+    × now.left + (length now.items + length now.entries) ≡ now.fuel - 1
+    × (now.c ≡ 0x6c → length now.entries ≡ 0)
+    × (now.c ≡ 0x64 → length now.items ≡ 0);
+  loop-left-measure = λ now. now.left;
+}
+
+-- `10 ^ i` so far, and no more places than asked for.
+abbrev pub pow10 {𝓁} : pow10-given {𝓁, _}
+pow10 = record {
+  loop-i = λ now. now.i ≤ now.k × now.acc ≡ 10 ^ now.i;
+  loop-i-measure = λ now. now.k - now.i;
+}
+
+-- The digits kept so far are `specs.strip` of the places already visited: §Bencoding-compatibility's
+-- no-leading-zero rule for a count, as a loop. Then the copy of those digits into `out`.
+abbrev pub push_number {𝓁} : push_number-given {𝓁, _}
+push_number = record {
+  loop-i = λ now.
+      now.i ≤ digit_width
+    × now.kept ≡ strip (take now.i (digits_nat digit_width now.n));
+  loop-i-measure = λ now. digit_width - now.i;
+  loop-j = λ now.
+      now.j ≤ length now.kept
+    × now.acc ≡ now.acc-initial ++ take now.j now.kept;
+  loop-j-measure = λ now. length now.kept - now.j;
+}
+
+-- Each element's bytes, once the previous ones' are in place; the inner loop is one element's `encodes`.
+abbrev pub push_all {𝓁} : push_all-given {𝓁, _}
+push_all = record {
+  loop-i = λ now.
+      now.i ≤ length now.xs.now
+    × now.acc ≡ now.acc-initial ++ encode_items (take now.i now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+  loop-j = λ now.
+      now.i < length now.xs.now × now.j ≤ length now.part
+    × now.part ≡ encodes (get_or now.xs.now now.i (Bytes []))
+    × now.acc ≡ now.acc-initial ++ take now.j now.part;
+  loop-j-measure = λ now. length now.part - now.j;
+}
+
+-- The same over entries: count, colon, key bytes, value -- the four pieces of one `encode_entries` step, in
+-- the order the C writes them (src/proto/ntx_bencode.c:361) except for its sort. `key` and `part` are the
+-- code's own borrow and local, so the invariant names the entry by position instead: `key_at` and
+-- `value_at` say the same thing in the spec's vocabulary, which is the one the answer is written in.
+abbrev pub push_entries {𝓁} : push_entries-given {𝓁, _}
+push_entries = record {
+  loop-i = λ now.
+      now.i ≤ length now.xs.now
+    × now.acc ≡ now.acc-initial ++ encode_entries (take now.i now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+  loop-j = λ now.
+      now.i < length now.xs.now × now.j ≤ length (key_at now.xs.now now.i)
+    × now.key.now ≡ key_at now.xs.now now.i
+    × now.acc ≡ now.acc-initial ++ take now.j (key_at now.xs.now now.i);
+  loop-j-measure = λ now. length (key_at now.xs now.i) - now.j;
+  loop-m = λ now.
+      now.i < length now.xs.now × now.m ≤ length now.part
+    × now.part ≡ encodes (value_at now.xs.now now.i)
+    × now.acc ≡ now.acc-initial ++ take now.m now.part;
+  loop-m-measure = λ now. length now.part - now.m;
+}
+
+-- `found` says a match has been seen, and then `at` is the first one: nothing before `at` had the key and
+-- `at` itself does. That is what the answer after the loop has to be `specs.lookup` over all of them.
+abbrev pub dict_get {𝓁} : dict_get-given {𝓁, _}
+dict_get = record {
+  loop-i = λ now.
+      now.i ≤ length now.entries.now
+    × (now.found ≡ false → lookup (take now.i now.entries.now) now.key.now ≡ None)
+    × (now.found ≡ true →
+          now.at < now.i
+        × lookup (take now.at now.entries.now) now.key.now ≡ None
+        × lookup (take (suc now.at) now.entries.now) now.key.now
+            ≡ Some (value_at now.entries.now now.at));
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+-- `ok` is the first `1 + i` keys being in order: the pairs compared so far, and no more. `min` because the
+-- loop may never run at all -- an entry list of one has no pair to compare.
+abbrev pub sorted_entries {𝓁} : sorted_entries-given {𝓁, _}
+sorted_entries = record {
+  loop-i = λ now.
+      now.i ≤ length now.xs.now
+    × (1 ≤ now.i → now.i < length now.xs.now)
+    × now.ok ≡ sorted_by (take (suc now.i) now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+-- Up to `i` the two keys agree, and the answer is what it will be from that common prefix: what a
+-- difference at `i` decides, and what no difference leaves to the lengths.
+abbrev pub key_lt {𝓁} : key_lt-given {𝓁, _}
+key_lt = record {
+  loop-i = λ now.
+      now.i ≤ length now.a.now × now.i ≤ length now.b.now
+    × take now.i now.a.now ≡ take now.i now.b.now;
+  loop-i-measure = λ now. min (length now.a) (length now.b) - now.i;
+}
+
+-- `ok` is the elements checked so far, and for a dict the pair order too -- `sorted_entries` ran before the
+-- loop, so it is a constant of that walk rather than a fifth state.
+abbrev pub dict_sorted {𝓁} : dict_sorted-given {𝓁, _}
+dict_sorted = record {
+  loop-i = λ now.
+      now.i ≤ length now.xs.now
+    × now.ok ≡ sorted_items (take now.i now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+  loop-i-in-Dict = λ now.
+      now.i ≤ length now.xs.now
+    × now.ok ≡ sorted_by now.xs.now && sorted_values (take now.i now.xs.now);
+  loop-i-in-Dict-measure = λ now. length now.xs - now.i;
+}
+
+-- The size the marked `Drop` is proved total by. `specs.count_nodes` is the right one because it is one
+-- more than everything it contains (`specs/Lib.antt:366-383`): `count_nodes (VList xs) ≡ suc (items_nodes
+-- xs)` and a dict's pair costs a node for its value on top of the key's, so a child's count is always
+-- below its parent's and the derived destructor walks a strictly falling measure. This is the
+-- `T-impl-Drop-drop-size` the mark asks for (rattle/docs/REFERENCE.md:421, SKILL.md:166), and the checker
+-- asked for no settled proof besides it.
+abbrev pub Value-impl-Drop-drop-size {𝓁} : given.Value-impl-Drop-drop-size-type {𝓁}
+Value-impl-Drop-drop-size = count_nodes

@@ -1,0 +1,732 @@
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem?, get_or };
+
+#[cfg(test)]
+mod tests;
+
+/// A bencoded value, BEP 3's four forms. The dict is a list of pairs rather than a map: BEP 3's wire
+/// form *is* an ordered sequence of `<string-key><value>` pairs, and keeping that order is what makes
+/// `decode` and `encode` inverses. Whether the order is the canonical one is a separate question,
+/// answered by `dict_sorted` and never by `decode` (the plan's Review Focus 7).
+///
+/// `Drop` is what lets total code build and release a `Value`: a recursive type in total code has to say
+/// how it is let go. `#[total]` is what makes that release a claim the prover has to keep -- a recursive
+/// type's derived drop is total only if the type is marked and its size is given in
+/// `proofs/Invariants.antt` (rattle/docs/REFERENCE.md:421), so `Value-impl-Drop-drop-size` is the node
+/// count and `Value-impl-Drop-drop`'s clauses say why every child's is smaller.
+#[derive(Drop)]
+#[total]
+pub enum Value {
+    Int(i64),
+    Bytes(Vec<u8>),
+    List(Vec<Value>),
+    Dict(Vec<(Vec<u8>, Value)>),
+}
+
+// BEP 3's framing bytes, named once: '0', '9', ':', 'e', 'i', 'l', 'd', '-'.
+const ZERO: u8 = 0x30;
+const NINE: u8 = 0x39;
+const COLON: u8 = 0x3a;
+const E: u8 = 0x65;
+const I: u8 = 0x69;
+const L: u8 = 0x6c;
+const D: u8 = 0x64;
+const MINUS: u8 = 0x2d;
+
+/// The longest digit run either of the two numbers on the wire may have: `specs.max_digits`. An integer's
+/// magnitude has to be inside the i64 range, which is at most 19 digits, and a byte-string count is held
+/// to the same bound so its accumulator cannot overflow -- a longer count could not name bytes that are
+/// there. The C caps an integer's run at 19 too (src/proto/ntx_bencode.c:61) and a string's count at
+/// `max_size` instead (line 131).
+const MAX_DIGITS: usize = 19;
+
+/// The two ends of `Value`'s i64 as counts: `specs.max_i64` and `specs.min_magnitude`. The bound is on
+/// the magnitude *with the sign taken into account*, so `i-9223372036854775808e` is `i64::MIN` and does
+/// decode while the positive `2^63` does not; see specs/Lib.antt's header.
+const MAX_MAGNITUDE: usize = 9223372036854775807;
+const MIN_MAGNITUDE: usize = 9223372036854775808;
+
+/// `b[at]`, if there is one. The bounds fact every `b[at]` below would otherwise need.
+#[total]
+fn byte_at(b: &[u8], at: usize) -> Option<u8>
+    ensures some { (c : ℕ) → result ≡ Some(c) → get_elem? b.now at ≡ Some(c) }
+    ensures none { result ≡ None → length b.now ≤ at }
+{
+    if at < b.len() {
+        Some(b[at])
+    } else {
+        None
+    }
+}
+
+/// Is this byte a decimal digit? `specs.is_digit`, spelled so the code's dispatch and the spec's dispatch
+/// are one test rather than two that happen to agree.
+#[total]
+fn digit(c: u8) -> bool
+    ensures { result ≡ specs.is_digit c }
+{
+    ZERO <= c && c <= NINE
+}
+
+/// The first `needle` in `[from, to)`, by absolute offset, or None when there is none. `specs.index_from`
+/// is the same search and `specs.occurs_in` its yes/no half, so there is one place where "the first `e`"
+/// and "the first `:`" mean anything, and every arm of `scan` asks its delimiter question through this.
+///
+/// mirrors `while (e < p->n && p->buf[e] != 'e') e++` (src/proto/ntx_bencode.c:48), which the C repeats
+/// for its colon (line 102) with the same first-match rule.
+///
+/// The `some` half says *first*, not merely *a*, match, because that is what the C's loop does: it stops at
+/// the first byte and only ever reports that one (src/proto/ntx_bencode.c:48, repeated at :428), and
+/// `specs.index_from` is that same function. Without the conjunct the contract is also satisfied by "the
+/// last match", which is not this function: on `i 1 e 2 e` it answers the second `e`, `all_digits` then
+/// walks `1e2` and `scan` refuses a buffer `specs.pint` accepts. The loop's invariant already proves the
+/// conjunct (`absent_from now.b.now now.from now.hit now.needle`).
+#[total]
+fn find(b: &[u8], needle: u8, from: usize, to: usize) -> Option<usize>
+    requires { to ≤ length b.now }
+    ensures some {
+        (i : ℕ) → result ≡ Some(i) →
+            from ≤ i × i < to × get_elem? b.now i ≡ Some(needle)
+          × ((j : ℕ) → from ≤ j → j < i → get_elem? b.now j ≢ Some(needle))
+    }
+    ensures none {
+        result ≡ None →
+            (i : ℕ) → from ≤ i → i < to → get_elem? b.now i ≢ Some(needle)
+    }
+{
+    let mut i = from;
+    let mut hit = to;
+    while i < to {
+        if hit == to {
+            if b[i] == needle {
+                hit = i;
+            }
+        }
+        i += 1;
+    }
+    if hit < to {
+        Some(hit)
+    } else {
+        None
+    }
+}
+
+/// Are all of `[from, to)` decimal digits? `specs.all_digit_b` over the same span. The `-` rule of an
+/// integer and the leading-zero rule of a count are the caller's, because BEP 3 states them differently
+/// for the two numbers on the wire.
+#[total]
+fn all_digits(b: &[u8], from: usize, to: usize) -> bool
+    requires { to ≤ length b.now }
+    ensures { result ≡ specs.all_digit_b (take (to - from) (drop from b.now)) }
+    // The same answer in the shape `number` asks for: a yes here says every character of the span is a
+    // digit *of the buffer*, which is what its accumulator needs to subtract `0x30` from.
+    ensures { result ≡ true → specs.digits_span b.now from to }
+{
+    let mut i = from;
+    let mut ok = true;
+    while i < to {
+        ok = ok && digit(b[i]);
+        i += 1;
+    }
+    ok
+}
+
+/// The number `[from, to)` spells, most significant digit first.
+///
+/// The two preconditions are what make the answer sayable at all, not extra caution: `specs.digits_to_nat`
+/// subtracts `0x30` from whatever character it finds, so a non-digit would underflow the accumulator, and a
+/// run of more than `specs.max_digits` characters spells a number no `usize` holds -- which is also why
+/// `scan` refuses both before it calls this, exactly as the C caps a run at 19 (src/proto/ntx_bencode.c:61).
+///
+/// mirrors the `v = v * 10 + (buf[at++] - '0')` accumulator of `be_val` (src/proto/ntx_bencode.c:72,
+/// :123), which the C uses for the integer's magnitude and for the string's declared length alike.
+#[total]
+fn number(b: &[u8], from: usize, to: usize) -> usize
+    requires { to ≤ length b.now }
+    requires { to - from ≤ specs.max_digits }
+    requires { specs.digits_span b.now from to }
+    ensures { result ≡ specs.digits_to_nat (take (to - from) (drop from b.now)) }
+{
+    let mut i = from;
+    let mut acc: usize = 0;
+    while i < to {
+        acc = acc * 10 + ((b[i] as usize) - 0x30);
+        i += 1;
+    }
+    acc
+}
+
+/// `b[from..to]` appended to `out`, exactly.
+#[total]
+fn push_bytes(out: Vec<u8>, b: &[u8], from: usize, to: usize) -> Vec<u8>
+    requires { to ≤ length b.now }
+    ensures { result ≡ out ++ take (to - from) (drop from b.now) }
+{
+    let mut acc: Vec<u8> = out;
+    let mut i = from;
+    while i < to {
+        acc.push(b[i]);
+        i += 1;
+    }
+    acc
+}
+
+/// One value at `pos`, plus how many bytes it took and how many `Value` nodes it built, with the budgets
+/// carried as arguments: `depth` is how many containers this is inside, `fuel` bounds what the parse may
+/// cost (`specs.count_units`, counted the same way) and `nodes_left` is how many nodes are still allowed.
+///
+/// The two halves are the point of the crate. `Some` says the value really is the buffer's front: it
+/// names the spec's own parse of it, `specs.pval`, so the accept is not a claim about this code's
+/// bookkeeping but about the format. `None` says nothing valid was missed at these budgets -- not "my
+/// scan gave up", but that no `Value` sits at `pos` whose node count, depth and parse cost fit what is
+/// left. That is the hostile-input acceptance theorem: a refusal is a proof, not a mood.
+///
+/// mirrors `be_val` (src/proto/ntx_bencode.c:41), which answers the same four-way dispatch on the same
+/// four opening bytes and returns the same triple of (node, next offset) -- except that the C's budgets
+/// are a `calloc` failure and a `depth` counter, and these are numbers the contract can talk about.
+#[total]
+fn scan(
+    b: &[u8],
+    pos: usize,
+    depth: usize,
+    max_depth: usize,
+    fuel: usize,
+    nodes_left: usize,
+) -> Option<(Value, usize, usize)>
+    // The depth this value is being read at, capped by the caller's limit. Not caution: the `some` clause
+    // below claims `depth + specs.count_depth v ≤ max_depth` for *every* arm, and the two leaf arms read a
+    // value of depth 0 without testing the depth at all -- only the container arm does, at `:322`. So the
+    // claim is true of this function exactly when its callers keep their side of it, which they do: the
+    // top level starts at 0 (`decode`, `:403`) and the container loop only hands a sibling `depth + 1` after
+    // `if max_depth <= depth` has refused (`:322`, and the two calls at `:345`, `:362`). The C tests the
+    // depth in one place only, `be_val`'s container arm (src/proto/ntx_bencode.c:152), which is why the
+    // leaf arms here have no such test either.
+    requires { depth ≤ max_depth }
+    ensures some {
+        (v : types.Value) (n : ℕ) (m : ℕ) → result ≡ Some((v, n, m)) →
+            specs.pval fuel (drop pos b.now) ≡ Some((v, n - pos))
+          × m ≡ specs.count_nodes v
+          -- The node limit holds of the answer, not just of the trip that read it: the two leaf arms are
+          -- past the `nodes_left == 0` refusal at `:228` and build one node each, and the container arm is
+          -- past `:341`'s `nodes_left < used` with `used` the nodes of what it builds. This is the C's per
+          -- value `calloc` refusing the parse (src/proto/ntx_bencode.c:160, :176), and `decode` needs it to
+          -- end its own `some` clause -- `specs.complete` charges the value it hands back.
+          × specs.count_nodes v ≤ nodes_left
+          × pos ≤ n × n ≤ length b.now
+          × 1 ≤ fuel × 1 ≤ nodes_left
+          × depth + specs.count_depth v ≤ max_depth
+    }
+    ensures none {
+        result ≡ None →
+            ¬ ((v : types.Value) × (n : ℕ)
+                × specs.decodes (drop pos b.now) v n
+                × specs.count_units v ≤ fuel
+                × specs.count_nodes v ≤ nodes_left
+                × depth + specs.count_depth v ≤ max_depth)
+    }
+{
+    // No fuel, no parse: `specs.pval` with no fuel answers None, and every `Value` costs at least one
+    // unit. Nodes likewise -- every `Value` is at least one node, so zero left can only refuse.
+    if fuel == 0 {
+        return None;
+    }
+    if nodes_left == 0 {
+        return None;
+    }
+    let Some(c) = byte_at(b, pos) else {
+        return None;
+    };
+
+    if c == I {
+        // `i` <digits> `e`. mirrors be_val's `i` arm (src/proto/ntx_bencode.c:46); the six tests below
+        // are `specs.pint`'s `int-ok`, in the same order and with the same meaning.
+        let Some(end) = find(b, E, pos + 1, b.len()) else {
+            return None;
+        };
+        let neg = byte_at(b, pos + 1) == Some(MINUS);
+        let first = if neg { pos + 2 } else { pos + 1 };
+        // `ie`, and `i-e`: BEP 3 has no integer without digits.
+        if end <= first {
+            return None;
+        }
+        if !all_digits(b, first, end) {
+            return None;
+        }
+        // §Bencoding-compatibility: `i0e` is zero; `i00e` and `i07e` are not integers at all.
+        if 1 < end - first && byte_at(b, first) == Some(ZERO) {
+            return None;
+        }
+        // At most one `-`, and only ever the first character: BEP 3's digits are digits.
+        if find(b, MINUS, first, end) != None {
+            return None;
+        }
+        let k = end - first;
+        if MAX_DIGITS < k {
+            return None;
+        }
+        let acc = number(b, first, end);
+        // §Bencoding-compatibility: `-0` is not an integer. The C takes the `-` and stores zero anyway
+        // (src/proto/ntx_bencode.c:56, :87), so here the spec is the standard and the C diverges;
+        // rattle/testdata/bencode.rt records both answers.
+        if acc == 0 {
+            if neg {
+                return None;
+            }
+        } else if MAX_MAGNITUDE < acc {
+            if !(neg && acc == MIN_MAGNITUDE) {
+                // The i64 window, on the magnitude with the sign taken into account: see specs/Lib.antt's
+                // header. The C reaches past INT64_MAX by signed overflow instead of refusing
+                // (src/proto/ntx_bencode.c:79).
+                return None;
+            }
+        }
+        return Some((Value::Int(signed_of(neg, acc)), end + 1, 1));
+    }
+
+    if digit(c) {
+        // <len> `:` <len bytes>, three units. mirrors be_val's digit arm
+        // (src/proto/ntx_bencode.c:93), including the first-colon search at line 102. The six tests are
+        // `specs.pstr`'s `count-ok`.
+        if fuel < 3 {
+            return None;
+        }
+        let Some(colon) = find(b, COLON, pos, b.len()) else {
+            return None;
+        };
+        let k = colon - pos;
+        if byte_at(b, pos) == Some(ZERO) {
+            // `0:` is the empty string, and the only count allowed to begin with a zero.
+            if k != 1 {
+                return None;
+            }
+            return Some((Value::Bytes(Vec::new()), pos + 2, 1));
+        }
+        if k == 0 {
+            return None;
+        }
+        if !all_digits(b, pos, colon) {
+            return None;
+        }
+        if MAX_DIGITS < k {
+            return None;
+        }
+        if find(b, MINUS, pos, colon) != None {
+            return None;
+        }
+        let len = number(b, pos, colon);
+        let data = colon + 1;
+        // The count may not name bytes that are not there: `4:abc` is refused, never cut short (Review
+        // Focus 1). The C compares `data + len > p->n` (src/proto/ntx_bencode.c:137), which can overflow;
+        // this subtracts from a bound it has already checked, so it cannot (Review Focus 2). Naming fewer
+        // bytes than follow is legal -- that is a string in front of the rest of a container, which is what
+        // `3:abc` inside `l3:abce` is -- and it is the caller that decides whether anything is left over.
+        if b.len() - data < len {
+            return None;
+        }
+        let out = push_bytes(Vec::new(), b, data, data + len);
+        return Some((Value::Bytes(out), data + len, 1));
+    }
+
+    if c == L || c == D {
+        // `l` .. `e` and `d` (<string-key> <value>)* `e`. mirrors be_val's `l`/`d` arm
+        // (src/proto/ntx_bencode.c:151). The container spends one unit for itself and its loop spends
+        // one per sibling walked, one more before a dict's value: `left` is `specs.ploop`'s fuel.
+        if max_depth <= depth {
+            return None;
+        }
+        let mut left = fuel - 1;
+        let mut at = pos + 1;
+        let mut items: Vec<Value> = Vec::new();
+        let mut entries: Vec<(Vec<u8>, Value)> = Vec::new();
+        let mut used: usize = 1;
+        while left > 0 {
+            // The caller's node limit, charged as the loop goes. This is where the C's `calloc` per value
+            // failed (src/proto/ntx_bencode.c:160, :176): same place, same reason, except that here the
+            // limit is a number the contract talks about too.
+            if nodes_left < used {
+                return None;
+            }
+            let Some(marker) = byte_at(b, at) else {
+                return None;
+            };
+            if marker == E {
+                let built = if c == L {
+                    Value::List(items)
+                } else {
+                    Value::Dict(entries)
+                };
+                return Some((built, at + 1, used));
+            }
+            // The sibling is read with one unit less than the loop still has, exactly as `specs.ploop`
+            // hands `fuel` to `pval` after matching `suc fuel`; a dict's value one less still, for the key.
+            let Some((first, after_first, m1)) =
+                scan(b, at, depth + 1, max_depth, left - 1, nodes_left)
+            else {
+                return None;
+            };
+            if c == L {
+                items.push(first);
+                at = after_first;
+                used += m1;
+                left -= 1;
+                continue;
+            }
+            // BEP 3's `<string-key>`: a key that is not a byte string kills the dict. `scan`'s own None
+            // half is what says nothing else could stand here either.
+            let Value::Bytes(name) = first else {
+                return None;
+            };
+            let Some((value, after_value, m2)) =
+                scan(b, after_first, depth + 1, max_depth, left - 1, nodes_left)
+            else {
+                return None;
+            };
+            entries.push((name, value));
+            at = after_value;
+            used += 1 + m2;
+            left -= 1;
+        }
+        // The sibling budget is spent; `specs.ploop` with no fuel answers None for the same reason.
+        return None;
+    }
+
+    // No bencoded form begins with this byte. mirrors the fall-through `free(node); p->err = 1;` of
+    // src/proto/ntx_bencode.c:234.
+    None
+}
+
+/// One bencoded value, and how many bytes it took: BEP 3's whole grammar, with the C's budgets.
+///
+/// `max_depth` bounds the container nesting and `max_nodes` the number of `Value` nodes, both counted on
+/// the value by `specs.count_depth` and `specs.count_nodes` so the caller's limits and the contract's
+/// claims are the same numbers. `max_nodes` is this crate's own: the C bounds a string's declared length
+/// by `max_size` instead (src/proto/ntx_bencode.c:131) and never counts nodes, which is why the rows in
+/// rattle/testdata/bencode.rt that refuse on it are labelled contract-sourced.
+///
+/// The value has to fill the buffer: trailing bytes are a refusal, the way `ntx_be_parse` ends with
+/// `if (!node || p.pos != n)` (src/proto/ntx_bencode.c:242). What is proved about the parse is the prefix
+/// parse, so the `n == length` clause of `specs.complete` is where that refusal is stated, and the `None`
+/// half is the one that says a refusal means there was nothing to find (Review Focus 3).
+#[total]
+pub fn decode(bytes: &[u8], max_depth: usize, max_nodes: usize) -> Option<(Value, usize)>
+    ensures some {
+        (v : types.Value) (n : ℕ) → result ≡ Some((v, n)) →
+            specs.complete max_depth max_nodes bytes.now v n × n ≤ length bytes.now
+    }
+    ensures none {
+        result ≡ None →
+            ¬ ((v : types.Value) × (n : ℕ) × specs.complete max_depth max_nodes bytes.now v n)
+    }
+{
+    // `fuel` is not a caller's limit: it is what makes the parse structurally terminating, and the
+    // caller's two limits are `max_depth` and `max_nodes`. Every value the buffer could hold has a
+    // `count_units` below it -- a value costs at least one byte per unit -- so this fuel cannot refuse
+    // anything the bytes themselves allow, and the `None` half below is a statement about the format,
+    // not about a budget this function picked.
+    let fuel = usize::MAX;
+    let Some((value, taken, _)) = scan(bytes, 0, 0, max_depth, fuel, max_nodes) else {
+        return None;
+    };
+    if taken != bytes.len() {
+        return None;
+    }
+    Some((value, taken))
+}
+
+/// The magnitude of an i64: `specs.magnitude`. `i64::MIN` is spelled out because negating it is the one
+/// overflow a magnitude has to walk around.
+#[total]
+fn magnitude_of(x: i64) -> usize
+    ensures { result ≡ specs.int_magnitude x }
+{
+    if x < 0 {
+        if x == -9223372036854775807 - 1 {
+            MIN_MAGNITUDE
+        } else {
+            (0 - x) as usize
+        }
+    } else {
+        x as usize
+    }
+}
+
+/// The signed integer the digits of `acc` spell, `neg` being whether a `-` led the run:
+/// `specs.int_of` for a run whose value is `acc`. Negation is done by name for `i64::MIN`, which is
+/// `-2^63` and so cannot be built by negating a positive; the parse only calls this inside the window
+/// `specs.limit_of` states, which is what makes the cast and the subtraction safe.
+#[total]
+fn signed_of(neg: bool, acc: usize) -> i64
+    // The i64 window, said of the magnitude with the sign taken in: `2^63` for a `-`, `2^63 - 1` otherwise.
+    // Not caution -- the cast and the negation below are only defined inside it, and `scan` has already put
+    // `acc` there before calling (see this file's `:243`, where a magnitude past the window is refused
+    // unless it is exactly `i64::MIN`'s with a `-` in front of it).
+    requires { neg ≡ true → acc ≤ specs.min_magnitude }
+    requires { neg ≡ false → acc ≤ specs.max_i64 }
+    ensures { result ≡ specs.int_of neg (specs.number_of acc) }
+{
+    if neg {
+        if acc == MIN_MAGNITUDE {
+            0 - 9223372036854775807 - 1
+        } else {
+            0 - (acc as i64)
+        }
+    } else {
+        acc as i64
+    }
+}
+
+/// `10 ^ k`, by repeated multiplication. `k` is a decimal place, so at most 19 for anything this codec
+/// writes.
+#[total]
+fn pow10(k: usize) -> usize
+    requires { k ≤ specs.max_digits }
+    ensures { result ≡ 10 ^ k }
+{
+    let mut acc: usize = 1;
+    let mut i = 0;
+    while i < k {
+        acc = acc * 10;
+        i += 1;
+    }
+    acc
+}
+
+/// The wire character for the digit of `n` at decimal place `place`: `specs.digit_char`.
+#[total]
+fn wire_char(n: usize, place: usize) -> u8
+    requires { place ≤ specs.max_digits }
+    ensures { result ≡ specs.digit_char n place }
+{
+    let d = (n / pow10(place)) % 10;
+    ZERO + (d as u8)
+}
+
+/// `n` as its decimal characters: BEP 3's way of writing a count, no leading zeros and `0` for zero. The
+/// loop walks the 20 places from the most significant down and keeps digits only once a non-zero has
+/// turned up -- `specs.strip` of `specs.digits_nat`, written as the loop the encoder needs.
+///
+/// mirrors the `%zu` and `%lld` of be_encode_val (src/proto/ntx_bencode.c:315, :322), which print the
+/// same digits in the same order for every value the C's own encoder accepts.
+#[total]
+fn push_number(out: Vec<u8>, n: usize) -> Vec<u8>
+    ensures { result ≡ out ++ specs.number_of n }
+{
+    let mut acc: Vec<u8> = out;
+    let mut kept: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < 20 {
+        let c = wire_char(n, 19 - i);
+        if c != ZERO || kept.len() != 0 {
+            kept.push(c);
+        }
+        i += 1;
+    }
+    if kept.len() == 0 {
+        acc.push(ZERO);
+        return acc;
+    }
+    let mut j = 0;
+    while j < kept.len() {
+        acc.push(kept[j]);
+        j += 1;
+    }
+    acc
+}
+
+/// Every element's bytes, in order. mirrors the `for (i < b->ne) be_encode_val(b->el[i])` of
+/// src/proto/ntx_bencode.c:330.
+#[total]
+fn push_all(out: Vec<u8>, xs: &[Value]) -> Vec<u8>
+    ensures { result ≡ out ++ specs.encode_items xs.now }
+{
+    let mut acc: Vec<u8> = out;
+    let mut i = 0;
+    while i < xs.len() {
+        let part = encode(&xs[i]);
+        let mut j = 0;
+        while j < part.len() {
+            acc.push(part[j]);
+            j += 1;
+        }
+        i += 1;
+    }
+    acc
+}
+
+/// Every entry's key and value, in the order they are stored. mirrors src/proto/ntx_bencode.c:361 --
+/// which is where the C sorts first: this encoder writes the value it was given, and `dict_sorted` is how
+/// a caller asks whether that order is the canonical one.
+#[total]
+fn push_entries(out: Vec<u8>, xs: &[(Vec<u8>, Value)]) -> Vec<u8>
+    ensures { result ≡ out ++ specs.encode_entries xs.now }
+{
+    let mut acc: Vec<u8> = out;
+    let mut i = 0;
+    while i < xs.len() {
+        let key = &xs[i].0;
+        acc = push_number(acc, key.len());
+        acc.push(COLON);
+        let mut j = 0;
+        while j < key.len() {
+            acc.push(key[j]);
+            j += 1;
+        }
+        let part = encode(&xs[i].1);
+        let mut m = 0;
+        while m < part.len() {
+            acc.push(part[m]);
+            m += 1;
+        }
+        i += 1;
+    }
+    acc
+}
+
+/// The bytes of `v`, BEP 3's canonical form: `i<digits>e`, `<count>:<bytes>`, `l..<e`, `d..<e`. Dict
+/// entries go out in the order they are stored, which is the order they were parsed in, so `decode` and
+/// `encode` are inverses.
+#[total]
+pub fn encode(v: &Value) -> Vec<u8>
+    ensures { result ≡ specs.encodes v.now }
+{
+    match v {
+        Value::Int(x) => {
+            let mut out: Vec<u8> = Vec::new();
+            out.push(I);
+            if *x < 0 {
+                out.push(MINUS);
+            }
+            out = push_number(out, magnitude_of(*x));
+            out.push(E);
+            out
+        }
+        Value::Bytes(bs) => {
+            let mut out: Vec<u8> = Vec::new();
+            out = push_number(out, bs.len());
+            out.push(COLON);
+            let mut i = 0;
+            while i < bs.len() {
+                out.push(bs[i]);
+                i += 1;
+            }
+            out
+        }
+        Value::List(xs) => {
+            let mut out: Vec<u8> = Vec::new();
+            out.push(L);
+            out = push_all(out, xs);
+            out.push(E);
+            out
+        }
+        Value::Dict(xs) => {
+            let mut out: Vec<u8> = Vec::new();
+            out.push(D);
+            out = push_entries(out, xs);
+            out.push(E);
+            out
+        }
+    }
+}
+
+/// `v`'s value under `key`, first match wins. `v` need not be a dict and need not be sorted: this is
+/// lookup, and the C's `ntx_be_dict_get` (src/proto/ntx_bencode.c:276) does the same linear scan with the
+/// same first-match rule.
+#[total]
+pub fn dict_get<'a>(v: &'a Value, key: &[u8]) -> Option<&'a Value>
+    ensures {
+        elim result
+           [ Some it ↦ specs.lookup (specs.entries_of v.now) key.now ≡ Some it.now
+           | None ↦ specs.lookup (specs.entries_of v.now) key.now ≡ None ]
+    }
+{
+    let Value::Dict(entries) = v else {
+        return None;
+    };
+    // The index first, the reference only at the end: the loop then says something about positions, which
+    // is what `specs.lookup` is phrased over, and the borrow never has to be reasoned about twice.
+    let mut i = 0;
+    let mut at = 0;
+    let mut found = false;
+    while i < entries.len() {
+        if !found {
+            if &entries[i].0 == key {
+                at = i;
+                found = true;
+            }
+        }
+        i += 1;
+    }
+    if found {
+        Some(&entries[at].1)
+    } else {
+        None
+    }
+}
+
+/// Are `v`'s dict keys, at every depth, in ascending order by their raw bytes? BEP 3
+/// §Bencoding-compatibility's ordering rule, kept apart from parsing: `decode` answers what the bytes
+/// *are*, this answers whether they are the canonical form (the plan's Review Focus 7). Duplicate keys
+/// fail here too, because `key_lt` is strict.
+#[total]
+pub fn dict_sorted(v: &Value) -> bool
+    ensures { result ≡ specs.sorted_keys v.now }
+{
+    match v {
+        Value::Int(_) => true,
+        Value::Bytes(_) => true,
+        Value::List(xs) => {
+            let mut ok = true;
+            let mut i = 0;
+            while i < xs.len() {
+                ok = ok && dict_sorted(&xs[i]);
+                i += 1;
+            }
+            ok
+        }
+        Value::Dict(xs) => {
+            let mut ok = sorted_entries(xs);
+            let mut i = 0;
+            while i < xs.len() {
+                ok = ok && dict_sorted(&xs[i].1);
+                i += 1;
+            }
+            ok
+        }
+    }
+}
+
+/// Are `xs`'s keys adjacent-increasing? The dict half of `dict_sorted`, separated so the recursion above
+/// is the only one and it is the one on a subvalue.
+#[total]
+fn sorted_entries(xs: &[(Vec<u8>, Value)]) -> bool
+    ensures { result ≡ specs.sorted_by xs.now }
+{
+    let mut ok = true;
+    let mut i = 0;
+    while 1 + i < xs.len() {
+        ok = ok && key_lt(&xs[i].0, &xs[i + 1].0);
+        i += 1;
+    }
+    ok
+}
+
+/// Is `a` before `b` by raw bytes, byte by byte, a shorter prefix first? BEP 3's ordering, and
+/// `specs.key_lt`. The walk leaves as soon as the two differ, so the loop only ever passes over equal
+/// bytes and its invariant is just that: `take i a` is `take i b`.
+#[total]
+fn key_lt(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.key_lt a.now b.now }
+{
+    let mut i = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] < b[i] {
+            return true;
+        }
+        if b[i] < a[i] {
+            return false;
+        }
+        i += 1;
+    }
+    a.len() < b.len()
+}

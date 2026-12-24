@@ -1,0 +1,573 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌&&◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌,
+    ◌⊎◌
+from RattleIntegers.Integer use ltb_ℤ, magnitude, neg_ℤ
+from Rattle.core.specs.Traits.Cmp use list_eq
+from native.List use get_elem?, get_or, replicate, set
+from std.List use append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ntx_bencode.types use
+    Bytes, Dict, Int, List as VList, Value, Value-Dict-pair, Value-Dict-pair-list,
+    Value-Dict-pair-list-cons, Value-Dict-pair-list-nil, Value-Dict-pair-make, Value-list,
+    Value-list-cons, Value-list-nil, Value-list-view, Value-list-back, Value-Dict-pair-list-view,
+    Value-Dict-pair-list-back
+
+-- BEP 3, "Bencode encoding", and its §Bencoding-compatibility rules. This file is the only place the
+-- wire format is defined: `decodes`, `encodes` and `sorted_keys` are the standard's text, and
+-- `src/lib.rt` is proved against them. The C tree is consulted for behaviour, never as the source of a
+-- rule here -- where the two differ, this file says which one is right and `rattle/testdata/bencode.rt`
+-- records what the C actually did.
+--
+-- A bencoded value is one of four things (BEP 3):
+--   integers    `i` <digits> `e`, at most one leading `-`;
+--   byte strings <len> `:` <len bytes>, the count exact;
+--   lists       `l` <value>* `e`;
+--   dicts       `d` (<string-key> <value>)* `e`.
+-- §Bencoding-compatibility adds the rejections this codec keeps: `-0` is not a bencoded integer; an
+-- integer's digits may not begin with a zero when there is more than one of them; a byte-string count
+-- may not begin with a zero (`0:` alone is the empty string); a dict's keys are distinct bytestrings in
+-- ascending order by their raw bytes.
+--
+-- Which half of the crate owns which rule, since the plan's Review Focus 7 insists they are not
+-- conflated:
+--   * the parse, what `decode` answers accept/reject on -- refuses `-0`, a leading zero in either digit
+--     run, a missing terminator, a count that is not the number of bytes that follow, and a non-string
+--     dict key, because none of those *is* a bencoded value;
+--   * `sorted_keys` -- validation, what `dict_sorted` answers and `decode` never asks -- refuses only
+--     keys in the wrong order (and, being strict, duplicates). The parse accepts an unsorted dict, so
+--     `test/vectors/bencode/unsorted.encoded` is a parse success and a validation failure at once.
+--
+-- Integers, and the i64 ceiling. BEP 3's integers are unbounded; `Value` holds an i64. So the spec keeps
+-- BEP 3's digit rules exactly and puts the ceiling in one place, `limit_of`: a digit run whose magnitude
+-- is outside the i64 range has NO `Value` under it, which means the parse does not relate those bytes to
+-- anything and `decodes` says nothing about them. `decode` answers `None` for them and its `None` half
+-- stays true -- there is no admissible `(v, n)` to have missed. That is a contract-sourced refusal, not
+-- a parse failure; `rattle/testdata/bencode.rt` labels the rows like that and records what the C did
+-- with the same bytes. The bound is on the magnitude *with the sign taken into account* --
+-- `min_magnitude` for a run led by `-`, `max_i64` without -- so `i-9223372036854775808e` is `i64::MIN`
+-- and does decode while the positive `2^63` does not. The C reaches past INT64_MAX by signed overflow
+-- instead (src/proto/ntx_bencode.c:79), which is why `i9223372036854775808e` is a test row, not a
+-- comment.
+--
+-- The budgets, and why they are not arguments to `decodes`. `decodes` is the wire format and mentions no
+-- budget, so `¬ ∃ (v, n). decodes b v n` is a statement about the bytes alone -- which is what makes the
+-- `None` half worth having. `complete` adds what `decode` also promises for a `Some`: the value fills
+-- the buffer, and its node count and depth fit the caller's `max_nodes` and `max_depth`, counted on the
+-- value by `count_nodes` and `count_depth` so the caller's limits and the contract's claims are the same
+-- numbers. A `max_depth` of `n` admits a value of depth `n` or less, which is what the C's `depth >=
+-- max_size` at src/proto/ntx_bencode.c:152 does; `max_nodes` has no C counterpart at all (the C bounds a
+-- string's declared length by `max_size` instead, line 131), so the rows that refuse on it are
+-- contract-sourced.
+--
+-- `fuel` is the third budget and the one that makes the parser a total function. It is not a property of
+-- the value and the caller does not choose it; it is what a parse is allowed to cost, counted the way
+-- `pval` counts it: one unit for the attempt at a value, one less for each sibling a container walks
+-- past, and one less for a dict entry's value than for its key. `count_units` is an upper bound on that
+-- cost read off the value, so `count_units v ≤ fuel` means "this value is parseable in that much fuel",
+-- and `scan`'s `None` half can say "nothing this cheap is here" instead of "my scan gave up".
+--
+-- Two ceilings are the wire's own, not this crate's, and they are what `encodable` says: a digit run of
+-- more than `max_digits` characters cannot be a byte-string count, so a `Bytes` longer than
+-- `10 ^ max_digits` has no encoding at all. In memory a byte string that long cannot exist; in logic a
+-- `List ℕ` can be that long, so `encode-decodes` carries `encodable v ≡ true` and says nothing about a
+-- value the wire could never carry.
+
+-- ---- digits and numbers -------------------------------------------------------
+
+-- A digit character as its value; `is_digit` is the same test, so the rule appears once.
+abbrev pub digit_value : ℕ → ℕ
+digit_value d = d - 0x30
+
+abbrev pub is_digit : ℕ → Bool
+is_digit d = leb 0x30 d && leb d 0x39
+
+abbrev pub all_digit_b : List ℕ → Bool
+all_digit_b [] = true
+all_digit_b (d ∷ rest) = is_digit d && all_digit_b rest
+
+-- Every character of `[from, to)` really is a decimal digit, said of the buffer rather than of a slice of
+-- it: the same fact as `all_digit_b` over the run, in the shape a loop that reads `b[k]` one character at a
+-- time can use. `number`'s accumulator subtracts `0x30` from whatever it finds, so this is the precondition
+-- that makes its own answer mean anything -- a non-digit would underflow the subtraction, and a run longer
+-- than `max_digits` spells a number no `usize` holds.
+abbrev pub digits_span : List ℕ → ℕ → ℕ → Type 0
+digits_span bs from to =
+  (k : ℕ) → from ≤ k → k < to → 0x30 ≤ get_or bs k 0 × get_or bs k 0 ≤ 0x39
+
+-- The number a digit run spells, most significant digit first. A non-digit contributes `d - 0x30` as
+-- any other natural would; every caller has already asked `all_digit_b`, or is about to.
+abbrev pub digits_to_nat : List ℕ → ℕ
+digits_to_nat [] = 0
+digits_to_nat (d ∷ rest) = digit_value d * 10 ^ length rest + digits_to_nat rest
+
+-- The character for the digit of `n` at decimal place `place`, the most significant place being the
+-- high one. Exact for any `n` -- it is division, not a shrinking loop -- which is why the count is taken
+-- by place rather than by reading remainders off a `n` that gets smaller.
+abbrev pub digit_char : ℕ → ℕ → ℕ
+digit_char n place = 0x30 + (n / 10 ^ place) % 10
+
+-- Width enough for anything this codec writes: an i64's magnitude is at most 19 digits, and
+-- `encodable` keeps a byte string's length under `10 ^ max_digits`, also 19. So `number_of` is exact for
+-- every value the wire can carry, which is exactly the values `encode-decodes` talks about.
+abbrev pub digit_width : ℕ
+digit_width = 20
+
+-- `n` in exactly `width` decimal places, most significant first, leading zeros kept.
+abbrev pub digits_nat : ℕ → ℕ → List ℕ
+digits_nat zero _ = []
+digits_nat (suc width) n = digit_char n width ∷ digits_nat width n
+
+-- Leading `0`s gone; everything zero becomes nothing, which is how `number_of` tells zero from `000`.
+abbrev pub strip : List ℕ → List ℕ
+strip [] = []
+strip (d ∷ rest) = cond (eqb d 0x30) (strip rest) (d ∷ rest)
+
+-- BEP 3's way of writing a count: no leading zeros, and `0` for zero.
+abbrev pub number_of : ℕ → List ℕ
+number_of n = cond (eqb (length ds) 0) (0x30 ∷ []) ds
+  where
+    ds : List ℕ
+    ds = strip (digits_nat digit_width n)
+
+-- ---- searching the buffer -----------------------------------------------------
+
+-- Where `c` first appears at or after `from`, or None when it never does before the end. The code's
+-- `find` is this same scan, and every arm asks its delimiter question through one of the two.
+abbrev pub index_from : ℕ → ℕ → List ℕ → Option ℕ
+index_from _ _ [] = None
+index_from from c (b ∷ rest) = cond (eqb b c) (Some from) (index_from (suc from) c rest)
+
+abbrev pub is_some : Option ℕ → Bool
+is_some None = false
+is_some (Some _) = true
+
+-- Is `c` anywhere in `[from, to)`? The integer's one-dash rule and a count's no-dash rule are both asked
+-- of a bounded span.
+abbrev pub occurs_in : ℕ → ℕ → ℕ → List ℕ → Bool
+occurs_in from to c bs = is_some (index_from from c (take (to - from) (drop from bs)))
+
+-- ---- BEP 3 §Bencoding-compatibility: the two numbers on the wire ---------------
+
+-- The two ends of `Value`'s i64, as magnitudes: the largest positive, and the size of `i64::MIN`.
+abbrev pub max_i64 : ℕ
+max_i64 = 2 ^ 63 - 1
+
+abbrev pub min_magnitude : ℕ
+min_magnitude = 2 ^ 63
+
+-- How large a digit run may be, given whether a `-` led it: the i64 range stated as a bound on a
+-- magnitude, which is what the code checks before it has a signed number at all. See the header.
+abbrev pub limit_of : Bool → ℕ
+limit_of neg = cond neg min_magnitude max_i64
+
+-- The longest digit run either of the two numbers may have: `max_i64` is 19 digits, and a byte-string
+-- count is held to the same bound so its accumulator cannot overflow -- a longer count could not name
+-- bytes that are there. The code's `MAX_DIGITS` is this number. The C caps an integer's run at 19 too
+-- (src/proto/ntx_bencode.c:61) and a string's count at `max_size` instead (line 131).
+abbrev pub max_digits : ℕ
+max_digits = 19
+
+-- An integer's size, under a name this crate owns: `magnitude` is the logic's, and a contract can only
+-- cite what this module makes `pub`.
+abbrev pub int_magnitude : ℤ → ℕ
+int_magnitude x = magnitude x
+
+-- The value the integer arm builds: the run as a magnitude, negated when a `-` led it.
+abbrev pub int_of : Bool → List ℕ → ℤ
+int_of neg ds = cond neg (neg_ℤ (pos (digits_to_nat ds))) (pos (digits_to_nat ds))
+
+-- Between the codec's `Value` and the copies AnTT gives a recursive type's fields: `Vec<Value>` inside the
+-- datatype is `Value-list`, and a dict's `Vec<(Vec<u8>, Value)>` is `Value-Dict-pair-list`. The two `-view`
+-- and `-back` functions are generated with the copies and go each way; the specs are written over plain
+-- lists, so every clause that reaches into a `Value` crosses here first.
+abbrev pub items_of : List Value → Value-list
+items_of = Value-list-back
+
+abbrev pub dict_of : List (List ℕ × Value) → Value-Dict-pair-list
+dict_of = Value-Dict-pair-list-back
+
+abbrev pub entries_view : Value-Dict-pair-list → List (List ℕ × Value)
+entries_view xs = Value-Dict-pair-list-view xs
+
+-- ---- the parser, and `decodes` ------------------------------------------------
+--
+-- `pval` is a function, not a relation. Bencode is self-delimiting, so a buffer has at most one value at
+-- its front, and a function gives the shape, the consumed count and the "no valid parse here" statement
+-- in one decidable term. It recurses on its fuel, never on the list: `drop` of a list is not smaller
+-- than the list, so a parser written by dropping bytes is not structural, while `suc fuel` → `fuel` is.
+-- Each arm reads its own delimiters with `index_from` rather than by looping, so there is one place
+-- where "the first `e`" and "the first `:`" are defined and the code's `find` matches it.
+--
+-- A dict's key must be a byte string; `key_of` is that test and its payload.
+abbrev pub key_of : Value → Option (List ℕ)
+key_of (Bytes bs) = Some bs
+key_of _ = None
+
+-- The six tests the integer arm makes, spelled out so the code's `if`s and these are the same six. `ds`
+-- is the run, `k` the offset of the `e` within `tail`, `from` the offset the run starts at. The list the
+-- dash search is asked of carries the `i`, so its offsets are the value's own, one more than the tail's,
+-- and its window `[suc from, suc k)` is the digit run and nothing past the `e` -- the same span the
+-- code's own `if` searches (src/lib.rt:251). It is implied by the second test, which makes every byte of
+-- that run a digit, and it stays because the code spells the search out.
+abbrev pub int_ok : List ℕ → Bool → ℕ → ℕ → List ℕ → Bool
+int_ok tail neg from k ds =
+    leb (suc from) k
+  && all_digit_b ds
+  && cond (ltb 1 (length ds)) (not (eqb (get_or ds 0 0) 0x30)) true
+  && not (occurs_in (suc from) (suc k) 0x2d (0x69 ∷ tail))
+  && leb (length ds) max_digits
+  && cond (eqb (digits_to_nat ds) zero) (not neg)
+       (leb (digits_to_nat ds) (limit_of neg))
+
+-- The six tests the string arm makes, same idea: `k` is the colon's offset, `ds` the count's digits and
+-- `n` the number they spell.
+abbrev pub count_ok : ℕ → List ℕ → ℕ → List ℕ → Bool
+count_ok k ds n bs =
+    leb 1 k
+  && all_digit_b ds
+  && not (eqb (get_or ds 0 0) 0x30)
+  && leb k max_digits
+  && not (occurs_in 0 k 0x2d bs)
+  && leb n (length (drop (suc k) bs))
+
+-- `i` <digits> `e`, over the buffer *after* the `i`. The rules, in the standard's order: a terminator
+-- exists; the run before it has at least one digit, all of them digits, no leading zero once there is more
+-- than one; a `-` may only lead it; no more than `max_digits` of them; `-0` is not an integer; and the
+-- magnitude is inside the i64 window (`limit_of`). The two units are the `i` and the `e`, which is what
+-- `count_units` charges an integer. No fuel test: the code's integer arm has none either, and `pval` has
+-- already refused the call that had no fuel at all.
+abbrev pub pint : List ℕ → Option (Value × ℕ)
+pint tail =
+  elim (index_from 0 0x65 tail)
+     [ None ↦ None
+     | Some k ↦
+        let neg = eqb (get_or tail 0 0) 0x2d in
+        let from = cond neg 1 0 in
+        let ds = take (k - from) (drop from tail) in
+        cond (int_ok tail neg from k ds)
+           (Some (Int (int_of neg ds), suc (suc k)))
+           None ]
+
+-- `<len>` `:` <len bytes>. `0:` is the empty string and the only count allowed to begin with a zero; any
+-- other count must be at least one digit, all of them digits, may not begin with a zero or contain a `-`,
+-- be at most `max_digits` long, and name no more bytes than there are after the colon -- so `4:abc` is
+-- refused rather than cut short. A count naming *fewer* bytes than follow is a string sitting in front of
+-- something else, which is what `3:abc` inside `l3:abce` is: a legal answer for the buffer it was handed,
+-- and refused as a whole-buffer one by `complete`'s `n ≡ length bs`. The three units are the count, the
+-- `:` and the bytes, which is what `count_units` charges a string. The `leb 3` is the code's `if fuel < 3`:
+-- a string costs three units, and a call that cannot pay for one is refused before its count is read.
+abbrev pub pstr : ℕ → List ℕ → Option (Value × ℕ)
+pstr fuel bs =
+  cond (leb 3 fuel)
+    (elim (index_from 0 0x3a bs)
+       [ None ↦ None
+       | Some k ↦
+          cond (eqb (get_or bs 0 0) 0x30)
+             (cond (eqb k 1) (Some (Bytes [], 2)) None)
+             (let ds = take k bs in
+                let n = digits_to_nat ds in
+                cond (count_ok k ds n bs)
+                   (Some (Bytes (take n (drop (suc k) bs)), suc k + n))
+                   None) ])
+    None
+
+-- The value a finished container loop builds: `mark` says which of the two it was, and the one unit still
+-- owed is the opener, the loop's own answer having counted the terminator.
+abbrev pub container_of : ℕ → Option ((List Value × List (List ℕ × Value)) × ℕ)
+  → Option (Value × ℕ)
+container_of mark parsed =
+  elim parsed
+     [ None ↦ None
+     | Some r ↦
+        Some (cond (eqb mark 0x6c) (VList (items_of r.0.0)) (Dict (dict_of r.0.1)), suc r.1) ]
+
+-- The two together are the parser, and the two together recurse on one argument: the fuel. `pval`'s
+-- argument is what `scan` was called with, and `ploop`'s is what its `left` had reached, so the two
+-- numbers are the code's own and every recursive call below hands over a proper part of one.
+abbrev mutual
+  -- `l` <value>* `e` and `d` (<string-key> <value>)* `e` read the container's loop with one unit less than
+  -- the call had, which is the code's `left = fuel - 1`; the empty buffer's case is then the loop's own
+  -- `zero` clause, since a container with no unit left cannot even test its terminator.
+  pub pval : ℕ → List ℕ → Option (Value × ℕ)
+  pval zero _ = None
+  pval (suc fuel) bs =
+    cond (is_digit (get_or bs 0 0)) (pstr (suc fuel) bs)
+      (cond (eqb (get_or bs 0 0) 0x69) (pint (drop 1 bs))
+         (cond (eqb (get_or bs 0 0) 0x6c)
+            (container_of 0x6c (ploop fuel (drop 1 bs) (drop 1 bs) [] [] 0x6c))
+            (cond (eqb (get_or bs 0 0) 0x64)
+               (container_of 0x64 (ploop fuel (drop 1 bs) (drop 1 bs) [] [] 0x64))
+               None)))
+
+  -- The container loop: `all` is where it began, `bs` where it has got to, `items` and `entries` what it
+  -- has read, newest first. An empty run is legal -- `le` is the empty list -- which is why the terminator
+  -- is tested before any sibling is. A dict's sibling is a key and a value, and a key that is not a byte
+  -- string kills the dict (BEP 3's `<string-key>`). Entries are kept in the order they appear: sorting is
+  -- `sorted_keys`'s business, not the parse's. Each sibling costs the loop one unit, and so does each
+  -- trip round: the same accounting the code's `left` does, and the reason `items_units` and
+  -- `entries_units` count the way they do.
+  pub ploop :
+      ℕ → List ℕ → List ℕ → List Value → List (List ℕ × Value) → ℕ
+        → Option ((List Value × List (List ℕ × Value)) × ℕ)
+  ploop zero _ _ _ _ _ = None
+  ploop (suc fuel) all bs items entries mark =
+    cond (eqb (get_or bs 0 0) 0x65)
+      (Some ((reverse items, reverse entries), suc (length all - length bs)))
+      (elim (pval fuel bs)
+         [ None ↦ None
+         | Some item ↦
+            cond (eqb mark 0x6c)
+              (ploop fuel all (drop item.1 bs) (item.0 ∷ items) entries mark)
+              (elim (key_of item.0)
+                 [ None ↦ None
+                 | Some key ↦
+                    elim (pval fuel (drop item.1 bs))
+                       [ None ↦ None
+                       | Some val ↦
+                          ploop fuel all (drop (item.1 + val.1) bs) items ((key , val.0) ∷ entries) mark
+                       ] ]) ])
+
+-- Nothing equal to `needle` in `[from, to)`. A definition of its own because a `∀` cannot stand in the
+-- middle of a formula: it has to start one.
+abbrev pub absent_from : List ℕ → ℕ → ℕ → ℕ → Type 0
+absent_from bs from to needle = (k : ℕ) → from ≤ k → k < to → get_elem? bs k ≢ Some needle
+
+-- The two accumulators the container loop keeps, newest first, so the code's `Vec` push and this are the
+-- same two lists, and the value a finished loop builds. `rev_of`/`rev_entries` are `reverse` under a
+-- monomorphic name, so the loop's contract can name them without a type parameter in scope.
+abbrev pub rev_of : List Value → List Value
+rev_of = reverse
+
+abbrev pub rev_entries : List (List ℕ × Value) → List (List ℕ × Value)
+rev_entries = reverse
+
+-- What the container loop has yet to do, said twice: from where it stands now, with its accumulators, and
+-- from where it began, with none. A name for the same reason as `absent_from`.
+abbrev pub loop_agrees :
+    List ℕ → ℕ → ℕ → List Value → List (List ℕ × Value) → ℕ → ℕ → ℕ → Type 0
+loop_agrees b start at items entries c left fuel =
+  (r : List Value × List (List ℕ × Value)) → (j : ℕ) →
+    (ploop left (drop (suc start) b) (drop at b) (rev_of items) (rev_entries entries) c
+      ≡ Some (r, j))
+    ↔ (ploop (fuel - 1) (drop (suc start) b) (drop (suc start) b) [] [] c ≡ Some (r, j))
+
+-- The wire format, stated on the bytes alone: `v` is the value at the front of `bs` and `n` is the number
+-- of bytes it takes. Some fuel is all that is needed to read it -- never a caller's budget.
+abbrev pub decodes : List ℕ → Value → ℕ → Type 0
+decodes bs v n = (fuel : ℕ) × pval (suc fuel) bs ≡ Some (v, n)
+
+-- ---- the budgets --------------------------------------------------------------
+
+-- Every clause that reaches into a `Value` matches the copy list that field actually is, so AnTT sees a
+-- proper part of a pattern in every recursive call: `-cons` hands it the tail, and the element it hands to
+-- `count_nodes` is the head. The plain-list names the code's contracts cite are then one `-back` away.
+
+abbrev mutual
+  pub count_nodes : Value → ℕ
+  count_nodes (Int _) = 1
+  count_nodes (Bytes _) = 1
+  count_nodes (VList xs) = suc (items_nodes xs)
+  count_nodes (Dict xs) = suc (entries_nodes xs)
+
+  pub items_nodes : Value-list → ℕ
+  items_nodes Value-list-nil = 0
+  items_nodes (Value-list-cons x rest) = count_nodes x + items_nodes rest
+
+  -- An entry is a key and a value, and the key is a node too, which is why this adds one as well.
+  pub entries_nodes : Value-Dict-pair-list → ℕ
+  entries_nodes Value-Dict-pair-list-nil = 0
+  entries_nodes (Value-Dict-pair-list-cons (Value-Dict-pair-make _ value) rest) =
+    suc (count_nodes value) + entries_nodes rest
+
+abbrev pub nodes_of_items : List Value → ℕ
+nodes_of_items xs = items_nodes (items_of xs)
+
+abbrev pub nodes_of_entries : List (List ℕ × Value) → ℕ
+nodes_of_entries xs = entries_nodes (dict_of xs)
+
+abbrev mutual
+  pub count_depth : Value → ℕ
+  count_depth (Int _) = 0
+  count_depth (Bytes _) = 0
+  count_depth (VList xs) = suc (items_depth xs)
+  count_depth (Dict xs) = suc (entries_depth xs)
+
+  pub items_depth : Value-list → ℕ
+  items_depth Value-list-nil = 0
+  items_depth (Value-list-cons x rest) = max (count_depth x) (items_depth rest)
+
+  pub entries_depth : Value-Dict-pair-list → ℕ
+  entries_depth Value-Dict-pair-list-nil = 0
+  entries_depth (Value-Dict-pair-list-cons (Value-Dict-pair-make _ value) rest) =
+    max (count_depth value) (entries_depth rest)
+
+abbrev pub depth_of_items : List Value → ℕ
+depth_of_items xs = items_depth (items_of xs)
+
+abbrev pub depth_of_entries : List (List ℕ × Value) → ℕ
+depth_of_entries xs = entries_depth (dict_of xs)
+
+-- What reading a value costs, counted the way `pval` counts it: see the header. An integer costs its `i`
+-- and its `e`, a string its count, its `:` and its bytes, a container one unit for itself plus one per
+-- sibling, and a dict entry one more than its value. These are upper bounds, generously: a bound only ever
+-- has to keep `scan`'s `None` half from claiming too much, so each clause leaves room rather than counting
+-- to the last unit.
+abbrev mutual
+  pub count_units : Value → ℕ
+  count_units (Int _) = 2
+  count_units (Bytes _) = 3
+  count_units (VList xs) = suc (suc (suc (items_units xs)))
+  count_units (Dict xs) = suc (suc (suc (suc (entries_units xs))))
+
+  pub items_units : Value-list → ℕ
+  items_units Value-list-nil = 0
+  items_units (Value-list-cons x rest) = max (suc (count_units x)) (suc (items_units rest))
+
+  pub entries_units : Value-Dict-pair-list → ℕ
+  entries_units Value-Dict-pair-list-nil = 0
+  entries_units (Value-Dict-pair-list-cons (Value-Dict-pair-make _ value) rest) =
+    max (suc (suc (count_units value))) (suc (entries_units rest))
+
+abbrev pub units_of_items : List Value → ℕ
+units_of_items xs = items_units (items_of xs)
+
+abbrev pub units_of_entries : List (List ℕ × Value) → ℕ
+units_of_entries xs = entries_units (dict_of xs)
+
+-- What `decode` promises when it answers `Some`: the value, the whole buffer, and both budgets. The
+-- budgets are ≤, not <: the code refuses a container once `depth` has reached `max_depth`, so a value
+-- with exactly `max_depth` containers on its longest path is accepted, and likewise for nodes.
+abbrev pub complete : ℕ → ℕ → List ℕ → Value → ℕ → Type 0
+complete max-depth max-nodes bs v n =
+    decodes bs v n
+  × count_nodes v ≤ max-nodes
+  × count_depth v ≤ max-depth
+  × n ≡ length bs
+
+-- ---- lookup -------------------------------------------------------------------
+
+-- A dict's entries, for the functions that ask about them and must answer for the other three forms.
+abbrev pub entries_of : Value → List (List ℕ × Value)
+entries_of (Dict xs) = entries_view xs
+entries_of _ = []
+
+-- The first entry under `key`. BEP 3 says nothing about duplicates; the C's `ntx_be_dict_get`
+-- (src/proto/ntx_bencode.c:276) returns the first it finds, and so does this codec.
+abbrev pub lookup : List (List ℕ × Value) → List ℕ → Option Value
+lookup [] _ = None
+lookup ((key , val) ∷ rest) want = cond (list_eq eqb key want) (Some val) (lookup rest want)
+
+-- An entry's key and value by position, for the loops that walk entries by index and need the same two
+-- answers under the same name. Out of range it is the empty key and an empty string, which no loop looks
+-- at because its own bound keeps the index in range.
+abbrev pub key_at : List (List ℕ × Value) → ℕ → List ℕ
+key_at xs i = (get_or xs i ([] , Bytes [])).0
+
+abbrev pub value_at : List (List ℕ × Value) → ℕ → Value
+value_at xs i = (get_or xs i ([] , Bytes [])).1
+
+-- ---- BEP 3's encoder, and the ordering rule -----------------------------------
+
+abbrev pub neg_b : ℤ → Bool
+neg_b x = ltb_ℤ x (pos zero)
+
+abbrev pub sign_of : ℤ → List ℕ
+sign_of x = cond (neg_b x) (0x2d ∷ []) []
+
+-- `encodes` is the canonical form BEP 3 describes: a `-` and the magnitude's digits for an integer, an
+-- exact byte count for a string, and dict keys left in the order they are stored -- this codec's `Dict` is
+-- a list of pairs, and normalising that order is the caller's choice, made by asking `sorted_keys` first.
+-- Hence `decode ∘ encode ≡ id`, up to `encodable`.
+--
+-- The C sorts a dict's keys before writing it (src/proto/ntx_bencode.c:344), which is why
+-- `d3:bar4:spam3:fooe` comes back out sorted. This codec writes what it was given instead.
+abbrev mutual
+  pub encodes : Value → List ℕ
+  encodes (Int x) = 0x69 ∷ sign_of x ++ number_of (magnitude x) ++ (0x65 ∷ [])
+  encodes (Bytes bs) = number_of (length bs) ++ (0x3a ∷ bs)
+  encodes (VList xs) = 0x6c ∷ items_encode xs ++ (0x65 ∷ [])
+  encodes (Dict xs) = 0x64 ∷ entries_encode xs ++ (0x65 ∷ [])
+
+  pub items_encode : Value-list → List ℕ
+  items_encode Value-list-nil = []
+  items_encode (Value-list-cons x rest) = encodes x ++ items_encode rest
+
+  -- A key is written as a byte string, so this is BEP 3's `<string-key> <value>` pair, in that order.
+  pub entries_encode : Value-Dict-pair-list → List ℕ
+  entries_encode Value-Dict-pair-list-nil = []
+  entries_encode (Value-Dict-pair-list-cons (Value-Dict-pair-make key value) rest) =
+    number_of (length key) ++ (0x3a ∷ key) ++ encodes value ++ entries_encode rest
+
+abbrev pub encode_items : List Value → List ℕ
+encode_items xs = items_encode (items_of xs)
+
+abbrev pub encode_entries : List (List ℕ × Value) → List ℕ
+encode_entries xs = entries_encode (dict_of xs)
+
+-- A value the wire can carry at all: no byte string longer than a count can name. See the header.
+abbrev mutual
+  pub encodable : Value → Bool
+  encodable (Int _) = true
+  encodable (Bytes bs) = ltb (length bs) (10 ^ max_digits)
+  encodable (VList xs) = items_encodable xs
+  encodable (Dict xs) = entries_encodable xs
+
+  pub items_encodable : Value-list → Bool
+  items_encodable Value-list-nil = true
+  items_encodable (Value-list-cons x rest) = encodable x && items_encodable rest
+
+  pub entries_encodable : Value-Dict-pair-list → Bool
+  entries_encodable Value-Dict-pair-list-nil = true
+  entries_encodable (Value-Dict-pair-list-cons (Value-Dict-pair-make _ value) rest) =
+    encodable value && entries_encodable rest
+
+abbrev pub encodable_items : List Value → Bool
+encodable_items xs = items_encodable (items_of xs)
+
+abbrev pub encodable_entries : List (List ℕ × Value) → Bool
+encodable_entries xs = entries_encodable (dict_of xs)
+
+-- One key before another: BEP 3 orders by raw bytes, byte by byte, a shorter prefix first. Strict, so two
+-- equal keys are not ordered -- that is where duplicate keys are refused.
+abbrev pub key_lt : List ℕ → List ℕ → Bool
+key_lt [] [] = false
+key_lt [] _ = true
+key_lt _ [] = false
+key_lt (x ∷ xs) (y ∷ ys) = cond (ltb x y) true (cond (ltb y x) false (key_lt xs ys))
+
+-- Every adjacent pair of keys increasing. Strict, so duplicate keys fail.
+abbrev pub sorted_by : List (List ℕ × Value) → Bool
+sorted_by [] = true
+sorted_by (_ ∷ []) = true
+sorted_by (p ∷ (q ∷ rest)) = key_lt p.0 q.0 && sorted_by (q ∷ rest)
+
+-- BEP 3 §Bencoding-compatibility, the ordering half: every dict, at every depth, has its keys in ascending
+-- order. Validation only: the parse accepts what this refuses, and `decode` never asks.
+abbrev mutual
+  pub sorted_keys : Value → Bool
+  sorted_keys (Int _) = true
+  sorted_keys (Bytes _) = true
+  sorted_keys (VList xs) = items_sorted xs
+  sorted_keys (Dict xs) = sorted_by (entries_view xs) && entries_sorted xs
+
+  pub items_sorted : Value-list → Bool
+  items_sorted Value-list-nil = true
+  items_sorted (Value-list-cons x rest) = sorted_keys x && items_sorted rest
+
+  pub entries_sorted : Value-Dict-pair-list → Bool
+  entries_sorted Value-Dict-pair-list-nil = true
+  entries_sorted (Value-Dict-pair-list-cons (Value-Dict-pair-make _ value) rest) =
+    sorted_keys value && entries_sorted rest
+
+abbrev pub sorted_items : List Value → Bool
+sorted_items xs = items_sorted (items_of xs)
+
+abbrev pub sorted_values : List (List ℕ × Value) → Bool
+sorted_values xs = entries_sorted (dict_of xs)
+
+abbrev pub nodes_of_build : ℕ → List Value → List (List ℕ × Value) → ℕ
+nodes_of_build mark items entries =
+  cond (eqb mark 0x6c) (count_nodes (VList (items_of items))) (count_nodes (Dict (dict_of entries)))

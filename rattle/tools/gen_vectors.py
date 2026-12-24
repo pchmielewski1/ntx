@@ -313,14 +313,17 @@ static void %(call)s(const uint8_t *d, size_t n, uint8_t *out) {
 }
 """
 
-def _cc_run(src_text: str, impls: list[str], stdin_lines: list[str]) -> list[str]:
+def _cc_run(src_text: str, impls: list[str], stdin_lines: list[str],
+            root: Path | None = None) -> list[str]:
     """Compile `src_text` together with the named src/crypto translation units, feed it
     `stdin_lines` and return every stdout line, blank ones included. Scratch dir lives under
-    rattle/ and is named .fex-* so git ignores it. `src/` is only ever read."""
+    rattle/ and is named .fex-* so git ignores it. `src/` is only ever read. `root` names the
+    directory the units and their headers live in, for the families whose C is not in
+    src/crypto (bencode's is in src/proto)."""
     cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     if not cc:
         sys.exit("error: no C compiler found for --check")
-    crypto = REPO_ROOT / "src" / "crypto"
+    crypto = root if root is not None else REPO_ROOT / "src" / "crypto"
     scratch = Path(tempfile.mkdtemp(prefix=".fex-kat-", dir=REPO_ROOT / "rattle"))
     try:
         src = scratch / "driver.c"
@@ -2440,6 +2443,1022 @@ def check_hkdf(repo: Path, rt: Path) -> int:
     return 1 if fails else 0
 
 
+# --- bencode -------------------------------------------------------------------
+#
+# BEP 3's four forms, read straight off the specification text and never off
+# src/proto/ntx_bencode.c: `i` digits `e`, `<len>:<len bytes>`, `l` values `e` and
+# `d` (string key, value)* `e`. Every row's verdict and its whole expected value go
+# through three opinions, each named for what it is:
+#
+#   c         the compiled C. `ntx_be_parse` from src/proto/ntx_bencode.c, driven by
+#             BENCODE_DRIVER_C below: verdict, bytes consumed, a projection of the tree
+#             it built, its own `ntx_be_encode` output, and the projection of
+#             `ntx_be_dict_get` for each key the row asks about.
+#   descent   `py_bdecode`, a recursive-descent BEP 3 decoder in this file, written from
+#             the specification's clauses.
+#   stack     `py_bdecode_stack`, a second decoder of the same grammar with an explicit
+#             value stack instead of recursion, written separately so that the two can
+#             disagree. `--check` re-derives every row with this one.
+#
+# `agree_bencode` is the gate: any two of the three that differ stop the tool with the
+# row's bytes and all three verdicts printed. A disagreement is a bug in an oracle, never
+# a row to bend.
+#
+# The one thing the C cannot be asked about is the node budget. `ntx_be_parse`'s sixth
+# argument is `max_size`, and src/proto/ntx_bencode.c:137 uses it to bound a *declared
+# string length*, not a node count; there is no C answer for "at most N values". Rows
+# whose refusal comes from `max_nodes` are therefore labelled contract-sourced: the C
+# accepts them, the spec refuses, and `--check` proves the refusal is the budget's doing
+# by re-parsing the same bytes with the budget wide open and getting the value back.
+# Two other C divergences are recorded rather than bent into rows: the C sorts dictionary
+# keys while encoding (src/proto/ntx_bencode.c:310), and it accepts `-0`
+# (src/proto/ntx_bencode.c:56). Neither is what this codec does, so neither is what the
+# `encoded` column holds; the rows that show it say so.
+
+BENCODE_DIR = REPO_ROOT / "src" / "proto"
+BENCODE_VECTOR_DIR = REPO_ROOT / "test" / "vectors" / "bencode"
+
+# The budgets the C driver's own calls use, so a driver row's verdict is the C's verdict
+# and not an artefact of a budget this tool invented.
+BENCODE_DEPTH = 32
+BENCODE_NODES = 1 << 20
+
+# `testdata` cannot name `Value`: the build graph already has `ntx_bencode` depending on
+# `testdata`, so a `use` would be a cycle. The expected value is therefore a mirror of the
+# shape, which `tests.rt` converts into a `Value` and hands to `decode`. A dictionary entry
+# is kind `n`: its key is `bytes` and its single child is its value.
+BENCODE_ROW_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct BNode { pub kind: &'static [u8], pub int: i64, pub bytes: &'static [u8],"
+    " pub kids: &'static [BNode] }\n\n"
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct BGet { pub key: &'static [u8], pub encoded: &'static [u8] }\n\n"
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct BencodeKat { pub name: &'static [u8], pub input: &'static [u8],"
+    " pub max_depth: usize, pub max_nodes: usize, pub accept: bool,"
+    " pub want: &'static [BNode], pub sorted: bool, pub encoded: &'static [u8],"
+    " pub gets: &'static [BGet], pub budget_only: bool }"
+)
+
+# The i64 window, on the magnitude with the sign already taken into account: `i64::MIN`
+# is 2**63 wide and decodes, the positive 2**63 does not. specs/Lib.antt's header has the
+# reasoning; the wire can never carry more than 20 digits before the range test bites.
+BENCODE_MAX_DIGITS = 20
+BENCODE_MAX_I64 = 2**63 - 1
+BENCODE_MIN_MAGNITUDE = 2**63
+
+I, E, L, D, COLON, MINUS, ZERO = 0x69, 0x65, 0x6C, 0x64, 0x3A, 0x2D, 0x30
+
+
+@dataclass(frozen=True)
+class BencodeRow:
+    """One row: the bytes, the two budgets, and what the three opinions said.
+
+    `value` is the decoded value (`None` when the row is refused), `projection` the text
+    all three decoders' trees have to render to, `encoded` the canonical BEP 3 encoding
+    of `value` with the dictionary order the input had -- which is what `encode` owes, and
+    is not what the C's `ntx_be_encode` returns for an unsorted dict."""
+
+    name: str
+    data: bytes
+    max_depth: int
+    max_nodes: int
+    origin: str
+    value: tuple | None
+    projection: str
+    encoded: bytes
+    sorted_: bool
+    gets: tuple = ()
+    budget_only: bool = False
+    # A contract-sourced row is refused by the node budget alone, so its own budgets say nothing about
+    # the value and `value` is empty -- yet `tests.rt`'s node-budget test decodes those very bytes again
+    # at its widest budgets (`WIDE_DEPTH`/`WIDE_NODES`) and compares the width and the re-encode. `wide`
+    # is the same bytes at `BENCODE_DEPTH`/`BENCODE_NODES`, which are those two numbers, and is what such
+    # a row's `want`, `encoded` and `sorted` come from. Both decoders have to agree on it and consume the
+    # whole buffer, or the tool stops.
+    wide: tuple | None = None
+    c_divergence: str = ""
+    c_line: str = ""
+
+
+# --- the grammar, twice -------------------------------------------------------
+#
+# A value is one of `("i", int)`, `("s", bytes)`, `("l", [value, ...])` and
+# `("d", [(key, value), ...])`, keys being raw bytes. Both decoders answer the *front-value*
+# question -- value and how many bytes it took -- and the caller applies the budgets and the
+# nothing-left-over rule, which is `complete` in specs/Lib.antt: `count_nodes v <= max_nodes`,
+# `count_depth v <= max_depth` and `n == length bs`.
+
+
+def _digits_ok(ds: bytes) -> bool:
+    """BEP 3's count: at least one digit, all of them `0`-`9`, and no leading zero unless the
+    run is a lone `0` -- which is the empty string's count."""
+    if not ds or any(c < ZERO or c > 0x39 for c in ds):
+        return False
+    return not (len(ds) > 1 and ds[0] == ZERO)
+
+
+def py_bdecode(bs: bytes) -> tuple[tuple | None, int]:
+    """The front value at the start of `bs`, and how many bytes it took; `(None, 0)` when
+    `bs` does not begin with a value. Written from BEP 3's clauses: an integer's digits are
+    optional-sign digits with no `-0`, no leading zero and no empty run, a string's count is
+    digits that may not name more bytes than follow, and a container ends at the first `e`
+    that its own items leave behind. Every answer is an absolute position in `bs`, which is
+    what makes `n == length bs` the whole-buffer test `complete` states."""
+
+    def value(at: int) -> tuple[tuple | None, int]:
+        if at >= len(bs):
+            return None, 0
+        c = bs[at]
+        if c == I:
+            end = bs.find(E, at + 1)
+            if end < 0:
+                return None, 0
+            ds = bs[at + 1 : end]
+            neg = ds[:1] == b"-"
+            mag = ds[1:] if neg else ds
+            if not mag or not all(ZERO <= d <= 0x39 for d in mag) or MINUS in mag:
+                return None, 0
+            if len(mag) > 1 and mag[0] == ZERO:
+                return None, 0
+            if len(mag) > BENCODE_MAX_DIGITS:
+                return None, 0
+            n = int(mag)
+            if neg and n == 0:
+                return None, 0
+            if n > (BENCODE_MIN_MAGNITUDE if neg else BENCODE_MAX_I64):
+                return None, 0
+            return ("i", -n if neg else n), end + 1
+        if ZERO <= c <= 0x39:
+            colon = bs.find(COLON, at)
+            if colon < 0:
+                return None, 0
+            ds = bs[at:colon]
+            if not _digits_ok(ds):
+                return None, 0
+            n = int(ds)
+            data = colon + 1
+            if len(bs) - data < n:
+                return None, 0
+            return ("s", bs[data : data + n]), data + n
+        if c in (L, D):
+            at += 1
+            items: list = []
+            entries: list = []
+            while True:
+                if at >= len(bs):
+                    return None, 0
+                if bs[at] == E:
+                    return (("l", items) if c == L else ("d", entries)), at + 1
+                if c == D:
+                    key, at = value(at)
+                    if key is None or key[0] != "s":
+                        return None, 0
+                    val, at = value(at)
+                    if val is None:
+                        return None, 0
+                    entries.append((key[1], val))
+                else:
+                    val, at = value(at)
+                    if val is None:
+                        return None, 0
+                    items.append(val)
+        return None, 0
+
+    return value(0)
+
+
+def py_bdecode_stack(bs: bytes) -> tuple[tuple | None, int]:
+    """The same grammar, read with an explicit stack instead of recursion, written from the
+    specification a second time so that a slip in `py_bdecode` has somewhere to show up. One
+    frame per container being read, each carrying what it has collected and, for a
+    dictionary, the key that is waiting for its value: a dictionary that ends with a key
+    still waiting is as malformed as one whose key is not a string."""
+    stack: list[list] = []
+    done: list[tuple] = []
+    at = 0
+
+    def commit(val: tuple) -> None:
+        if not stack:
+            done.append(val)
+            return
+        kind, box, waiting = stack[-1]
+        if kind == "l":
+            box.append(val)
+        elif waiting[0] is None:
+            if val[0] != "s":
+                broken.append(True)
+            waiting[0] = val[1]
+        else:
+            box.append((waiting[0], val))
+            waiting[0] = None
+
+    broken: list[bool] = []
+    while not done and not broken:
+        if at >= len(bs):
+            break
+        c = bs[at]
+        if c == I:
+            end = bs.find(E, at + 1)
+            if end < 0:
+                break
+            ds = bs[at + 1 : end]
+            neg = ds[:1] == b"-"
+            mag = ds[1:] if neg else ds
+            if not mag or not all(ZERO <= d <= 0x39 for d in mag) or MINUS in mag:
+                break
+            if (len(mag) > 1 and mag[0] == ZERO) or len(mag) > BENCODE_MAX_DIGITS:
+                break
+            n = int(mag)
+            if (neg and n == 0) or n > (BENCODE_MIN_MAGNITUDE if neg else BENCODE_MAX_I64):
+                break
+            at = end + 1
+            commit(("i", -n if neg else n))
+            continue
+        if ZERO <= c <= 0x39:
+            colon = bs.find(COLON, at)
+            if colon < 0:
+                break
+            ds = bs[at:colon]
+            if not _digits_ok(ds):
+                break
+            n = int(ds)
+            data = colon + 1
+            if len(bs) - data < n:
+                break
+            at = data + n
+            commit(("s", bs[data : data + n]))
+            continue
+        if c in (L, D):
+            stack.append(["l" if c == L else "d", [], [None]])
+            at += 1
+            continue
+        if c == E:
+            if not stack:
+                break
+            kind, box, waiting = stack.pop()
+            if waiting[0] is not None:
+                break
+            at += 1
+            commit(("l", box) if kind == "l" else ("d", box))
+            continue
+        break
+    if done and not stack and not broken:
+        return done[0], at
+    return None, 0
+
+
+def py_count_nodes(v: tuple) -> int:
+    """`specs.count_nodes`: one for the node itself, plus one per dict entry and its value."""
+    if v[0] in ("i", "s"):
+        return 1
+    if v[0] == "l":
+        return 1 + sum(py_count_nodes(x) for x in v[1])
+    return 1 + sum(1 + py_count_nodes(val) for _, val in v[1])
+
+
+def py_count_depth(v: tuple) -> int:
+    """`specs.count_depth`: zero for a leaf, one more than the deepest child otherwise."""
+    if v[0] in ("i", "s"):
+        return 0
+    kids = [x for x in v[1]] if v[0] == "l" else [val for _, val in v[1]]
+    return 1 + max([py_count_depth(k) for k in kids], default=0)
+
+
+def py_sorted(v: tuple) -> bool:
+    """BEP 3: "The keys are ... in sorted order" -- byte order, ascending, and strict, so a
+    duplicated key is not sorted. Nested containers count too."""
+    if v[0] in ("i", "s"):
+        return True
+    if v[0] == "l":
+        return all(py_sorted(x) for x in v[1])
+    keys = [k for k, _ in v[1]]
+    return all(a < b for a, b in zip(keys, keys[1:])) and all(
+        py_sorted(val) for _, val in v[1]
+    )
+
+
+def py_encode(v: tuple) -> bytes:
+    """BEP 3's encoding of `v`, in the order the value has -- `encode`'s promise, which is
+    not the C's `ntx_be_encode` for a dictionary whose keys are out of order."""
+    if v[0] == "i":
+        return b"i" + str(v[1]).encode() + b"e"
+    if v[0] == "s":
+        return str(len(v[1])).encode() + b":" + v[1]
+    if v[0] == "l":
+        return b"l" + b"".join(py_encode(x) for x in v[1]) + b"e"
+    return (
+        b"d"
+        + b"".join(py_encode(("s", k)) + py_encode(val) for k, val in v[1])
+        + b"e"
+    )
+
+
+def bencode_gets(v: tuple) -> tuple[tuple[bytes, tuple, bytes], ...]:
+    """The lookups a row's dictionary invites: one per distinct key, in the order the keys first
+    appear, each with the value the first entry under that key holds. BEP 3 says nothing about a key
+    appearing twice, so this is the first-match rule `ntx_be_dict_get` (src/proto/ntx_bencode.c:276)
+    and `dict_get` both answer with, and it is what the row's `gets` column records."""
+    if v is None or v[0] != "d":
+        return ()
+    out, seen = [], []
+    for key, val in v[1]:
+        if key not in seen:
+            seen.append(key)
+            out.append((key, val, py_encode(val)))
+    return tuple(out)
+
+
+def askable(key: bytes) -> bool:
+    """`ntx_be_dict_get` takes a C string, so a key with a NUL in it, or a control byte, is one the
+    driver cannot ask about. No row's keys are; the check would rather notice than pass quietly."""
+    return bool(key) and all(0x21 <= k <= 0x7E for k in key)
+
+
+def py_projection(v: tuple | None) -> str:
+    """A value as text, so two decoders' trees can be compared without comparing Python
+    objects: `i42`, `s68656c6c6f`, `l(i1 s61)`, `d(61:i1;62:s62)`. Bytes are hex, so no
+    value can write a delimiter it does not mean."""
+    if v is None:
+        return "-"
+    if v[0] == "i":
+        return f"i{v[1]}"
+    if v[0] == "s":
+        return "s" + v[1].hex()
+    if v[0] == "l":
+        return "l(" + " ".join(py_projection(x) for x in v[1]) + ")"
+    return "d(" + ";".join(k.hex() + ":" + py_projection(val) for k, val in v[1]) + ")"
+
+
+def _complete(v: tuple | None, n: int, bs: bytes, max_depth: int, max_nodes: int) -> tuple[tuple | None, int]:
+    """`specs.complete` applied to one decoder's answer: the value has to take the whole
+    buffer and fit both budgets, or there is no answer for this buffer."""
+    if v is None or n != len(bs):
+        return None, 0
+    if py_count_nodes(v) > max_nodes or py_count_depth(v) > max_depth:
+        return None, n
+    return v, n
+
+
+def py_decodes(bs: bytes, max_depth: int, max_nodes: int) -> tuple[tuple | None, int]:
+    """`specs.complete` through the recursive-descent decoder."""
+    return _complete(*py_bdecode(bs), bs, max_depth, max_nodes)
+
+
+def py_decodes_stack(bs: bytes, max_depth: int, max_nodes: int) -> tuple[tuple | None, int]:
+    """`specs.complete` through the stack decoder."""
+    return _complete(*py_bdecode_stack(bs), bs, max_depth, max_nodes)
+
+
+# --- the compiled C, asked ----------------------------------------------------
+
+BENCODE_DRIVER_C = r"""
+/* Written by gen_vectors.py into a throwaway file; src/ is read-only.
+ *
+ * One row per stdin line: max_depth,max_nodes,hex[,hex-key]*. Prints, tab separated: the
+ * verdict, the bytes ntx_be_parse consumed, a projection of the tree it built, its own
+ * ntx_be_encode output, and the projection of ntx_be_dict_get for each key asked for (`-`
+ * where that key is not in the top-level dictionary). Keys arrive as C strings, so a key
+ * with a NUL in it is not asked about; no row's keys are. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ntx_bencode.h"
+
+static void put_hex(const uint8_t *p, size_t n) {
+  for (size_t i = 0; i < n; i++) printf("%02x", p[i]);
+}
+
+static void proj(const ntx_be *b) {
+  switch (b->t) {
+    case NTX_BE_INT:
+      printf("i%lld", (long long) b->i);
+      break;
+    case NTX_BE_STR:
+      putchar('s');
+      put_hex(b->sp, b->sn);
+      break;
+    case NTX_BE_LIST:
+      fputs("l(", stdout);
+      for (size_t i = 0; i < b->ne; i++) {
+        if (i) putchar(' ');
+        proj(b->el[i]);
+      }
+      putchar(')');
+      break;
+    case NTX_BE_DICT:
+      fputs("d(", stdout);
+      for (size_t i = 0; i < b->nd; i++) {
+        if (i) putchar(';');
+        put_hex(b->k[i]->sp, b->k[i]->sn);
+        putchar(':');
+        proj(b->v[i]);
+      }
+      putchar(')');
+      break;
+  }
+}
+
+static size_t unhex(const char *s, uint8_t *out, size_t cap) {
+  size_t n = 0;
+  for (size_t i = 0; s[i] && s[i + 1]; i += 2) {
+    if (n >= cap) break;
+    char pair[3] = {s[i], s[i + 1], 0};
+    out[n++] = (uint8_t) strtoul(pair, NULL, 16);
+  }
+  return n;
+}
+
+int main(void) {
+  char *line = NULL;
+  size_t cap = 0;
+  ssize_t len;
+  while ((len = getline(&line, &cap, stdin)) != -1) {
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+    if (len == 0) continue;
+    char *fields[64];
+    size_t nf = 0;
+    for (char *p = strtok(line, ","); p != NULL && nf < 64; p = strtok(NULL, ",")) {
+      fields[nf++] = p;
+    }
+    if (nf < 3) {
+      printf("bad\n");
+      continue;
+    }
+    int depth = atoi(fields[0]);
+    size_t max_size = (size_t) strtoull(fields[1], NULL, 10);
+    size_t want = strlen(fields[2]) / 2;
+    uint8_t *buf = (uint8_t *) malloc(2 * want + 2);
+    size_t n = unhex(fields[2], buf, want + 1);
+    ntx_be root;
+    size_t consumed = 0;
+    if (ntx_be_parse(buf, n, &root, &consumed, depth, max_size) != 0) {
+      printf("reject\n");
+      free(buf);
+      continue;
+    }
+    printf("ok\t%zu\t", consumed);
+    proj(&root);
+    putchar('\t');
+    size_t ocap = 4 * n + 4096;
+    uint8_t *obuf = (uint8_t *) malloc(ocap);
+    size_t written = 0;
+    if (ntx_be_encode(&root, obuf, ocap, &written) != 0) {
+      printf("ENCERR");
+    } else {
+      put_hex(obuf, written);
+    }
+    for (size_t f = 3; f < nf; f++) {
+      putchar('\t');
+      uint8_t key[512];
+      size_t kn = unhex(fields[f], key, sizeof key - 1);
+      key[kn] = 0;
+      const ntx_be *v = ntx_be_dict_get(&root, (const char *) key);
+      if (v == NULL) putchar('-'); else proj(v);
+    }
+    putchar('\n');
+    ntx_be_free(&root);
+    free(obuf);
+    free(buf);
+  }
+  free(line);
+  return 0;
+}
+"""
+
+
+BENCODE_C_MAX_SIZE = 1 << 20
+
+
+def cc_bencode(rows: list[BencodeRow]) -> list[str]:
+    """One driver run for every row: the C's verdict, consumption, projection, re-encode and
+    dictionary lookups, as raw tab-separated lines in row order.
+
+    The driver's third field is `ntx_be_parse`'s `max_size`, which src/proto/ntx_bencode.c:137
+    spends on a declared string length -- it is not this codec's node budget, and a row asking
+    for one node must not be handed `1` there or the C would refuse a four-byte string. The
+    C is therefore always asked with `BENCODE_C_MAX_SIZE`; the row's own `max_nodes` is what
+    the Rattle test passes."""
+    lines = []
+    for r in rows:
+        fields = [str(r.max_depth), str(BENCODE_C_MAX_SIZE), r.data.hex()]
+        for key, _ in r.gets:
+            if askable(key):
+                fields.append(key.hex())
+        lines.append(",".join(fields))
+    out = _cc_run(BENCODE_DRIVER_C, ["ntx_bencode.c"], lines, root=BENCODE_DIR)
+    out = [ln for ln in out if ln.strip()]
+    if len(out) != len(rows):
+        sys.exit(f"error: the bencode driver answered {len(out)} rows for {len(rows)}")
+    return out
+
+
+def agree_bencode(row: BencodeRow, c_line: str) -> None:
+    """Every source that spoke must agree, or the tool stops with the bytes and all three
+    verdicts printed. A row may carry one exception, `c_divergence`, and it has to say why:
+    the C's verdict is then expected to differ from the spec's -- there is no reading of
+    src/proto/ntx_bencode.c:56 that makes `-0` an integer, and the C has no node budget to
+    refuse one -- and the label goes stale the moment the two agree again. The two Python
+    decoders never get an exception: they are both written from BEP 3 and have no excuse."""
+    v, _ = py_decodes(row.data, row.max_depth, row.max_nodes)
+    descent = py_projection(v) if v is not None else "-"
+    sv, _ = py_decodes_stack(row.data, row.max_depth, row.max_nodes)
+    stack = py_projection(sv) if sv is not None else "-"
+    parts = c_line.split("\t")
+    c_verdict = parts[0]
+    c_said = parts[2] if c_verdict == "ok" else "-"
+    # The C is only asked to agree about the *value* where it reached one; a labelled row is
+    # exactly one where it never got that far, or got there by a route BEP 3 rules out.
+    opinions = (("descent", descent), ("stack", stack))
+    if (c_verdict == "ok") == (row.value is not None):
+        opinions += (("c", c_said),)
+    for label, said in opinions:
+        if said != row.projection:
+            sys.exit(
+                f"error: {row.name} ({row.data.hex()}): {label} says {said!r}, the agreed value"
+                f" is {row.projection!r}\n"
+                f"  c       {c_line}\n  descent {descent}\n  stack   {stack}"
+            )
+    differs = (c_verdict == "ok") != (row.value is not None)
+    if differs and not row.c_divergence:
+        sys.exit(
+            f"error: {row.name} ({row.data.hex()}): the C says {c_verdict}, the spec says"
+            f" {'ok' if row.value is not None else 'reject'}, and the row explains nothing\n"
+            f"  c       {c_line}\n  descent {descent}\n  stack   {stack}"
+        )
+    if not differs and row.c_divergence:
+        sys.exit(
+            f"error: {row.name} ({row.data.hex()}): labelled as a C divergence"
+            f" ({row.c_divergence!r}) and yet the C now agrees with the spec ({c_line})"
+        )
+    if differs and row.budget_only:
+        wide, _ = py_decodes(row.data, 1000, 1000000)
+        if wide is None:
+            sys.exit(
+                f"error: {row.name} ({row.data.hex()}) is labelled contract-sourced but the spec"
+                f" refuses it with every budget open, so the refusal is not the budget's"
+            )
+    if c_verdict == "ok" and row.value is not None:
+        def first(key: bytes) -> tuple | None:
+            for k, val in row.value[1]:
+                if k == key:
+                    return val
+            return None
+
+        asked = [(key, first(key)) for key, _ in row.gets if askable(key)]
+        if len(parts) != 4 + len(asked):
+            sys.exit(
+                f"error: {row.name}: the driver answered for {len(asked)} lookups with"
+                f" {c_line!r}"
+            )
+        for i, (key, val) in enumerate(asked):
+            if parts[4 + i] != py_projection(val):
+                sys.exit(
+                    f"error: {row.name}: ntx_be_dict_get({key!r}) is {parts[4 + i]!r}, the"
+                    f" decoders say {py_projection(val)!r}"
+                )
+        if int(parts[1]) != len(row.data):
+            sys.exit(f"error: {row.name}: the C consumed {parts[1]} of {len(row.data)} bytes")
+        if row.sorted_ and parts[3] != row.encoded.hex():
+            sys.exit(
+                f"error: {row.name}: the C's own encode is {parts[3]}, this codec's is"
+                f" {row.encoded.hex()} and the keys are sorted, so they must match"
+            )
+
+
+# --- the rows -----------------------------------------------------------------
+
+# The 13 fixtures the C driver reads, at the budgets its own calls use, plus the edges a
+# fixture set never has: both i64 ends and the two steps past them, `-0`, a leading zero, a
+# count that names bytes that are not there, a count with a `-` or a leading zero, the empty
+# string, an empty key, the depth boundary, and the two rows the node budget alone refuses.
+# `budget_only` marks the rows `ntx_be_parse` accepts because it has no node budget.
+BENCODE_EXTRAS: list[tuple] = [
+    ("i64-max", b"i9223372036854775807e", BENCODE_DEPTH, BENCODE_NODES,
+     "BEP 3's integers, the largest i64", False,
+     "the C's overflow guard is `(INT64_MAX - 9) / 10`, which floors to 922337203685477579 "
+     "and so refuses every magnitude above 9223372036854775799, this one included "
+     "(src/proto/ntx_bencode.c:79)"),
+    ("i64-min", b"i-9223372036854775808e", BENCODE_DEPTH, BENCODE_NODES,
+     "BEP 3's integers, the smallest i64: 2**63 wide under a sign, which is why the "
+     "range test here is on the magnitude", False,
+     "the C's overflow guard refuses the 19-digit magnitude before the sign is applied "
+     "(src/proto/ntx_bencode.c:79), so i64::MIN is outside what it will store"),
+    ("i64-overflow", b"i9223372036854775808e", BENCODE_DEPTH, BENCODE_NODES,
+     "one past i64::MAX: the C reaches it by signed overflow (src/proto/ntx_bencode.c:79)",
+     False),
+    ("i64-underflow", b"i-9223372036854775809e", BENCODE_DEPTH, BENCODE_NODES,
+     "one past i64::MIN", False),
+    ("too-many-digits", b"i" + b"9" * 21 + b"e", BENCODE_DEPTH, BENCODE_NODES,
+     "a digit run longer than any i64: refused before it is weighed", False),
+    ("neg-zero", b"i-0e", BENCODE_DEPTH, BENCODE_NODES,
+      "BEP 3: no integer carries a sign with no digit behind it and none carries a leading "
+      "zero", False,
+      "the C takes the sign and stores minus zero anyway (src/proto/ntx_bencode.c:56, :87)"),
+    ("leading-zero", b"i07e", BENCODE_DEPTH, BENCODE_NODES,
+     "BEP 3: an integer's digits have no leading zeros", False),
+    ("leading-zero-two", b"i007e", BENCODE_DEPTH, BENCODE_NODES,
+     "the same guard with two zeros in front: a zero is a whole digit run, never a prefix "
+     "of one", False),
+    ("zero", b"i0e", BENCODE_DEPTH, BENCODE_NODES, "BEP 3's integer zero", False),
+    ("no-terminator", b"i42", BENCODE_DEPTH, BENCODE_NODES,
+     "an integer with no `e` (BEP 3: an integer is i, digits, e)", False),
+    ("int-no-digits", b"ie", BENCODE_DEPTH, BENCODE_NODES,
+     "an integer with no digits at all", False),
+    ("int-minus-alone", b"i-e", BENCODE_DEPTH, BENCODE_NODES,
+     "a sign with no digits behind it", False),
+    ("int-two-signs", b"i--1e", BENCODE_DEPTH, BENCODE_NODES,
+     "a second sign, which is not a digit", False),
+    ("truncated", b"4:abc", BENCODE_DEPTH, BENCODE_NODES,
+     "a count that names a byte that is not there (BEP 3: len is the number of bytes that "
+     "follow)", False),
+    ("truncated-mid", b"l4:abc4:abcde", BENCODE_DEPTH, BENCODE_NODES,
+     "the same, one string into a list", False),
+    ("empty-string", b"0:", BENCODE_DEPTH, BENCODE_NODES,
+     "the empty string: `0:` is the one count allowed to start with a zero", False),
+    ("count-leading-zero", b"01:x", BENCODE_DEPTH, BENCODE_NODES,
+     "a count with a leading zero: `0` is a whole count, never a prefix of one", False),
+    ("count-minus", b"-1:x", BENCODE_DEPTH, BENCODE_NODES,
+     "a count with a sign: counts are digit strings only", False),
+    ("count-no-colon", b"3abc", BENCODE_DEPTH, BENCODE_NODES,
+     "a count that never reaches its colon", False),
+    ("empty-key", b"d0:0:e", BENCODE_DEPTH, BENCODE_NODES,
+     "the empty string as a key: BEP 3 says keys are strings, not non-empty strings", False),
+    ("key-not-a-string", b"dli1eei1ee", BENCODE_DEPTH, BENCODE_NODES,
+     "a dictionary key that is a list (BEP 3: keys are strings)", False),
+    ("dict-no-e", b"d3:foo3:barestill", BENCODE_DEPTH, BENCODE_NODES,
+     "a dictionary with no `e`: the trailing bytes are not a terminator", False),
+    ("depth1", b"l4:spam4:eggse", 1, BENCODE_NODES,
+     "one container deep, at max_depth 1: the budget is <=, so it fits", False),
+    ("depth0", b"l4:spam4:eggse", 0, BENCODE_NODES,
+     "the same bytes at max_depth 0: refused, and the C refuses them too", False),
+    ("trailing-nodes1", b"l4:spam4:eggse", BENCODE_DEPTH, 1,
+     "contract-sourced: max_nodes 1, where the C has no node budget (its max_size bounds a "
+     "declared string length only, src/proto/ntx_bencode.c:137)", True),
+    ("nodes-mid", bytes.fromhex("64333a636f6c6c343a7370616d65333a666f6f6934326565"),
+     BENCODE_DEPTH, 2,
+     "contract-sourced: a whole dictionary in the budget's middle, refused by the node "
+     "count, not by the grammar", True),
+    ("string-in-list", b"l3:abc3:dege", BENCODE_DEPTH, BENCODE_NODES,
+     "a string whose count names fewer bytes than follow it: legal inside a list, and the "
+     "list's `e` is where the items end", False),
+    ("dash-after-terminator", b"i-12e-x", BENCODE_DEPTH, BENCODE_NODES,
+     "the class `occurs_in` used to over-read: a signed integer whose digit run is `[2, 4)`, "
+     "with a `-` at index 5 -- one byte past the `e`. The C stops its terminator scan at the "
+     "first `e` (src/proto/ntx_bencode.c:47) and weighs only `[s, e)` (:72), so the dash is "
+     "invisible to the integer arm and the trailing bytes are what refuses the row; verdict "
+     "from the C probe and both BEP 3 decoders, like every other row. It is here because the "
+     "spec's own dash window once reached that byte and refused an integer the C takes -- see "
+     "`occurs_in-window-is-a-window` in crates/ntx_bencode/proofs/Lib.antt", False),
+]
+
+
+def bencode_rows(repo: Path) -> list[BencodeRow]:
+    """Every row, in file order: the C driver's 13 fixtures, then the edges."""
+    rows: list[BencodeRow] = []
+    for path in sorted(BENCODE_VECTOR_DIR.glob("*.encoded")):
+        rows.append(
+            BencodeRow(
+                name=path.stem,
+                data=path.read_bytes(),
+                max_depth=BENCODE_DEPTH,
+                max_nodes=BENCODE_NODES,
+                origin=f"test/vectors/bencode/{path.name}",
+                value=None,
+                projection="",
+                encoded=b"",
+                sorted_=False,
+                budget_only=False,
+            )
+        )
+    for extra in BENCODE_EXTRAS:
+        name, data, depth, nodes, origin, budget_only = extra[:6]
+        divergence = extra[6] if len(extra) > 6 else ""
+        if budget_only and not divergence:
+            divergence = (
+                "the C has no node budget at all: max_size bounds a declared string length"
+                " only (src/proto/ntx_bencode.c:137)"
+            )
+        rows.append(
+            BencodeRow(
+                name=name,
+                data=data,
+                max_depth=depth,
+                max_nodes=nodes,
+                origin=origin,
+                value=None,
+                projection="",
+                encoded=b"",
+                sorted_=False,
+                budget_only=budget_only,
+                c_divergence=divergence,
+            )
+        )
+    # The decoders first, so the C is asked about the keys the value actually has.
+    for i, r in enumerate(rows):
+        v, _ = py_decodes(r.data, r.max_depth, r.max_nodes)
+        sv, _ = py_decodes_stack(r.data, r.max_depth, r.max_nodes)
+        if (v is None) != (sv is None) or (v is not None and py_projection(v) != py_projection(sv)):
+            sys.exit(f"error: {r.name}: the two decoders disagree on {r.data.hex()}\n"
+                     f"  descent {py_projection(v)}\n  stack   {py_projection(sv)}")
+        if v is None:
+            rows[i] = replace(r, value=None, projection="-", encoded=b"", sorted_=False)
+            continue
+        rows[i] = replace(
+            r,
+            value=v,
+            projection=py_projection(v),
+            encoded=py_encode(v),
+            sorted_=py_sorted(v),
+            gets=tuple((k, e) for k, _, e in bencode_gets(v)),
+        )
+    lines = cc_bencode(rows)
+    rows = [replace(r, c_line=line) for r, line in zip(rows, lines)]
+    for r in rows:
+        agree_bencode(r, r.c_line)
+    # A contract-sourced row is the node budget's doing alone: its own budgets refuse it, so the row as
+    # built above carries no value, and the node-budget test's second question -- the same bytes at the
+    # widest budgets -- would be comparing `encode` against nothing. Those budgets are `BENCODE_DEPTH`
+    # and `BENCODE_NODES`, the two numbers `tests.rt` calls `WIDE_DEPTH` and `WIDE_NODES`, so the value
+    # they answer with is recorded here, from both decoders, whole buffer, or the tool stops.
+    for i, r in enumerate(rows):
+        if not r.budget_only:
+            continue
+        wide, wn = py_decodes(r.data, BENCODE_DEPTH, BENCODE_NODES)
+        swide, sn = py_decodes_stack(r.data, BENCODE_DEPTH, BENCODE_NODES)
+        if (wide is None or swide is None or wn != len(r.data) or sn != len(r.data)
+                or py_projection(wide) != py_projection(swide)):
+            sys.exit(f"error: {r.name} ({r.data.hex()}) is labelled contract-sourced, and the widest"
+                     f" budgets {BENCODE_DEPTH}/{BENCODE_NODES} do not answer with one value that fills"
+                     f" the buffer: descent {py_projection(wide)} took {wn},"
+                     f" stack {py_projection(swide)} took {sn}")
+        rows[i] = replace(r, wide=wide, encoded=py_encode(wide), sorted_=py_sorted(wide))
+    return rows
+
+
+# --- emitting -----------------------------------------------------------------
+
+def bencode_node(v: tuple) -> str:
+    """One `BNode`, on a line: the four kinds the codec's `Value` has, and `n` for a
+    dictionary entry, whose key is `bytes` and whose single child is its value. `testdata`
+    cannot name `Value` itself -- it sits under `ntx_bencode` in the build graph -- so this
+    is the shape the test converts and hands to `decode`."""
+    if v[0] == "i":
+        return f"BNode {{ kind: {byte_literal(b'i', ' ')}, int: {v[1]}, bytes: &[], kids: &[] }}"
+    if v[0] == "s":
+        return f"BNode {{ kind: {byte_literal(b's', ' ')}, int: 0, bytes: {byte_literal(v[1], ' ')}, kids: &[] }}"
+    if v[0] == "l":
+        kids = ", ".join(bencode_node(x) for x in v[1])
+        return f"BNode {{ kind: {byte_literal(b'l', ' ')}, int: 0, bytes: &[], kids: &[{kids}] }}"
+    kids = ", ".join(
+        "BNode { kind: %s, int: 0, bytes: %s, kids: &[%s] }"
+        % (byte_literal(b"n", " "), byte_literal(k, " "), bencode_node(val))
+        for k, val in v[1]
+    )
+    return f"BNode {{ kind: {byte_literal(b'd', ' ')}, int: 0, bytes: &[], kids: &[{kids}] }}"
+
+
+def bencode_case(r: BencodeRow) -> tuple[str, str]:
+    """One `BencodeKat` and the comment that names where its bytes and its verdicts came from."""
+    # `want` is the value the row's own budgets answer with -- except for a contract-sourced row, whose
+    # own budgets are the node budget's refusal: what that row has to say about a value is what the
+    # widest budgets answer with, which is what the node-budget test decodes and re-encodes.
+    shown = r.value if r.value is not None else r.wide
+    want = f"&[{bencode_node(shown)}]" if shown is not None else "&[]"
+    body = (
+        "BencodeKat {\n"
+        f"        name: {byte_literal(r.name.encode(), '        ')},\n"
+        f"        input: {byte_literal(r.data, '        ')},\n"
+        f"        max_depth: {r.max_depth},\n"
+        f"        max_nodes: {r.max_nodes},\n"
+        f"        accept: {'true' if r.value is not None else 'false'},\n"
+        f"        want: {want},\n"
+        f"        sorted: {'true' if r.sorted_ else 'false'},\n"
+        f"        encoded: {byte_literal(r.encoded, '        ')},\n"
+        "        gets: &["
+        + ", ".join(
+            "BGet { key: %s, encoded: %s }"
+            % (byte_literal(k, " "), byte_literal(e, " ")) for k, e in r.gets
+        )
+        + "],\n"
+        f"        budget_only: {'true' if r.budget_only else 'false'},\n"
+        "    }"
+    )
+    label = f"{r.name} -- {r.origin} -- c {r.c_line.split(chr(9))[0]}"
+    if r.budget_only:
+        label += (", contract-sourced (max_nodes: the C has no node budget); want, sorted and encoded"
+                  f" are the value at the widest budgets {BENCODE_DEPTH}/{BENCODE_NODES}")
+    return label, body
+
+
+BENCODE_SOURCES = [
+    "test/vectors/bencode/*.encoded",
+    "src/proto/ntx_bencode.c",
+    "BEP 3 (bittorrent.org/beps/bep_0003.html)",
+]
+
+BENCODE_NOTES = [
+    "one row per BEP 3 input: the verdict, the whole expected value, the key order and",
+    "the encoding that must come back out. Three sources per row: ntx_be_parse compiled",
+    "from src/proto/ntx_bencode.c, this tool's recursive-descent decoder, and its stack",
+    "decoder; --check re-derives every row with the stack decoder and the C again.",
+    "accept: false rows carry an empty want and encoded, except the contract-sourced ones the",
+    "spec's node budget alone refuses: those carry the value the widest budgets answer with,",
+    "which is the one the node-budget test decodes, and are labelled as such above the row.",
+]
+
+
+def bencode_blocks(rows: list[BencodeRow]) -> list[Block]:
+    return [Block(BENCODE_ROW_STRUCT, "BencodeKat", "BENCODE_KATS",
+                  [bencode_case(r) for r in rows])]
+
+
+def extract_bencode(repo: Path) -> tuple[list[Block], list[str], list[str]]:
+    return bencode_blocks(bencode_rows(repo)), BENCODE_SOURCES, BENCODE_NOTES
+
+
+def bencode_text(rows: list[BencodeRow]) -> str:
+    return emit("bencode", bencode_blocks(rows), BENCODE_SOURCES, BENCODE_NOTES)
+
+
+# --- --check ------------------------------------------------------------------
+
+def bencode_rows_from_rt(text: str) -> list[tuple]:
+    """The rows of the generated `BENCODE_KATS`, read back: name, input, budgets, verdict,
+    value (in the tuple grammar above), sorted and encoded. The inverse of `bencode_case`,
+    which is what makes `--check` a reading of the emitted file."""
+    m = re.search(r"pub const BENCODE_KATS: &\[BencodeKat\] = &\[(.*?)\n\];", text, re.S)
+    if not m:
+        sys.exit("error: the generated file has no BENCODE_KATS: &[BencodeKat]")
+    bodies = re.findall(r"BencodeKat \{(.*?)\n    \}", m.group(1), re.S)
+    if not bodies:
+        sys.exit("error: BENCODE_KATS is empty")
+    out = []
+    for row in bodies:
+        hit = re.search(r"\bname:\s*&?\[([^\]]*)\]", row, re.S)
+        name = rt_bytes(hit.group(1)).decode()
+        hit = re.search(r"\binput:\s*&?\[([^\]]*)\]", row, re.S)
+        data = rt_bytes(hit.group(1))
+        depth = int(re.search(r"\bmax_depth:\s*(\d+)", row).group(1))
+        nodes = int(re.search(r"\bmax_nodes:\s*(\d+)", row).group(1))
+        accept = "accept: true" in row
+        sorted_ = re.search(r"\bsorted:\s*(true|false)", row).group(1) == "true"
+        hit = re.search(r"\bencoded:\s*&?\[([^\]]*)\]", row, re.S)
+        encoded = rt_bytes(hit.group(1))
+        # The `want:` value is the only field with braces in it, and `sorted:` is the field
+        # after it, so this stops at the right place however deeply the tree nests.
+        hit_want = re.search(r"\bwant:\s*(.*),\s*\bsorted:", row, re.S)
+        budget_only = re.search(r"\bbudget_only:\s*(true|false)", row).group(1) == "true"
+        hit = re.search(r"\bgets:\s*(.*),\s*\bbudget_only:", row, re.S)
+        gets = tuple(
+            (
+                rt_bytes(re.search(r"key:\s*&?\[([^\]]*)\]", item, re.S).group(1)),
+                rt_bytes(re.search(r"encoded:\s*&?\[([^\]]*)\]", item, re.S).group(1)),
+            )
+            for item in _split_nodes(hit.group(1).lstrip("&[").rstrip("]"))
+            if item.strip()
+        )
+        # A contract-sourced row is refused by its own budgets, so `accept` is false and yet its `want:`
+        # is not empty: it holds the value at the widest budgets, which is the one the node-budget test
+        # decodes. Read it back whenever the row carries one.
+        out.append((name, data, depth, nodes, accept,
+                    _read_node(hit_want.group(1)) if accept or budget_only else None, sorted_,
+                    encoded, gets, budget_only))
+    return out
+
+
+def _read_node(text: str) -> tuple:
+    """One `BNode { ... }`, possibly nested, back into the tuple grammar. A row's whole
+    `want:` field is `&[node]`, so a slice around the single node is unwrapped first."""
+    text = text.strip()
+    if text.startswith("&["):
+        inner = _split_nodes(text[len("&[") : text.rindex("]")])
+        assert len(inner) == 1, inner
+        text = inner[0].strip()
+    kind = rt_bytes(re.search(r"kind:\s*&?\[([^\]]*)\]", text).group(1))
+    if kind == b"i":
+        return ("i", int(re.search(r"int:\s*(-?\d+)", text).group(1)))
+    if kind == b"s":
+        return ("s", rt_bytes(re.search(r"bytes:\s*&?\[([^\]]*)\]", text).group(1)))
+    hit = re.search(r"kids:\s*&?\[(.*)\]\s*\}$", text, re.S)
+    kids = _split_nodes(hit.group(1)) if hit and hit.group(1).strip() else []
+    if kind == b"l":
+        return ("l", [_read_node(k) for k in kids])
+    if kind == b"n":
+        key = rt_bytes(re.search(r"bytes:\s*&?\[([^\]]*)\]", text).group(1))
+        return ("entry", key, _read_node(kids[0]))
+    entries = []
+    for k in kids:
+        node = _read_node(k)
+        assert node[0] == "entry", node
+        entries.append((node[1], node[2]))
+    return ("d", entries)
+
+
+def _split_nodes(text: str) -> list[str]:
+    """The comma-separated `BNode { ... }` items of a `kids: &[ ... ]`, split at the commas
+    between them and not at ones inside a nested node."""
+    out, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            if text[start:i].strip():
+                out.append(text[start:i])
+            start = i + 1
+    if text[start:].strip():
+        out.append(text[start:])
+    return out
+
+
+def check_bencode(repo: Path, rt: Path) -> int:
+    """Re-derive every row from the stack decoder and the compiled C, and compare the whole
+    generated file to the one on disk: a verdict, a value, a key order or an encoding that
+    has drifted cannot survive the byte-for-byte comparison."""
+    text = rt.read_text(encoding="utf-8")
+    rows = bencode_rows(repo)
+    fails = 0
+    again = bencode_text(rows)
+    if again != text:
+        fails += 1
+        a, b = again.splitlines(), text.splitlines()
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y:
+                print(f"FAIL {rt.name} line {i + 1}:\n  on disk  {y}\n  expected {x}")
+                break
+        if len(a) != len(b):
+            print(f"FAIL {rt.name} has {len(b)} lines, re-deriving gives {len(a)}")
+    read = bencode_rows_from_rt(text)
+    names = [r[0] for r in read]
+    for path in sorted(BENCODE_VECTOR_DIR.glob("*.encoded")):
+        if path.stem not in names:
+            fails += 1
+            print(f"FAIL {rt.name} is missing the C driver's row {path.stem}")
+    if len(names) != len(set(names)):
+        fails += 1
+        print(f"FAIL {rt.name} names a row twice")
+    for row, (name, data, depth, nodes, accept, want, sorted_, encoded, gets,
+              budget_only) in zip(rows, read):
+        v, n = py_bdecode_stack(data)
+        if accept != (row.value is not None):
+            fails += 1
+            print(f"FAIL {name}: the file says accept={accept}, re-deriving says {row.value is not None}")
+        if accept:
+            if v is None or n != len(data):
+                fails += 1
+                print(f"FAIL {name}: the stack decoder refuses a row the file accepts")
+                continue
+            if py_projection(v) != py_projection(want):
+                fails += 1
+                print(f"FAIL {name}: the stack decoder says {py_projection(v)}, "
+                      f"the file says {py_projection(want)}")
+            if py_encode(v) != encoded:
+                fails += 1
+                print(f"FAIL {name}: the stack decoder encodes it as {py_encode(v).hex()}, "
+                      f"the file says {encoded.hex()}")
+            if py_sorted(v) != sorted_:
+                fails += 1
+                print(f"FAIL {name}: the stack decoder says sorted={py_sorted(v)}, "
+                      f"the file says {sorted_}")
+            if py_count_nodes(v) > nodes or py_count_depth(v) > depth:
+                fails += 1
+                print(f"FAIL {name}: accepted over its budgets {depth}/{nodes}")
+        else:
+            if v is not None and n == len(data) and py_count_nodes(v) <= nodes \
+                    and py_count_depth(v) <= depth:
+                fails += 1
+                print(f"FAIL {name}: the file rejects it and the stack decoder accepts it")
+        if gets != row.gets:
+            fails += 1
+            print(f"FAIL {name}: the file's lookups are {gets}, re-deriving gives {row.gets}")
+        if budget_only != row.budget_only:
+            fails += 1
+            print(f"FAIL {name}: the file says budget_only={budget_only}, re-deriving says"
+                  f" {row.budget_only}")
+        if row.budget_only:
+            wide, _ = py_decodes(data, 1000, 1000000)
+            if wide is None:
+                fails += 1
+                print(f"FAIL {name}: labelled contract-sourced, but no budget accepts it")
+            else:
+                # And the value the row carries has to be the one the node-budget test asks for: the same
+                # bytes at the two budgets `tests.rt` calls `WIDE_DEPTH` and `WIDE_NODES`, which are
+                # `BENCODE_DEPTH` and `BENCODE_NODES`. That test decodes the row at its own budgets and
+                # again at those, and compares the width and the re-encode, so an empty `encoded` or a
+                # `sorted` from nowhere is a premise the test would fail on rather than a fact it checks.
+                swide, sn = py_decodes_stack(data, BENCODE_DEPTH, BENCODE_NODES)
+                if (swide is None or sn != len(data) or py_projection(swide) != py_projection(want)
+                        or py_encode(swide) != encoded or py_sorted(swide) != sorted_):
+                    fails += 1
+                    print(f"FAIL {name}: labelled contract-sourced, and the file's want, sorted and"
+                          f" encoded are not the whole-buffer value at the widest budgets"
+                          f" {BENCODE_DEPTH}/{BENCODE_NODES}: {py_projection(swide)} took {sn}")
+    print(f"{len(read)} rows, {fails} failure(s)")
+    return 1 if fails else 0
+
+
 FAMILIES: dict[str, Callable[[Path], Any]] = {
     "sha1": extract_sha1,
     "sha256": extract_sha256,
@@ -2447,7 +3466,8 @@ FAMILIES: dict[str, Callable[[Path], Any]] = {
     "sha3": extract_sha3,
     "hmac": extract_hmac,
     "hkdf": extract_hkdf,
-    # Tasks 7-14 add: bencode, magnet,
+    "bencode": extract_bencode,
+    # Tasks 8-14 add: magnet,
     # torrent, bep52, ... — one function + one entry here, see EXTENSION POINT.
 }
 
@@ -2533,6 +3553,7 @@ CHECKS: dict[str, Callable[[Path, Path], int]] = {
     "sha3": check_sha3,
     "hmac": check_hmac,
     "hkdf": check_hkdf,
+    "bencode": check_bencode,
 }
 
 # --- main -------------------------------------------------------------------

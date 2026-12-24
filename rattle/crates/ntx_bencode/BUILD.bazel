@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "ntx_bencode",
+    deps = [
+        "@rattle//library/std",
+        "//crates/ntx_bits",
+    ],
+    test_deps = [
+        "//testdata",
+    ],
+)
+
+rattle_test(
+    name = "ntx_bencode_test",
+    crate = ":ntx_bencode",
+)

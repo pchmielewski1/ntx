@@ -1,0 +1,150 @@
+use crate::{decode, dict_get, dict_sorted, encode};
+use testdata::bencode::BENCODE_KATS;
+
+/// A key no row contains: 33 bytes of `0xff`, longer than any key in `testdata/bencode.rt` and
+/// sharing no byte position with one. `dict_get` owes `None` for it on every row.
+const NO_KEY: [u8; 33] = [0xffu8; 33];
+
+/// The budgets `rattle/tools/gen_vectors.py` asks the C driver with, and the widest the rows are
+/// ever run at: a row refused at these two is refused by BEP 3, not by a limit of ours.
+const WIDE_DEPTH: usize = 32;
+const WIDE_NODES: usize = 1048576;
+
+/// The driver's 13 fixtures and the edges, at the budgets each row names: `decode` answers `Some`
+/// exactly where the row says `accept`, it consumes the whole buffer when it does, the value it built
+/// re-encodes to the bytes the row records, and `dict_sorted` agrees with the row about whether the
+/// keys are in BEP 3's canonical order.
+///
+/// The re-encode is the value comparison. `encode` is a left inverse of `decode` -- that is
+/// `encode-decodes` in `proofs/Lib.antt` -- and two different `Value`s never encode to the same bytes,
+/// so agreeing on the bytes is agreeing on the tree: every integer, every byte string, every element
+/// and every dictionary entry, in order. The bytes in `encoded` are not `encode`'s own output either:
+/// `rattle/tools/gen_vectors.py` writes what BEP 3 says the encoding is, from the value its two
+/// independent decoders built, and compares it with `ntx_be_encode` for every row whose keys are
+/// sorted -- `spam`, `nested`, `torrent` and the rest, `unsorted` excepted, since the C sorts while
+/// encoding and this codec keeps the order the wire had.
+#[test]
+fn decode_matches_the_c_tree() {
+    for kat in BENCODE_KATS {
+        match decode(kat.input, kat.max_depth, kat.max_nodes) {
+            Some((v, n)) => {
+                assert!(kat.accept);
+                assert!(n == kat.input.len());
+                assert!(encode(&v) == Vec::from(kat.encoded));
+                assert!(dict_sorted(&v) == kat.sorted);
+            }
+            None => {
+                assert!(!kat.accept);
+            }
+        }
+    }
+}
+
+/// Encoding what `decode` answered and decoding that again gives the same bytes back, at the widest
+/// budgets. This is the pair of proved functions feeding each other on real input: the rows are every
+/// shape BEP 3 has, so `decode` sees `encode`'s own output -- the only bytes the codec writes -- and
+/// both agree with themselves. `dict_sorted` is asked again because re-encoding cannot reorder
+/// anything, so the answer cannot move either.
+#[test]
+fn encoding_decodes_back_to_the_same_bytes() {
+    for kat in BENCODE_KATS {
+        if kat.accept {
+            match decode(kat.input, kat.max_depth, kat.max_nodes) {
+                Some((v, _)) => {
+                    let again = encode(&v);
+                    assert!(again == Vec::from(kat.encoded));
+                    match decode(&again[..], WIDE_DEPTH, WIDE_NODES) {
+                        Some((v2, n2)) => {
+                            assert!(n2 == again.len());
+                            assert!(encode(&v2) == again);
+                            assert!(dict_sorted(&v2) == kat.sorted);
+                        }
+                        None => {
+                            assert!(false);
+                        }
+                    }
+                }
+                None => {
+                    assert!(false);
+                }
+            }
+        }
+    }
+}
+
+/// Every key a row's dictionary has, `ntx_be_dict_get` was asked about and answered, and the answer is
+/// in the row: `dict_get` owes the same value, which that value's encoding pins. A dictionary with a
+/// key twice is BEP 3's silence, and the answer is the first entry with that key -- the same one
+/// `ntx_be_dict_get` (src/proto/ntx_bencode.c:276) walks to. And a key no dictionary has is `None`,
+/// never the empty string.
+#[test]
+fn dict_get_finds_what_the_c_found() {
+    for kat in BENCODE_KATS {
+        if kat.accept {
+            match decode(kat.input, kat.max_depth, kat.max_nodes) {
+                Some((v, _)) => {
+                    for get in kat.gets {
+                        match dict_get(&v, get.key) {
+                            Some(found) => {
+                                assert!(encode(found) == Vec::from(get.encoded));
+                            }
+                            None => {
+                                assert!(false);
+                            }
+                        }
+                    }
+                    assert!(dict_get(&v, &NO_KEY[..]).is_none());
+                }
+                None => {
+                    assert!(false);
+                }
+            }
+        }
+    }
+}
+
+/// The rows the C accepts and the spec refuses: `max_nodes` is the only thing refusing them, which the
+/// second half proves by opening the budget and getting the whole value back. Without that half a row
+/// could sit at `accept: false` for a reason nobody checked.
+#[test]
+fn the_node_budget_is_what_refuses_the_budget_rows() {
+    for kat in BENCODE_KATS {
+        if kat.budget_only {
+            match decode(kat.input, kat.max_depth, kat.max_nodes) {
+                None => {}
+                Some(_) => {
+                    assert!(false);
+                }
+            }
+            match decode(kat.input, WIDE_DEPTH, WIDE_NODES) {
+                Some((v, n)) => {
+                    assert!(n == kat.input.len());
+                    assert!(encode(&v) == Vec::from(kat.encoded));
+                }
+                None => {
+                    assert!(false);
+                }
+            }
+        }
+    }
+}
+
+/// And the other way round. A row at the driver's own budgets that is not accepted is refused by BEP 3
+/// itself: opening the budgets changes nothing. A row at a narrower budget than the driver's is the
+/// exception, because there `max_depth` is the reason -- `depth0` is that row, and the first test pins
+/// it at the budget it names.
+#[test]
+fn a_malformed_input_is_refused_at_every_budget() {
+    for kat in BENCODE_KATS {
+        if !kat.accept && !kat.budget_only && kat.max_depth == WIDE_DEPTH
+            && kat.max_nodes == WIDE_NODES
+        {
+            match decode(kat.input, WIDE_DEPTH, WIDE_NODES) {
+                None => {}
+                Some(_) => {
+                    assert!(false);
+                }
+            }
+        }
+    }
+}

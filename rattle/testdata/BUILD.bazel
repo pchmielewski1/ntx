@@ -5,5 +5,5 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(
     name = "testdata",
     root = "lib.rt",
-    srcs = glob(["lib.rt", "sha1.rt", "sha256.rt", "sha512.rt", "sha3.rt", "hmac.rt", "hkdf.rt"]),
+    srcs = glob(["lib.rt", "sha1.rt", "sha256.rt", "sha512.rt", "sha3.rt", "hmac.rt", "hkdf.rt", "bencode.rt"]),
 )
