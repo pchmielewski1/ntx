@@ -57,10 +57,10 @@ from Rattle.ntx_bencode.types use
 -- `None` half worth having. `complete` adds what `decode` also promises for a `Some`: the value fills
 -- the buffer, and its node count and depth fit the caller's `max_nodes` and `max_depth`, counted on the
 -- value by `count_nodes` and `count_depth` so the caller's limits and the contract's claims are the same
--- numbers. A `max_depth` of `n` admits a value of depth `n` or less, which is what the C's `depth >=
--- max_size` at src/proto/ntx_bencode.c:152 does; `max_nodes` has no C counterpart at all (the C bounds a
--- string's declared length by `max_size` instead, line 131), so the rows that refuse on it are
--- contract-sourced.
+-- numbers. A `max_depth` of `n` admits a value of depth `n` or less, which is what the C's
+-- `if (depth >= p->max_depth)` at src/proto/ntx_bencode.c:152 does, on its `max_depth` field (line 13);
+-- `max_nodes` has no C counterpart at all (the C's other limit, `max_size` at line 14, is tested only
+-- against a declared string length, at line 131), so the rows that refuse on it are contract-sourced.
 --
 -- `fuel` is the third budget and the one that makes the parser a total function. It is not a property of
 -- the value and the caller does not choose it; it is what a parse is allowed to cost, counted the way
