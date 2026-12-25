@@ -9,3 +9,4 @@ pub mod sha3;
 pub mod hmac;
 pub mod hkdf;
 pub mod bencode;
+pub mod magnet;

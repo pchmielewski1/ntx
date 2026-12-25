@@ -1,0 +1,271 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌&&◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌,
+    ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Traits.Cmp use list_eq
+from native.List use get_elem?, get_or, replicate
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ntx_magnet.crate.given use
+    all_b32-given, all_eq-given, all_hex-given, count_v1-given, count_v2-given, equals_index-given,
+    first_decoded-given, group_value-given, groups_bytes-given, hex_pairs-given, keep_once-given,
+    param_is-given, params_of-given, percent_decode-given, question_after_scheme-given,
+    slice_from-given, slice_range-given, slice_upto-given, split_pieces-given, starts_ci-given,
+    tr_values-given, upcase_all-given, xt_all_parse-given, xt_first_v1-given, xt_first_v2-given
+-- The spec functions a loop of the same name is proved against, under names the records below can use
+-- without meeting themselves: each record is named for its loop's function, each body talks about the
+-- spec of that name.
+from Rattle.ntx_magnet.specs use
+    all, all_xt_ok, any_list, param_of, params_fold, count_v1 as spec-count_v1, count_v2 as spec-count_v2,
+    equals_index as spec-equals_index, first_decoded as spec-first_decoded, first_raw, group_acc, has_key,
+    hp_from, pdp_from, pieces, question_index, split_amp, tr_fold, tr_values as spec-tr_values,
+    upcase, upcase_from, v1_first, v2_first, xt_parses_value, xt_values, xt_value,
+    all_hex as spec-all_hex, all_b32 as spec-all_b32, groups_of, groups_bytes as spec-groups_bytes
+
+-- Every loop here walks an index and grows an accumulator, so every invariant says the same thing in a
+-- different vocabulary: the accumulator is what the spec of the same name says for the part already
+-- walked. Which of the two shapes -- "the answer for the prefix" or "the rest of the walk, from here" --
+-- depends on how the spec is built. A spec that keeps its accumulator at the front and consumes its input
+-- from the front (`hp_from`, `pdp_from`, `split_amp`, `group_acc`, `tr_fold`, `params_fold`) is stated as
+-- one equation about the walk that is left; a spec that answers from the front without an accumulator
+-- (`all_hex`, `xt_values`, `count_v1`, `v1_first`, `first_raw`) is stated as the answer for the part read,
+-- because a flag or a first answer cannot be recovered from the suffix. The measures are the part not yet
+-- walked, so each is a natural number that falls by one every step.
+
+abbrev pub upcase_all {𝓁} : upcase_all-given {𝓁, _}
+upcase_all = record {
+  loop-i = λ now.
+      now.i ≤ length now.bs.now
+    × upcase_from (drop now.i now.bs.now) now.out ≡ upcase_from now.bs.now [];
+  loop-i-measure = λ now. length now.bs - now.i;
+}
+
+-- `same` is the two prefixes agreeing so far, in either case. The prefix form is what makes the step one
+-- character: `take (suc i)` is the prefix read so far with the character at `i` appended, on both sides,
+-- and `upcase_from` goes through both.
+abbrev pub starts_ci {𝓁} : starts_ci-given {𝓁, _}
+starts_ci = record {
+  loop-i = λ now.
+      now.i ≤ length now.pre.now × now.i ≤ length now.bs.now
+    × now.same ≡ list_eq eqb (upcase_from (take now.i now.bs.now) [])
+        (upcase_from (take now.i now.pre.now) []);
+  loop-i-measure = λ now. length now.pre - now.i;
+}
+
+-- The walk consumes an escape or one ordinary character at a time, so the bytes already decoded and the
+-- part not yet read always add up to the whole answer. A split through the middle of an escape cannot
+-- occur: such a prefix is not decodable, and the invariant is what says it is.
+abbrev pub percent_decode {𝓁} : percent_decode-given {𝓁, _}
+percent_decode = record {
+  loop-i = λ now.
+      now.i ≤ length now.s.now
+    × pdp_from (drop now.i now.s.now) now.out ≡ pdp_from now.s.now [];
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+-- Two characters at a time, and the same claim about the walk that is left. The loop stops at
+-- `i + 1 < length`, so the only ways out are having read the whole buffer -- where this says the answer --
+-- and one character left over, which the caller refuses; see `hex_pairs` in `src/lib.rt`.
+abbrev pub hex_pairs {𝓁} : hex_pairs-given {𝓁, _}
+hex_pairs = record {
+  loop-i = λ now.
+      now.i ≤ length now.bs.now
+    × hp_from (drop now.i now.bs.now) now.out ≡ hp_from now.bs.now [];
+  loop-i-measure = λ now. length now.bs - now.i;
+}
+
+abbrev pub all_hex {𝓁} : all_hex-given {𝓁, _}
+all_hex = record {
+  loop-i = λ now. now.i ≤ length now.s.now × now.ok ≡ spec-all_hex (take now.i now.s.now);
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub all_b32 {𝓁} : all_b32-given {𝓁, _}
+all_b32 = record {
+  loop-i = λ now. now.i ≤ length now.s.now × now.ok ≡ spec-all_b32 (take now.i now.s.now);
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+-- Four groups of eight characters. Rather than say what has been emitted, which would need the eight
+-- characters at an offset to be taken apart, this says the emitted octets and the groups still to come
+-- make up the whole answer -- the one shape in which `groups_of` unfolds by itself.
+abbrev pub groups_bytes {𝓁} : groups_bytes-given {𝓁, _}
+groups_bytes = record {
+  loop-g = λ now.
+      now.g ≤ 4
+    × now.out ++ groups_of (4 - now.g) (drop (8 * now.g) now.s.now) ≡ spec-groups_bytes now.s.now;
+  loop-g-measure = λ now. 4 - now.g;
+}
+
+-- One quantum's 40 bits, five bits at a time: the same recurrence as `group_acc`, stopped at the same
+-- character. The bound is what the two overflow obligations need, since `acc` is a `usize` and the eight
+-- characters are 40 bits, not 64.
+abbrev pub group_value {𝓁} : group_value-given {𝓁, _}
+group_value = record {
+  loop-i = λ now.
+      now.i ≤ length now.cs.now
+    × group_acc (drop now.i now.cs.now) now.acc ≡ group_acc now.cs.now zero
+    × now.acc < 2 ^ (5 * now.i);
+  loop-i-measure = λ now. length now.cs - now.i;
+}
+
+-- The first `?` at or after the scheme. Nothing matching before the cursor, and whatever matches after it
+-- is the answer with the cursor's offset added: the two halves a first-match walk has to carry, in place of
+-- an existential over the index.
+abbrev pub question_after_scheme {𝓁} : question_after_scheme-given {𝓁, _}
+question_after_scheme = record {
+  loop-i = λ now.
+      7 ≤ now.i × now.i ≤ max 7 (length now.uri.now)
+    × ( (j : ℕ) → question_index (drop now.i now.uri.now) ≡ Some j
+          → question_index (drop 7 now.uri.now) ≡ Some (now.i - 7 + j) )
+    × ( question_index (drop now.i now.uri.now) ≡ None
+          → question_index (drop 7 now.uri.now) ≡ None );
+  loop-i-measure = λ now. length now.uri - now.i;
+}
+
+abbrev pub equals_index {𝓁} : equals_index-given {𝓁, _}
+equals_index = record {
+  loop-i = λ now.
+      now.i ≤ length now.piece.now
+    × ( (j : ℕ) → spec-equals_index (drop now.i now.piece.now) ≡ Some j
+          → spec-equals_index now.piece.now ≡ Some (now.i + j) )
+    × ( spec-equals_index (drop now.i now.piece.now) ≡ None
+          → spec-equals_index now.piece.now ≡ None );
+  loop-i-measure = λ now. length now.piece - now.i;
+}
+
+-- `bs` is `out-initial`, plus the characters already copied. `at` is the loop's start, so unlike the other
+-- walks this one's cursor does not begin at zero.
+abbrev pub slice_from {𝓁} : slice_from-given {𝓁, _}
+slice_from = record {
+  loop-i = λ now.
+      now.args.at ≤ now.i × now.i ≤ max now.args.at (length now.bs.now)
+    × now.out ≡ now.out-initial ++ take (now.i - now.args.at) (drop now.args.at now.bs.now);
+  loop-i-measure = λ now. length now.bs - now.i;
+}
+
+abbrev pub slice_range {𝓁} : slice_range-given {𝓁, _}
+slice_range = record {
+  loop-i = λ now.
+      now.args.from ≤ now.i
+    × now.i ≤ max now.args.from (min now.to (length now.bs.now))
+    × now.out ≡ now.out-initial ++ take (now.i - now.args.from) (drop now.args.from now.bs.now);
+  loop-i-measure = λ now. max now.args.from now.to - now.i;
+}
+
+abbrev pub slice_upto {𝓁} : slice_upto-given {𝓁, _}
+slice_upto = record {
+  loop-i = λ now.
+      now.i ≤ min now.n (length now.bs.now)
+    × now.out ≡ now.out-initial ++ take now.i now.bs.now;
+  loop-i-measure = λ now. min now.n (length now.bs) - now.i;
+}
+
+-- The split, in the spec's own accumulator form: what is left to read, the piece being read, and the
+-- pieces already finished, added up in the order the spec adds them in. At the end nothing is left to read
+-- and `split_amp [] cur out` is `out ++ [cur]`, which is the answer.
+abbrev pub split_pieces {𝓁} : split_pieces-given {𝓁, _}
+split_pieces = record {
+  loop-i = λ now.
+      now.i ≤ length now.bs.now
+    × split_amp (drop now.i now.bs.now) now.cur now.out ≡ pieces now.bs.now;
+  loop-i-measure = λ now. length now.bs - now.i;
+}
+
+abbrev pub params_of {𝓁} : params_of-given {𝓁, _}
+params_of = record {
+  loop-i = λ now.
+      now.i ≤ length now.pieces
+    × params_fold (drop now.i now.pieces) now.out ≡ params_fold now.pieces [];
+  loop-i-measure = λ now. length now.pieces - now.i;
+}
+
+-- `seen` is the C's `has_name`/`has_webseed`/`has_alt_source`: the first parameter of that key wins even
+-- when its value will not decode, because the C sets the flag after calling `pct_decode` whatever came out
+-- of it (src/proto/ntx_magnet.c:123-126). Without it the loop's `acc` would be the answer for the prefix
+-- only while no undecodable value had been met.
+abbrev pub first_decoded {𝓁} : first_decoded-given {𝓁, _}
+first_decoded = record {
+  loop-i = λ now.
+      now.i ≤ length now.ps.now
+    × now.acc ≡ spec-first_decoded (take now.i now.ps.now) now.key.now
+    × now.seen ≡ has_key (take now.i now.ps.now) now.key.now;
+  loop-i-measure = λ now. length now.ps - now.i;
+}
+
+abbrev pub param_is {𝓁} : param_is-given {𝓁, _}
+param_is = record {
+  loop-i = λ now.
+      now.i ≤ length now.key.now × now.i ≤ length now.named.now
+    × now.same ≡ list_eq eqb (take now.i now.key.now) (take now.i now.named.now);
+  loop-i-measure = λ now. length now.key - now.i;
+}
+
+abbrev pub tr_values {𝓁} : tr_values-given {𝓁, _}
+tr_values = record {
+  loop-i = λ now.
+      now.i ≤ length now.ps.now
+    × tr_fold (drop now.i now.ps.now) now.acc ≡ tr_fold now.ps.now [];
+  loop-i-measure = λ now. length now.ps - now.i;
+}
+
+abbrev pub keep_once {𝓁} : keep_once-given {𝓁, _}
+keep_once = record {
+  loop-i = λ now.
+      now.i ≤ length now.acc
+    × now.found ≡ any_list (λ w. list_eq eqb w now.v.now) (take now.i now.acc);
+  loop-i-measure = λ now. length now.acc - now.i;
+}
+
+abbrev pub all_eq {𝓁} : all_eq-given {𝓁, _}
+all_eq = record {
+  loop-i = λ now.
+      now.i ≤ length now.a.now × now.i ≤ length now.b.now
+    × now.same ≡ list_eq eqb (take now.i now.a.now) (take now.i now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub xt_all_parse {𝓁} : xt_all_parse-given {𝓁, _}
+xt_all_parse = record {
+  loop-i = λ now.
+      now.i ≤ length now.ps.now
+    × now.ok ≡ all xt_parses_value (xt_values (take now.i now.ps.now))
+        && all_xt_ok (take now.i now.ps.now);
+  loop-i-measure = λ now. length now.ps - now.i;
+}
+
+-- The bound is the reason the counter cannot overflow: it never exceeds the number of parameters read,
+-- and those are bounded by the buffer.
+abbrev pub count_v1 {𝓁} : count_v1-given {𝓁, _}
+count_v1 = record {
+  loop-i = λ now.
+      now.i ≤ length now.ps.now × now.n ≤ now.i
+    × now.n ≡ spec-count_v1 (take now.i now.ps.now);
+  loop-i-measure = λ now. length now.ps - now.i;
+}
+
+abbrev pub count_v2 {𝓁} : count_v2-given {𝓁, _}
+count_v2 = record {
+  loop-i = λ now.
+      now.i ≤ length now.ps.now × now.n ≤ now.i
+    × now.n ≡ spec-count_v2 (take now.i now.ps.now);
+  loop-i-measure = λ now. length now.ps - now.i;
+}
+
+abbrev pub xt_first_v1 {𝓁} : xt_first_v1-given {𝓁, _}
+xt_first_v1 = record {
+  loop-i = λ now.
+      now.i ≤ length now.ps.now × now.acc ≡ v1_first (take now.i now.ps.now);
+  loop-i-measure = λ now. length now.ps - now.i;
+}
+
+abbrev pub xt_first_v2 {𝓁} : xt_first_v2-given {𝓁, _}
+xt_first_v2 = record {
+  loop-i = λ now.
+      now.i ≤ length now.ps.now × now.acc ≡ v2_first (take now.i now.ps.now);
+  loop-i-measure = λ now. length now.ps - now.i;
+}

@@ -1,0 +1,653 @@
+use crate::{base32_32, btmh_1220, hex40, parse, percent_decode};
+use testdata::magnet::MAGNET_KATS;
+
+/// The hashes the rows are built around, spelled the three ways BEP 9 and docs/protocol.md allow.
+///
+/// `HEX40` is BEP 9's "hex encoded, for a total of 40 characters" and `B32_32` its "32 character
+/// base32 encoded info-hash" -- RFC 4648 §6's alphabet, unpadded, since §6 has no padding character.
+/// `BTMH` is the multihash spelling docs/protocol.md gives (`12` for sha2-256, `20` for 32 octets,
+/// then 64 hex characters), which is in no BEP: BEP 52, fetched, names neither `magnet:` nor `btmh`
+/// nor `1220`. `B32_OF_HEX40` is the same 20 octets as `HEX40` in base 32, and `FROM_TRUNC20` the
+/// first 20 of `BTMH`, which src/proto/ntx_magnet.c:153 copies into the announce id of a link that
+/// carries only a `btmh`.
+const HEX40: &[u8] = b"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const FROM_HEX40: &[u8] = &[
+    0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18, 0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f, 0x90,
+    0x12, 0x34, 0x56, 0x78,
+];
+const B32_32: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const FROM_B32: &[u8] = &[
+    0x00, 0x44, 0x32, 0x14, 0xc7, 0x42, 0x54, 0xb6, 0x35, 0xcf, 0x84, 0x65, 0x3a, 0x56, 0xd7, 0xc6,
+    0x75, 0xbe, 0x77, 0xdf,
+];
+const B32_OF_HEX40: &[u8] = b"UGZMHVHF6YDRQKJ2JNOG27UPSAJDIVTY";
+const BTMH: &[u8] = b"12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41";
+const FROM_BTMH: &[u8] = &[
+    0x7d, 0x1e, 0xb8, 0x31, 0xbb, 0x31, 0xf0, 0xff, 0x6b, 0xf2, 0x0b, 0x1e, 0x39, 0x30, 0x87, 0xd6,
+    0xaf, 0x9e, 0x6c, 0x94, 0x32, 0x1e, 0x09, 0xe8, 0x80, 0xdf, 0x7d, 0x0a, 0x1d, 0x5d, 0x3b, 0x41,
+];
+const FROM_TRUNC20: &[u8] = &[
+    0x7d, 0x1e, 0xb8, 0x31, 0xbb, 0x31, 0xf0, 0xff, 0x6b, 0xf2, 0x0b, 0x1e, 0x39, 0x30, 0x87, 0xd6,
+    0xaf, 0x9e, 0x6c, 0x94,
+];
+
+/// Every URI `rattle/tools/gen_vectors.py` wrote, checked against what the compiled
+/// `ntx_magnet_parse` answered for it and against what BEP 9, RFC 3986 §2.1/§2.4 and RFC 4648 §6 say:
+/// the verdict, then all five fields of the `Magnet` -- `info_hash_v1`, `info_hash_v2`, `display`,
+/// the one tier of announces, and the web seeds as `[ws] ++ [as]`.
+///
+/// `has_*` separates a field that is absent from one that is present and empty, which `None` alone
+/// cannot say: `&dn=` is a name of zero bytes and no `&dn=` at all is not a name. A tier exists
+/// exactly when the URI had a `tr=` -- `specs.trackers_of_query`'s `[]` against `[ tr_values ps ]` --
+/// so a row with no announce owes `m.trackers.len() == 0`, not one tier of nothing.
+#[test]
+fn every_field_of_every_row() {
+    for kat in MAGNET_KATS {
+        match parse(kat.uri) {
+            None => {
+                assert!(!kat.accept);
+            }
+            Some(m) => {
+                assert!(kat.accept);
+                match &m.info_hash_v1 {
+                    None => {
+                        assert!(!kat.has_v1);
+                    }
+                    Some(h) => {
+                        assert!(kat.has_v1);
+                        assert!(&h[..] == kat.v1);
+                    }
+                }
+                match &m.info_hash_v2 {
+                    None => {
+                        assert!(!kat.has_v2);
+                    }
+                    Some(h) => {
+                        assert!(kat.has_v2);
+                        assert!(&h[..] == kat.v2);
+                    }
+                }
+                match &m.display {
+                    None => {
+                        assert!(!kat.has_display);
+                    }
+                    Some(d) => {
+                        assert!(kat.has_display);
+                        assert!(&d[..] == kat.display);
+                    }
+                }
+                if kat.has_tier {
+                    assert!(m.trackers.len() == 1);
+                    assert!(m.trackers[0].len() == kat.trackers.len());
+                    assert!(&m.trackers[0][..] == want_list(kat.trackers));
+                } else {
+                    assert!(m.trackers.len() == 0);
+                }
+                assert!(m.webseeds.len() == kat.webseeds.len());
+                assert!(&m.webseeds[..] == want_list(kat.webseeds));
+            }
+        }
+    }
+}
+
+/// The rows where the C differs from this spec, and only those. Three opinions wrote each row (the
+/// compiled C, this tool's BEP 9 reader, and its transcription of `specs/Lib.antt`'s folds), and a
+/// row may carry a `c_divergence` only when the compiled C really does disagree with the spec:
+/// `gen_vectors.py --check` stops on a label that is missing and on one that has stopped being true.
+/// This pins the same fact from the other side -- the six rows named below are exactly the six
+/// labelled rows -- so the loop above cannot be vacuous and a silent edit to `testdata/magnet.rt`
+/// cannot pass.
+///
+/// Each label names the line that says why the C differs: its `pct_decode` copies an escape it cannot
+/// read straight through (src/proto/ntx_magnet.c:25-34) where RFC 3986 §2.1 has no such escape, and
+/// its `name[512]`/`trackers[32][512]` (src/proto/ntx_magnet.h:10-11) are buffers, not rules.
+#[test]
+fn the_c_divergences_are_the_labelled_rows() {
+    assert!(MAGNET_KATS.len() == 59);
+    for kat in MAGNET_KATS {
+        let labelled = is_labelled(kat.name);
+        assert!((0 < kat.c_divergence.len()) == labelled);
+        if labelled {
+            assert!(
+                kat.c_divergence.starts_with(b"the C's pct_decode")
+                    || kat.c_divergence.starts_with(b"the C's ntx_magnet.h")
+            );
+        }
+    }
+}
+
+/// The six labelled rows: three undecodable escapes -- in a `dn`, in a `tr`, and a trailing `%` --
+/// two buffer caps (a 600-byte name and a 600-byte announce), and the 40-announce row. The other 53
+/// rows the compiled C and the spec answer alike.
+fn is_labelled(name: &[u8]) -> bool {
+    name == b"b-escape-dn"
+        || name == b"b-escape-tr"
+        || name == b"b-escape-tail"
+        || name == b"b-long-dn"
+        || name == b"b-long-tr"
+        || name == b"c-tracker-cap"
+}
+
+/// BEP 9's two `xt` forms alone, and both at once. The hybrid is the fixtures' `dual` shape: two
+/// hashes, one per field, `info_hash_v1` the `btih` value rather than a truncation -- compare the
+/// third block, where only a `btmh` came and src/proto/ntx_magnet.c:153 supplies the truncation. The
+/// last block is the same hybrid with the parameters the other way round: the folds read the whole
+/// parameter list, so the order cannot move a field.
+#[test]
+fn both_xt_forms_and_both_at_once() {
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(is20(&m.info_hash_v1, FROM_HEX40));
+            assert!(m.info_hash_v2.is_none());
+        }
+    }
+    match parse(b"magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(is20(&m.info_hash_v1, FROM_B32));
+            assert!(m.info_hash_v2.is_none());
+        }
+    }
+    match parse(b"magnet:?xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(is32(&m.info_hash_v2, FROM_BTMH));
+            assert!(is20(&m.info_hash_v1, FROM_TRUNC20));
+        }
+    }
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(is20(&m.info_hash_v1, FROM_HEX40));
+            assert!(is32(&m.info_hash_v2, FROM_BTMH));
+        }
+    }
+    match parse(b"magnet:?xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41&xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(is20(&m.info_hash_v1, FROM_HEX40));
+            assert!(is32(&m.info_hash_v2, FROM_BTMH));
+        }
+    }
+}
+
+/// The lengths. BEP 9's two spellings are exact -- "a total of 40 characters" and "the 32 character
+/// base32" -- so one character either way is not a hash, and RFC 4648 §3.3's padding is not either:
+/// §6 has no padding character, so a `=` is simply not one of the 32 symbols. A `btmh` value is 4 +
+/// 64 characters, the 64 hex of a sha2-256 with its `1220` prefix, so the wrong length refuses
+/// whatever the digits are (src/proto/ntx_magnet.c:73-77).
+#[test]
+fn a_hash_is_40_hex_or_32_base32_exactly() {
+    assert!(parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f901234567").is_none());
+    assert!(parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f90123456789").is_none());
+    assert!(parse(b"magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ23456").is_none());
+    assert!(parse(b"magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ2345678").is_none());
+    assert!(parse(b"magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ23456=").is_none());
+    assert!(parse(b"magnet:?xt=urn:btmh:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_none());
+    assert!(hex40(b"a1b2c3d4e5f60718293a4b5c6d7e8f901234567").is_none());
+    assert!(hex40(b"a1b2c3d4e5f60718293a4b5c6d7e8f90123456789").is_none());
+    assert!(base32_32(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ23456").is_none());
+    assert!(base32_32(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ2345678").is_none());
+    assert!(base32_32(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ23456=").is_none());
+    assert!(btmh_1220(b"12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b4").is_none());
+    assert!(btmh_1220(b"12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41a").is_none());
+}
+
+/// A character outside the alphabet: `g` is neither a hex digit nor one of §6's 32 symbols, and the
+/// multihash prefix is compared as bytes while the hex after it is folded -- `memcmp` at
+/// src/proto/ntx_magnet.c:74 against `hexval`'s three cases at :6-11, with `strncasecmp` at :111 folding
+/// the `urn:` label.
+#[test]
+fn a_character_outside_the_alphabet_refuses() {
+    assert!(parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f901234567g").is_none());
+    assert!(parse(b"magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ23456!").is_none());
+    assert!(parse(b"magnet:?xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3bz").is_none());
+    assert!(parse(b"magnet:?xt=urn:btmh:122A7d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41").is_none());
+    assert!(hex40(b"a1b2c3d4e5f60718293a4b5c6d7e8f901234567g").is_none());
+    assert!(base32_32(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ23456!").is_none());
+    assert!(btmh_1220(b"12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3bz").is_none());
+    assert!(btmh_1220(b"122A7d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41").is_none());
+    // Either case in either alphabet, and the urn label and the scheme in either case too.
+    assert!(is20(&hex40(b"A1B2C3D4E5F60718293A4B5C6D7E8F9012345678"), FROM_HEX40));
+    assert!(is20(&base32_32(b"abcdefghijklmnopqrstuvwxyz234567"), FROM_B32));
+    assert!(is32(&btmh_1220(BTMH), FROM_BTMH));
+    assert!(parse(b"MAGNET:?xt=URN:BTMH:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41").is_some());
+}
+
+/// RFC 3986 §2.1: an escape is a `%` and two hexadecimal digits, and nothing else is an escape.
+/// `%zz`, `%4` and a trailing `%` mean nothing, and §2.4 says the URI with one is invalid -- what
+/// this parser does with them. In an `xt` there is no value to read a hash out of, so the URI is
+/// refused; in a `dn`, `tr`, `ws` or `as` that parameter has no value, which is where the C differs
+/// (its `pct_decode` at src/proto/ntx_magnet.c:25-34 copies the three characters through) and why the
+/// three rows in `testdata/magnet.rt` are labelled.
+#[test]
+fn an_escape_is_a_percent_and_two_hex_digits() {
+    assert!(percent_decode(b"%zz").is_none());
+    assert!(percent_decode(b"a%4").is_none());
+    assert!(percent_decode(b"a%").is_none());
+    assert!(percent_decode(b"%").is_none());
+    assert!(percent_decode(b"%%41").is_none());
+    assert!(percent_decode(b"%zz") == None);
+    assert!(percent_decode(b"%41") == Some(Vec::from(b"A")));
+    assert!(percent_decode(b"%4a") == Some(Vec::from(b"J")));
+    assert!(percent_decode(b"%4A") == Some(Vec::from(b"J")));
+    assert!(percent_decode(b"%25") == Some(Vec::from(b"%")));
+    assert!(percent_decode(b"%20") == Some(Vec::from(b" ")));
+    // One bad `xt` refuses the URI even when another `xt` in it parsed fine
+    // (src/proto/ntx_magnet.c:111-120, test/t_magnet.c:206-221).
+    assert!(parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f90123456%zz").is_none());
+    assert!(parse(b"magnet:?xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41&xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345%zz").is_none());
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&dn=x%zz") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.display.is_none());
+        }
+    }
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&tr=a%zzb") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.trackers.len() == 0);
+        }
+    }
+}
+
+/// `+` is a space in `application/x-www-form-urlencoded`, the encoding BEP 9's examples use -- its
+/// `dn=The%20Matrix`, and test/t_magnet.c:82's `dn=Test+Torrent%20File` for `Test Torrent File`,
+/// which src/proto/ntx_magnet.c:34 is what makes true -- and `%2B` is the `+` that stayed a `+`,
+/// because in both parsers the escape is taken first. RFC 3986 says nothing about `+`, which is why
+/// the rule is attributed to the form encoding and not to the URI RFC.
+#[test]
+fn a_plus_is_a_space_and_percent_2b_is_a_plus() {
+    assert!(percent_decode(b"a+b") == Some(Vec::from(b"a b")));
+    assert!(percent_decode(b"a%2Bb") == Some(Vec::from(b"a+b")));
+    assert!(percent_decode(b"C%2B%2BT") == Some(Vec::from(b"C++T")));
+    assert!(percent_decode(b"Test+Torrent%20File") == Some(Vec::from(b"Test Torrent File")));
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&dn=a+b&ws=http%3A%2F%2Fx%2Fy%2Bz") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.display == Some(Vec::from(b"a b")));
+            assert!(m.webseeds.len() == 1);
+            assert!(&m.webseeds[0][..] == Vec::from(b"http://x/y+z"));
+        }
+    }
+}
+
+/// `&dn=` is a name of zero bytes and `&dn` is not a name at all: src/proto/ntx_magnet.c:104 reads a
+/// parameter only when its piece has an `=` in it, so the first sets `has_name` and the second does
+/// not. An empty announce is a value too -- BEP 9 puts no minimum on `tr` and this spec invents none
+/// -- so it is one tier of one empty announce rather than no tier. Empty pieces between the `&`s are
+/// parameters with no `=`, so they account for themselves and set nothing.
+#[test]
+fn an_empty_value_is_a_value_and_a_piece_without_an_equals_is_not() {
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&dn=") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.display == Some(Vec::new()));
+        }
+    }
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&dn") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.display.is_none());
+        }
+    }
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&tr=") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.trackers.len() == 1);
+            assert!(m.trackers[0].len() == 1);
+            assert!(m.trackers[0][0].len() == 0);
+        }
+    }
+    match parse(b"magnet:?&&xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&&") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(is20(&m.info_hash_v1, FROM_HEX40));
+            assert!(m.display.is_none());
+        }
+    }
+}
+
+/// One `xt` of each kind, never two of either: src/proto/ntx_magnet.c:112 and :118 refuse a duplicate
+/// and test/t_magnet.c:206-228 pins both. The fourth case is the one a first-wins parser gets wrong --
+/// a second `btih` after a `btmh` is refused even though the URI would have been a fine hybrid
+/// without it -- and the fifth, that two `btih`s of different lengths are still two `btih`s.
+#[test]
+fn an_xt_kind_never_comes_twice() {
+    assert!(parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_none());
+    assert!(parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&xt=urn:btih:0000000000000000000000000000000000000000").is_none());
+    assert!(parse(b"magnet:?xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41&xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41").is_none());
+    assert!(parse(b"magnet:?xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41&xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_none());
+    assert!(parse(b"magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_none());
+}
+
+/// An `xt` that is neither form refuses the whole URI, including when another `xt` in it parsed: BEP
+/// 9's "the value of the xt key ... must be" one of the two, over src/proto/ntx_magnet.c:111-120's
+/// `return -1`. A `magnet:` URI with no `xt`, no `?`, or the wrong scheme has no hash either; the
+/// scheme itself reads in either case, as the `strncasecmp` at :94 reads it.
+#[test]
+fn an_xt_that_is_neither_form_refuses_the_uri() {
+    assert!(parse(b"magnet:?xt=urn:foo:bar").is_none());
+    assert!(parse(b"magnet:?xt=hello").is_none());
+    assert!(parse(b"magnet:?xt=").is_none());
+    assert!(parse(b"magnet:?xt").is_none());
+    assert!(parse(b"magnet:?xt=urn:btih:tooshort&dn=x").is_none());
+    assert!(parse(b"magnet:?xt=urn:btmh:1200a1b2c3d4e5f60718293a4b5c6d7e8f9012345678a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_none());
+    assert!(parse(b"magnet:?xt=urn:btmh:1210a1b2c3d4e5f60718293a4b5c6d7e8f9012345678a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_none());
+    assert!(parse(b"magnet:?xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41&xt=urn:foo:bar").is_none());
+    assert!(parse(b"magnet:?xt=urn:foo:bar&xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_none());
+    assert!(parse(b"magnet:?dn=NoHash&tr=http%3A%2F%2Fx").is_none());
+    assert!(parse(b"magnet:?").is_none());
+    assert!(parse(b"magnet:?&&").is_none());
+    assert!(parse(b"magnet:xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_none());
+    assert!(parse(b"http://x/?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_none());
+    assert!(parse(b"magnet").is_none());
+    assert!(parse(b"").is_none());
+    assert!(parse(b"MAGNET:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_some());
+    assert!(parse(b"MaGnEt:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_some());
+    // A `?` inside a value is a byte of the value, not the start of a second query: the query begins
+    // at the first `?` after the scheme (src/proto/ntx_magnet.c:96).
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&dn=a%3Fb") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.display == Some(Vec::from(b"a?b")));
+        }
+    }
+}
+
+/// BEP 9's "multiple tr entries", the C's dedup at src/proto/ntx_magnet.c:132-134, `ws` and `as`
+/// first-wins (src/proto/ntx_magnet.c:122-126, :136-145), and the seed list as `[ws] ++ [as]` whatever
+/// order they arrived in -- docs/protocol.md's "If there is no `ws`, `as` is used as the web seed"
+/// over the one list the pinned struct has room for. The last case is the C's buffer limit rather than
+/// a rule: its `trackers[32][512]` (src/proto/ntx_magnet.h:11) stops at 32 announces, and this spec
+/// counts all 40, which is the labelled `c-tracker-cap` row.
+#[test]
+fn many_announces_one_name_and_the_seeds_in_order() {
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&tr=http%3A%2F%2Fa&tr=http%3A%2F%2Fa&tr=udp%3A%2F%2Fb&dn=one&dn=two&ws=http%3A%2F%2Fw2&ws=http%3A%2F%2Fw1&as=http%3A%2F%2Fa2&as=http%3A%2F%2Fa1") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.trackers.len() == 1);
+            assert!(m.trackers[0].len() == 2);
+            assert!(&m.trackers[0][0][..] == Vec::from(b"http://a"));
+            assert!(&m.trackers[0][1][..] == Vec::from(b"udp://b"));
+            assert!(m.display == Some(Vec::from(b"one")));
+            assert!(m.webseeds.len() == 2);
+            assert!(&m.webseeds[0][..] == Vec::from(b"http://w2"));
+            assert!(&m.webseeds[1][..] == Vec::from(b"http://a2"));
+        }
+    }
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&as=http%3A%2F%2Falt-only.example.com%2Ffile") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.webseeds.len() == 1);
+            assert!(&m.webseeds[0][..] == Vec::from(b"http://alt-only.example.com/file"));
+        }
+    }
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&as=http%3A%2F%2Falt&ws=http%3A%2F%2Fws") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.webseeds.len() == 2);
+            assert!(&m.webseeds[0][..] == Vec::from(b"http://ws"));
+            assert!(&m.webseeds[1][..] == Vec::from(b"http://alt"));
+        }
+    }
+    match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&tr=http://t0.example.com/announce&tr=http://t1.example.com/announce&tr=http://t2.example.com/announce&tr=http://t3.example.com/announce&tr=http://t4.example.com/announce&tr=http://t5.example.com/announce&tr=http://t6.example.com/announce&tr=http://t7.example.com/announce&tr=http://t8.example.com/announce&tr=http://t9.example.com/announce&tr=http://t10.example.com/announce&tr=http://t11.example.com/announce&tr=http://t12.example.com/announce&tr=http://t13.example.com/announce&tr=http://t14.example.com/announce&tr=http://t15.example.com/announce&tr=http://t16.example.com/announce&tr=http://t17.example.com/announce&tr=http://t18.example.com/announce&tr=http://t19.example.com/announce&tr=http://t20.example.com/announce&tr=http://t21.example.com/announce&tr=http://t22.example.com/announce&tr=http://t23.example.com/announce&tr=http://t24.example.com/announce&tr=http://t25.example.com/announce&tr=http://t26.example.com/announce&tr=http://t27.example.com/announce&tr=http://t28.example.com/announce&tr=http://t29.example.com/announce&tr=http://t30.example.com/announce&tr=http://t31.example.com/announce&tr=http://t32.example.com/announce&tr=http://t33.example.com/announce&tr=http://t34.example.com/announce&tr=http://t35.example.com/announce&tr=http://t36.example.com/announce&tr=http://t37.example.com/announce&tr=http://t38.example.com/announce&tr=http://t39.example.com/announce") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(m.trackers.len() == 1);
+            assert!(m.trackers[0].len() == 40);
+            assert!(&m.trackers[0][0][..] == Vec::from(b"http://t0.example.com/announce"));
+            assert!(&m.trackers[0][39][..] == Vec::from(b"http://t39.example.com/announce"));
+        }
+    }
+}
+
+/// The round trip: each accepted URI, respelled from the fields `parse` answered, parses again to the
+/// same five fields. The respelling escapes every byte outside RFC 3986 §2.3's unreserved set, so the
+/// reserved bytes a value can hold (`%`, `+`, `&`, `=`, `?`, `#`, `/`) go back out as they came in --
+/// `b-roundtrip` is the row that pins that -- and each hash leaves as 40 hex or as `1220` plus 64 hex,
+/// whichever form its row's hash arrived in.
+#[test]
+fn respelling_what_parse_answered_parses_to_the_same_magnet() {
+    for kat in MAGNET_KATS {
+        if !kat.accept {
+            continue;
+        }
+        let mut again: Vec<u8> = Vec::from(b"magnet:?xt=");
+        if kat.has_v2 {
+            again.extend_from_slice(b"urn:btmh:1220");
+            again.extend_from_slice(&hex_of(kat.v2)[..]);
+            if kat.has_v1 {
+                again.extend_from_slice(b"&xt=urn:btih:");
+                again.extend_from_slice(&hex_of(kat.v1)[..]);
+            }
+        } else {
+            again.extend_from_slice(b"urn:btih:");
+            again.extend_from_slice(&hex_of(kat.v1)[..]);
+        }
+        if kat.has_display {
+            again.extend_from_slice(b"&dn=");
+            again.extend_from_slice(&escape(kat.display)[..]);
+        }
+        for t in kat.trackers {
+            again.extend_from_slice(b"&tr=");
+            again.extend_from_slice(&escape(t)[..]);
+        }
+        // `[ws] ++ [as]`, so the first seed is a `ws` and the second an `as`. No row has a third: the
+        // C has one `webseed` and one `alt_source` (src/proto/ntx_magnet.h:13-14) and the spec has one
+        // of each to put in the list.
+        assert!(kat.webseeds.len() <= 2);
+        if 0 < kat.webseeds.len() {
+            again.extend_from_slice(b"&ws=");
+            again.extend_from_slice(&escape(kat.webseeds[0])[..]);
+        }
+        if 1 < kat.webseeds.len() {
+            again.extend_from_slice(b"&as=");
+            again.extend_from_slice(&escape(kat.webseeds[1])[..]);
+        }
+        match parse(&again[..]) {
+            None => {
+                // Every field is spelled in a form the parser accepts, so this is not a row the
+                // respelling made refuse: it is a field that cannot be written back down.
+                assert!(false);
+            }
+            Some(m) => {
+                match &m.info_hash_v1 {
+                    None => {
+                        assert!(!kat.has_v1);
+                    }
+                    Some(h) => {
+                        assert!(kat.has_v1);
+                        assert!(&h[..] == kat.v1);
+                    }
+                }
+                match &m.info_hash_v2 {
+                    None => {
+                        assert!(!kat.has_v2);
+                    }
+                    Some(h) => {
+                        assert!(kat.has_v2);
+                        assert!(&h[..] == kat.v2);
+                    }
+                }
+                match &m.display {
+                    None => {
+                        assert!(!kat.has_display);
+                    }
+                    Some(d) => {
+                        assert!(kat.has_display);
+                        assert!(&d[..] == kat.display);
+                    }
+                }
+                if kat.has_tier {
+                    assert!(m.trackers.len() == 1);
+                    assert!(&m.trackers[0][..] == want_list(kat.trackers));
+                } else {
+                    assert!(m.trackers.len() == 0);
+                }
+                assert!(&m.webseeds[..] == want_list(kat.webseeds));
+            }
+        }
+    }
+}
+
+/// The three spellings of one info-hash are one `Magnet`: BEP 9's 40 hex, BEP 9's 32 characters of
+/// base 32, and the legacy label-free form src/proto/ntx_magnet.c:41 leaves unlabelled.
+/// `B32_OF_HEX40` is RFC 4648 §6's encoding of `HEX40`'s own 20 octets, so the second and third
+/// blocks say the same hash arrived by both alphabets.
+#[test]
+fn the_three_spellings_of_one_infohash_agree() {
+    assert!(is20(&hex40(HEX40), FROM_HEX40));
+    assert!(is20(&base32_32(B32_OF_HEX40), FROM_HEX40));
+    assert!(is20(&base32_32(B32_32), FROM_B32));
+    assert!(is32(&btmh_1220(BTMH), FROM_BTMH));
+    match parse(b"magnet:?xt=a1b2c3d4e5f60718293a4b5c6d7e8f9012345678") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(is20(&m.info_hash_v1, FROM_HEX40));
+        }
+    }
+    match parse(b"magnet:?xt=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(is20(&m.info_hash_v1, FROM_B32));
+        }
+    }
+    match parse(b"magnet:?xt=UGZMHVHF6YDRQKJ2JNOG27UPSAJDIVTY") {
+        None => {
+            assert!(false);
+        }
+        Some(m) => {
+            assert!(is20(&m.info_hash_v1, FROM_HEX40));
+        }
+    }
+    // The two alphabets overlap: `2` to `7` are hex digits and §6's six digits both. Forty of them
+    // are 40 characters, so the hex reading takes them (src/proto/ntx_magnet.c:43 before :52) and the
+    // octets are `0x22` twenty times. Thirty-two of them are a base-32 value instead: 160 bits of
+    // `11010`, i.e. `0xd6b5ad6b5a` four times over. Thirty-two `A`s are §6's zero, the all-zero hash.
+    assert!(parse(b"magnet:?xt=urn:btih:2222222222222222222222222222222222222222").is_some());
+    assert!(is20(&hex40(b"2222222222222222222222222222222222222222"), &[0x22u8; 20]));
+    assert!(base32_32(b"22222222222222222222222222222222") == Some([
+        0xd6, 0xb5, 0xad, 0x6b, 0x5a, 0xd6, 0xb5, 0xad, 0x6b, 0x5a, 0xd6, 0xb5, 0xad, 0x6b, 0x5a,
+        0xd6, 0xb5, 0xad, 0x6b, 0x5a,
+    ]));
+    assert!(base32_32(b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == Some([0u8; 20]));
+}
+
+// --- the test's own spelling helpers -----------------------------------------
+//
+// Not part of the crate's API, and deliberately not in `src/lib.rt`: a known-answer file is a list of
+// bytes, so writing one back down needs a hex encoder and a percent-encoder of its own. Putting them
+// in the crate would make them something to prove that no caller of the crate asks for.
+
+fn hex_of(bs: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for i in 0..bs.len() {
+        let b = bs[i] as usize;
+        out.push(digit(b >> 4));
+        out.push(digit(b & 0xf));
+    }
+    out
+}
+
+/// RFC 3986 §2.3's unreserved set -- `ALPHA / DIGIT / "-" / "." / "_" / "~"` -- is the only thing that
+/// survives unescaped, so nothing in a respelled value can be mistaken for a delimiter. Escape digits
+/// upper case, which RFC 3986 §6.1.2.1 prefers.
+fn escape(bs: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for i in 0..bs.len() {
+        let b = bs[i];
+        let unreserved = (0x61 <= b && b <= 0x7a)
+            || (0x41 <= b && b <= 0x5a)
+            || (0x30 <= b && b <= 0x39)
+            || b == 0x2d
+            || b == 0x2e
+            || b == 0x5f
+            || b == 0x7e;
+        if unreserved {
+            out.push(b);
+        } else {
+            out.push(0x25);
+            out.push(digit((b as usize) >> 4));
+            out.push(digit((b as usize) & 0xf));
+        }
+    }
+    out
+}
+
+const DIGITS: &[u8] = b"0123456789ABCDEF";
+
+/// The `n`th hex digit, upper case. A table rather than arithmetic, and `get` rather than an index:
+/// `DIGITS[n]` would owe a bound on `n`, and this is a test helper, not a function worth a proof.
+fn digit(n: usize) -> u8 {
+    match DIGITS.get(n) {
+        None => 0x3f,
+        Some(d) => *d,
+    }
+}
+
+/// A `btih` field against the octets it owes. The struct keeps the two hashes in arrays and the rows
+/// keep them as slices, and Rattle will not move an array out of a `Some`, so the field is opened and
+/// its bytes compared -- which is also what makes a `Some` of the wrong length fail rather than
+/// quietly pass.
+fn is20(field: &Option<[u8; 20]>, want: &[u8]) -> bool {
+    match field {
+        None => false,
+        Some(h) => &h[..] == want,
+    }
+}
+
+fn is32(field: &Option<[u8; 32]>, want: &[u8]) -> bool {
+    match field {
+        None => false,
+        Some(h) => &h[..] == want,
+    }
+}
+
+/// The rows' announce and web-seed lists, as the owned lists a `Magnet` holds.
+fn want_list(want: &[&[u8]]) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for b in want {
+        out.push(Vec::from(*b));
+    }
+    out
+}

@@ -43,7 +43,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, replace, replace
 from pathlib import Path
 from typing import Callable
 
@@ -3459,6 +3459,823 @@ def check_bencode(repo: Path, rt: Path) -> int:
     return 1 if fails else 0
 
 
+# --- magnet -------------------------------------------------------------------
+#
+# BEP 9's `magnet:` URI, read off the specification text and never off
+# src/proto/ntx_magnet.c. BEP 9's section "magnet URI format" is what the shapes come from: `xt` is
+# mandatory, its value is `urn:btih:` + "hex encoded, for a total of 40 characters" or "the 32
+# character base32 encoded info-hash", `dn` is the name, and "multiple tr entries" are allowed.
+# `btmh` and the `1220` prefix are not in BEP 9 and are not in BEP 52 either -- this tool fetched
+# BEP 52 and it names neither `magnet:` nor `btmh` nor `1220` -- so that shape is cited to
+# docs/protocol.md and to the C's own header, and is called out as client convention below.
+#
+# Three opinions per row, each named for what it is:
+#
+#   c         the compiled C. `ntx_magnet_parse` from src/proto/ntx_magnet.c, driven by
+#             MAGNET_DRIVER_C below: the verdict and a projection of the whole `ntx_magnet` it
+#             filled (`v1=..;v2=..;dn=..;tr=..,..;ws=..,..`, `-` where a field was not set).
+#   descent `py_magnet`, one pass over the pieces as BEP 9's prose reads, with RFC 3986's rule
+#             that an escape is three characters with two hexadecimal digits and anything else
+#             is not an escape at all.
+#   fold    `py_magnet_fold`, a transcription of rattle/crates/ntx_magnet/specs/Lib.antt's folds
+#             (`params_of`, `xt_values`, `count_v1`, `v1_first`, `tr_fold`, `parsable`), written
+#             from the spec and not from the C, so the row's expected `Magnet` is the one the
+#             proved `parse` owes. `--check` re-derives every row with this one and the C again.
+#
+# `agree_magnet` is the gate: any two that differ stop the tool with the URI's bytes and all three
+# verdicts printed. The rows where the C legitimately differs are labelled, in `c_divergence`,
+# with the line of C that says why: the C's `pct_decode` copies an undecodable escape through
+# (src/proto/ntx_magnet.c:25-34) where RFC 3986 §2.1 has no such escape, and its
+# `trackers[32][512]`/`name[512]` (src/proto/ntx_magnet.h:10-11) are buffers, not rules. Those rows
+# say so above themselves in the generated file, and a label that stops being true is an error.
+
+MAGNET_DIR = REPO_ROOT / "src" / "proto"
+BEP52_DIR = REPO_ROOT / "test" / "vectors" / "bep52"
+
+# The pinned struct's five answers, mirrored: `testdata` cannot name `Magnet` (the build graph has
+# `ntx_magnet` depending on `testdata`), so the test converts this shape and compares field by
+# field. `has_*` is what separates `None` from `Some([])`: `dn=` decodes to the empty name, which is
+# a value, and no `dn=` at all is not. `trackers` is the one tier the C's flat list ever fills and
+# `has_tier` says whether there is one, which is `trackers_of`'s `[]` versus `[ tr_values ps ]`.
+MAGNET_ROW_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct MagnetKat { pub name: &'static [u8], pub uri: &'static [u8], pub accept: bool,"
+    " pub has_v1: bool, pub v1: &'static [u8], pub has_v2: bool, pub v2: &'static [u8],"
+    " pub has_display: bool, pub display: &'static [u8], pub has_tier: bool,"
+    " pub trackers: &'static [&'static [u8]], pub webseeds: &'static [&'static [u8]],"
+    " pub c_divergence: &'static [u8] }"
+)
+
+@dataclass(frozen=True)
+class MagnetRow:
+    """One row: the URI, and what the spec says a `Magnet` for it holds.
+
+    `value` is `(v1, v2, display, trackers, webseeds)`, each hash and name `bytes` or `None`, the
+    two lists of `bytes`; `None` for the whole tuple when the URI is refused. It comes from
+    `py_magnet_fold`, the spec transcription."""
+
+    name: str
+    uri: bytes
+    origin: str
+    value: tuple | None
+    c_line: str = ""
+    c_divergence: str = ""
+
+MAGNET_SCHEME, QUESTION, AMP, EQUALS, PERCENT, PLUS = b"magnet:", 0x3f, 0x26, 0x3d, 0x25, 0x2b
+XT, DN, TR, WS, AS = b"xt", b"dn", b"tr", b"ws", b"as"
+URN_BTIH, URN_BTMH = b"urn:btih:", b"urn:btmh:"
+
+# --- the two Python opinions --------------------------------------------------
+
+def py_hex_digit(c: int) -> int | None:
+    """RFC 4648 §8's hex digits, upper and lower (BEP 9 spells the hash lower case, the C's
+    `hexval` accepts both, src/proto/ntx_magnet.c:6-11)."""
+    if 0x30 <= c <= 0x39:
+        return c - 0x30
+    if 0x61 <= c <= 0x66:
+        return c - 0x61 + 10
+    if 0x41 <= c <= 0x46:
+        return c - 0x41 + 10
+    return None
+
+def py_b32_value(c: int) -> int | None:
+    """RFC 4648 §6 Table 3, and the case-insensitivity §3.1's canonical-text rule leaves the
+    decoder with (the C's `b32val` folds lower to upper, src/proto/ntx_magnet.c:13-17)."""
+    if 0x61 <= c <= 0x7a:
+        c = c - 0x61 + 0x41
+    if 0x41 <= c <= 0x5a:
+        return c - 0x41
+    if 0x32 <= c <= 0x37:
+        return c - 0x32 + 26
+    return None
+
+def py_percent_decode(raw: bytes) -> bytes | None:
+    """RFC 3986 §2.1's pct-decoded triplets, plus `application/x-www-form-urlencoded`'s `+` for a
+    space (BEP 9's examples use it: `dn=The%20Matrix`, and `dn=C+-+T` for `C + T`). An escape is an
+    escape exactly when two hexadecimal digits follow the `%`; `%zz`, `%4` and a trailing `%` are
+    not an escape and this refuses them, which is RFC 3986 §2.4's "the URI must be considered
+    invalid". The C instead copies those three characters through (src/proto/ntx_magnet.c:25-34);
+    the rows where that shows are labelled."""
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        c = raw[i]
+        if c == PERCENT:
+            if i + 2 >= len(raw):
+                return None
+            hi, lo = py_hex_digit(raw[i + 1]), py_hex_digit(raw[i + 2])
+            if hi is None or lo is None:
+                return None
+            out.append(hi * 16 + lo)
+            i += 3
+            continue
+        out.append(0x20 if c == PLUS else c)
+        i += 1
+    return bytes(out)
+
+def py_hex_pairs(s: bytes) -> bytes | None:
+    """Two characters per octet, high nibble first; an odd length or a non-digit refuses."""
+    if len(s) % 2:
+        return None
+    out = bytearray()
+    for i in range(0, len(s), 2):
+        hi, lo = py_hex_digit(s[i]), py_hex_digit(s[i + 1])
+        if hi is None or lo is None:
+            return None
+        out.append(hi * 16 + lo)
+    return bytes(out)
+
+def py_hex40_of(s: bytes) -> bytes | None:
+    """BEP 9's "hex encoded, for a total of 40 characters"."""
+    return py_hex_pairs(s) if len(s) == 40 else None
+
+def py_btmh_1220_of(s: bytes) -> bytes | None:
+    """The multihash spelling docs/protocol.md gives: `12` (sha2-256) `20` (32 octets) then 64 hex
+    characters. The prefix is compared case-sensitively, as the C's `memcmp` does
+    (src/proto/ntx_magnet.c:74)."""
+    if len(s) != 68 or s[:4] != b"1220":
+        return None
+    return py_hex_pairs(s[4:])
+
+def py_base32_32_of(s: bytes) -> bytes | None:
+    """BEP 9's "32 character base32 encoded info-hash": §6's alphabet, 32 characters, eight of them
+    to a 40-bit group and five octets out of each group, four groups left to right. §3.3's padding
+    rules are not in play: a `=` is not one of §6's 32 symbols, so a padded value is simply not 32
+    characters of the alphabet."""
+    if len(s) != 32:
+        return None
+    acc = 0
+    for c in s:
+        d = py_b32_value(c)
+        if d is None:
+            return None
+        acc = acc * 32 + d
+    # The 160 bits the 32 characters name, read out eight bits at a time from the top: the same
+    # twenty octets as four groups of eight characters, each group's five octets most significant
+    # first, which is what specs/Lib.antt's `groups_bytes`/`groups_of` concatenate.
+    return bytes((acc >> shift & 0xFF) for shift in range(152, -8, -8))
+
+def py_xt_v1_of_value(v: bytes) -> bytes | None:
+    """BEP 9's v1 value: the `urn:btih:` label optional (the C's `strncasecmp` then falls through
+    to the bare hash, src/proto/ntx_magnet.c:41), 40 hex tried before 32 base 32 (:43 before :52)."""
+    if v[:9].lower() == URN_BTMH:
+        return None
+    body = v[9:] if v[:9].lower() == URN_BTIH else v
+    return py_hex40_of(body) if py_hex40_of(body) is not None else py_base32_32_of(body)
+
+def py_xt_v2_of_value(v: bytes) -> bytes | None:
+    if v[:9].lower() != URN_BTMH:
+        return None
+    return py_btmh_1220_of(v[9:])
+
+def py_magnet(uri: bytes) -> tuple | None:
+    """BEP 9's "magnet URI format", one pass: the scheme, then `?`, then `&`-separated parameters
+    of `key=value`, `xt` required and every `xt` naming a hash, `dn`/`ws`/`as` first-wins and
+    `tr` allowed to repeat. Written from the specification's sentences."""
+    if len(uri) < 7 or uri[:7].lower() != MAGNET_SCHEME:
+        return None
+    at = uri.find(b"?", 7)
+    if at < 0:
+        return None
+    v1: bytes | None = None
+    v2: bytes | None = None
+    dn: bytes | None = None
+    ws: bytes | None = None
+    alt: bytes | None = None
+    trs: list[bytes] = []
+    got_v1 = got_v2 = got_dn = got_ws = got_as = False
+    for piece in uri[at + 1:].split(b"&"):
+        key, sep, raw = piece.partition(b"=")
+        if not sep or len(key) != 2:
+            continue
+        if key == XT:
+            dec = py_percent_decode(raw)
+            if dec is None:
+                return None  # no decoded value to read a hash out of
+            if dec[:9].lower() == URN_BTMH:
+                if got_v2:
+                    return None
+                got_v2 = True
+                v2 = py_btmh_1220_of(dec[9:])
+                if v2 is None:
+                    return None
+            else:
+                if got_v1:
+                    return None
+                got_v1 = True
+                v1 = py_xt_v1_of_value(dec)
+                if v1 is None:
+                    return None
+        elif key == DN and not got_dn:
+            got_dn = True
+            dn = py_percent_decode(raw)
+        elif key == WS and not got_ws:
+            got_ws = True
+            ws = py_percent_decode(raw)
+        elif key == AS and not got_as:
+            got_as = True
+            alt = py_percent_decode(raw)
+        elif key == TR:
+            dec = py_percent_decode(raw)
+            if dec is not None and dec not in trs:
+                trs.append(dec)
+    if not got_v1 and not got_v2:
+        return None
+    if v1 is None and v2 is not None:
+        v1 = v2[:20]  # docs/protocol.md: the announce and handshake want a 20-byte id
+    seeds = [s for s in (ws, alt) if s is not None]
+    return (v1, v2, dn, trs, seeds)
+
+# --- the third opinion: the spec's own folds ---------------------------------
+
+def py_split_amp(q: bytes) -> tuple:
+    """`split_amp q [] []`: the pieces between the `&`s, empties kept, in order -- a loop over the
+    same two accumulators the spec's walk carries, so `a&&b` is three pieces and `""` is one."""
+    out: list[bytes] = []
+    cur = bytearray()
+    for c in q:
+        if c == AMP:
+            out.append(bytes(cur))
+            cur = bytearray()
+        else:
+            cur.append(c)
+    out.append(bytes(cur))
+    return tuple(out)
+
+def py_params_of(q: bytes) -> tuple:
+    """`params_of`: the pieces between the `&`s, empties kept, each one `(key, raw)` with `raw`
+    `None` when the piece had no `=` at all."""
+    ps = []
+    for piece in py_split_amp(q):
+        at = piece.find(b"=")
+        ps.append((piece, None) if at < 0 else (piece[:at], piece[at + 1:]))
+    return tuple(ps)
+
+def py_param_is(key: bytes, p: tuple) -> bool:
+    return p[0] == key and p[1] is not None
+
+def py_value_decoded(p: tuple) -> bytes | None:
+    return None if p[1] is None else py_percent_decode(p[1])
+
+def py_xt_value(p: tuple) -> bytes | None:
+    return py_value_decoded(p) if py_param_is(XT, p) else None
+
+def py_xt_values(ps: tuple) -> tuple:
+    return tuple(v for v in (py_xt_value(p) for p in ps) if v is not None)
+
+def py_xt_parses_value(v: bytes) -> bool:
+    return py_xt_v1_of_value(v) is not None or py_xt_v2_of_value(v) is not None
+
+def py_xt_ok(p: tuple) -> bool:
+    if not py_param_is(XT, p):
+        return True
+    return py_value_decoded(p) is not None
+
+def py_count(ps: tuple, kind: str) -> int:
+    n = 0
+    for p in ps:
+        v = py_xt_value(p)
+        if v is None:
+            continue
+        if kind == "v1" and v[:9].lower() != URN_BTMH:
+            n += 1
+        if kind == "v2" and v[:9].lower() == URN_BTMH:
+            n += 1
+    return n
+
+def py_first(ps: tuple, kind: str) -> bytes | None:
+    for p in ps:
+        v = py_xt_value(p)
+        if v is None:
+            continue
+        is_btmh = v[:9].lower() == URN_BTMH
+        if kind == "v1" and not is_btmh:
+            h = py_xt_v1_of_value(v)
+            if h is not None:
+                return h
+        if kind == "v2" and is_btmh:
+            h = py_xt_v2_of_value(v)
+            if h is not None:
+                return h
+    return None
+
+def py_keep_once(acc: tuple, v: bytes) -> tuple:
+    return acc if v in acc else acc + (v,)
+
+def py_tr_values(ps: tuple) -> tuple:
+    acc: tuple = ()
+    for p in ps:
+        if not py_param_is(TR, p):
+            continue
+        v = py_value_decoded(p)
+        if v is not None:
+            acc = py_keep_once(acc, v)
+    return acc
+
+def py_first_decoded(ps: tuple, key: bytes) -> bytes | None:
+    """The first parameter called `key`, first-wins even when its value will not decode -- the
+    C sets its `has_name`/`has_webseed`/`has_alt_source` flag either way -- and then that raw
+    value decoded, `None` when there is no such parameter or its bytes refuse."""
+    for p in ps:
+        if py_param_is(key, p):
+            return py_value_decoded(p)
+    return None
+
+def py_good_query(ps: tuple) -> bool:
+    values = py_xt_values(ps)
+    xt_is_good = (all(py_xt_parses_value(v) for v in values)
+                  and py_count(ps, "v1") <= 1 and py_count(ps, "v2") <= 1)
+    return all(py_xt_ok(p) for p in ps) and len(values) > 0 and xt_is_good
+
+def py_parsable(uri: bytes) -> bool:
+    """`parsable`: the C's whole-buffer question -- a `magnet:` scheme, a `?`, and a query whose
+    `xt`s are one hash of each kind at most. `parse` answers `None` exactly when this is false."""
+    if len(uri) < 7 or uri[:7].lower() != MAGNET_SCHEME:
+        return False
+    rest = uri[7:]
+    at = rest.find(b"?")
+    if at < 0:
+        return False
+    return py_good_query(py_params_of(rest[at + 1:]))
+
+def py_magnet_fold(uri: bytes) -> tuple | None:
+    """`specs/Lib.antt`'s answers, spelled out: `parsable` decides the verdict and the five fields
+    are `v1_of_query`, `v2_of_query`, `display_of_query`, `trackers_of_query` and
+    `webseeds_of_query`. Nothing here looks at how the C walks the URI."""
+    if not py_parsable(uri):
+        return None
+    at = uri[7:].find(b"?")
+    ps = py_params_of(uri[7:][at + 1:])
+    v1, v2 = py_first(ps, "v1"), py_first(ps, "v2")
+    if v1 is None and v2 is not None:
+        v1 = v2[:20]
+    trs = list(py_tr_values(ps))
+    seeds = [s for s in (py_first_decoded(ps, WS), py_first_decoded(ps, AS)) if s is not None]
+    return (v1, v2, py_first_decoded(ps, DN), trs, seeds)
+
+def py_magnet_projection(v: tuple | None) -> str:
+    """One line per row, and the same line the C driver prints: `-` for a field that was not set,
+    hex for one that was, comma-separated lists for the announce and web-seed lists."""
+    if v is None:
+        return "-"
+    v1, v2, dn, trs, seeds = v
+    return "v1=%s;v2=%s;dn=%s;tr=%s;ws=%s" % (
+        v1.hex() if v1 is not None else "-",
+        v2.hex() if v2 is not None else "-",
+        dn.hex() if dn is not None else "-",
+        ",".join(t.hex() for t in trs),
+        ",".join(s.hex() for s in seeds),
+    )
+
+# --- the compiled C, asked ----------------------------------------------------
+
+MAGNET_DRIVER_C = r"""
+/* Written by gen_vectors.py into a throwaway file; src/ is read-only.
+ *
+ * One row per stdin line: the URI as hex. Prints `reject`, or `ok` and a projection of the whole
+ * ntx_magnet: v1, v2 (`-` when has_v2 is 0), the name (`-` when has_name is 0), the announce list
+ * in the order the C kept it, and the web seeds as [webseed] then [alt_source]. `-` never comes out
+ * of put_hex, so the two opinions and the C render the same field the same way. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ntx_magnet.h"
+
+static void put_hex(const unsigned char *p, size_t n) {
+  for (size_t i = 0; i < n; i++) printf("%02x", p[i]);
+}
+
+static size_t unhex(const char *s, unsigned char *out, size_t cap) {
+  size_t n = 0;
+  for (size_t i = 0; s[i] && s[i + 1]; i += 2) {
+    if (n >= cap) break;
+    char pair[3] = {s[i], s[i + 1], 0};
+    out[n++] = (unsigned char) strtoul(pair, NULL, 16);
+  }
+  return n;
+}
+
+int main(void) {
+  char *line = NULL;
+  size_t cap = 0;
+  ssize_t len;
+  while ((len = getline(&line, &cap, stdin)) != -1) {
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+    if (len == 0) { printf("reject\n"); continue; }
+    size_t want = strlen(line) / 2;
+    unsigned char *buf = (unsigned char *) malloc(2 * want + 2);
+    size_t n = unhex(line, buf, want);
+    buf[n] = 0;
+    ntx_magnet m;
+    if (ntx_magnet_parse((const char *) buf, &m) != 0) {
+      printf("reject\n");
+      free(buf);
+      continue;
+    }
+    printf("ok\tv1=");
+    put_hex(m.info_hash, 20);
+    printf(";v2=");
+    if (m.has_v2) put_hex(m.ih_v2, 32); else putchar('-');
+    printf(";dn=");
+    if (m.has_name) {
+      for (size_t i = 0; m.name[i] != 0; i++) printf("%02x", (unsigned char) m.name[i]);
+    } else putchar('-');
+    printf(";tr=");
+    for (int i = 0; i < m.n_trackers; i++) {
+      if (i) putchar(',');
+      put_hex((const unsigned char *) m.trackers[i], strlen(m.trackers[i]));
+    }
+    printf(";ws=");
+    {
+      int first = 1;
+      if (m.has_webseed) {
+        put_hex((const unsigned char *) m.webseed, strlen(m.webseed));
+        first = 0;
+      }
+      if (m.has_alt_source) {
+        if (!first) putchar(',');
+        put_hex((const unsigned char *) m.alt_source, strlen(m.alt_source));
+      }
+    }
+    putchar('\n');
+    free(buf);
+  }
+  free(line);
+  return 0;
+}
+"""
+
+def cc_magnet(rows: list[MagnetRow]) -> list[str]:
+    """One driver run for every row, as raw tab-separated lines in row order."""
+    lines = [r.uri.hex() for r in rows]
+    out = _cc_run(MAGNET_DRIVER_C, ["ntx_magnet.c"], lines, root=MAGNET_DIR)
+    out = [ln for ln in out if ln.strip()]
+    if len(out) != len(rows):
+        sys.exit(f"error: the magnet driver answered {len(out)} rows for {len(rows)}")
+    return out
+
+# The C's two buffer limits, quoted once because three rows name them.
+MAGNET_CAP_TRACKERS = ("the C's ntx_magnet.h:11 char trackers[32][512]: it stops at 32 announces"
+                       " (src/proto/ntx_magnet.c:130) and at 511 bytes each; this spec has no cap")
+MAGNET_CAP_NAME = ("the C's ntx_magnet.h:10 char name[512]: pct_decode stops at 511 bytes"
+                   " (src/proto/ntx_magnet.c:23); this spec keeps the whole value")
+MAGNET_PCT_LITERAL = ("the C's pct_decode copies an escape it cannot read straight through"
+                      " (src/proto/ntx_magnet.c:25-34); RFC 3986 §2.1 has no such escape, so this"
+                      " spec has no decoded value for that parameter")
+
+def agree_magnet(row: MagnetRow, c_line: str) -> None:
+    """The three opinions on one URI, or the tool stops with the URI's bytes and every verdict."""
+    descent = py_magnet_projection(py_magnet(row.uri))
+    fold = py_magnet_projection(py_magnet_fold(row.uri))
+    want = py_magnet_projection(row.value)
+    for label, said in (("descent", descent), ("fold", fold)):
+        if said != want:
+            sys.exit(
+                f"error: {row.name} ({row.uri!r}): {label} says {said!r}, the agreed value is"
+                f" {want!r}\n  descent {descent}\n  fold    {fold}"
+            )
+    parts = c_line.split("\t")
+    c_said = parts[1] if parts[0] == "ok" else "-"
+    differs = (parts[0] == "ok") != (row.value is not None) or c_said != want
+    if differs and not row.c_divergence:
+        sys.exit(
+            f"error: {row.name} ({row.uri!r}): the C says {c_line!r}, the spec says {want!r}, and"
+            f" the row explains nothing"
+        )
+    if not differs and row.c_divergence:
+        sys.exit(
+            f"error: {row.name} ({row.uri!r}): labelled a C divergence ({row.c_divergence!r}) and"
+            f" yet the C now agrees with the spec ({c_line!r})"
+        )
+
+# --- the rows -----------------------------------------------------------------
+
+MAGNET_HEX40 = b"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+MAGNET_B32 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+MAGNET_BTMH = b"1220" + b"7d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41"
+
+def manifest_magnets(path: Path) -> list[tuple[str, bytes]]:
+    """The `magnet:` lines of a bep52 fixture's manifest, as (key, URI): the C's own
+    test/t_magnet.c reads the same two lines out of the same two files."""
+    rows: list[tuple[str, bytes]] = []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for i, ln in enumerate(lines):
+        if not ln.startswith("magnet: "):  # the URI lines start with "magnet:?"
+            continue
+        _, fixture, kind = ln.split()
+        rows.append((f"{fixture}-{kind}", lines[i + 1].encode()))
+    return rows
+
+def magnet_rows(repo: Path) -> list[MagnetRow]:
+    """Every URI this family asks about, each with where its bytes came from.
+
+    The three fixtures are the manifests' own `magnet:` lines; the `c-*` rows are the literals
+    test/t_magnet.c pins, with the line each sits on; the `b-*` rows are the cases Task 8's brief
+    names -- both `xt` forms, each wrong length, a non-hex character, a bad escape, `+` as a space
+    and as itself, an empty `dn=`, a repeated `xt`, an `xt` that is neither form, and the
+    `btmh`-only row whose `info_hash_v1` is `trunc20` of the v2 hash."""
+    rows: list[MagnetRow] = []
+
+    def add(name: str, uri: bytes, origin: str, divergence: str = "") -> None:
+        rows.append(MagnetRow(name=name, uri=uri, origin=origin,
+                              value=py_magnet_fold(uri), c_divergence=divergence))
+
+    for manifest in ("single_16k", "hybrid_ok"):
+        for key, uri in manifest_magnets(BEP52_DIR / manifest / "manifest.txt"):
+            add(f"fixture-{key}", uri, f"test/vectors/bep52/{manifest}/manifest.txt")
+
+    h = MAGNET_HEX40
+    b = MAGNET_B32
+    m = MAGNET_BTMH
+    add("c-real",
+        b"magnet:?xt=urn:btih:" + h
+        + b"&dn=Test+Torrent%20File"
+        + b"&tr=http%3A%2F%2Ftracker.example.com%2Fannounce"
+        + b"&tr=udp%3A%2F%2Ftracker2.example.com%3A6969"
+        + b"&tr=http%3A%2F%2Ftracker.example.com%2Fannounce"
+        + b"&ws=http%3A%2F%2Fwebseed.example.com"
+        + b"&as=http%3A%2F%2Falt.example.com&kd=whatever&x=extra",
+        "test/t_magnet.c:81 test_real")
+    add("c-pctdecode", b"magnet:?xt=urn:btih:" + h + b"&dn=100%25+Done",
+        "test/t_magnet.c:102 test_percent_decode")
+    add("c-base32", b"magnet:?xt=urn:btih:" + b + b"&dn=b32", "test/t_magnet.c:110 test_base32")
+    add("c-missing-xt", b"magnet:?dn=NoHash&tr=http%3A%2F%2Fx", "test/t_magnet.c:119")
+    add("c-bad-xt", b"magnet:?xt=urn:btih:tooshort&dn=x", "test/t_magnet.c:120")
+    cap = b"magnet:?xt=urn:btih:" + h + b"".join(
+        b"&tr=http://t%d.example.com/announce" % i for i in range(40))
+    add("c-tracker-cap", cap, "test/t_magnet.c:125-131 test_tracker_cap", MAGNET_CAP_TRACKERS)
+    add("c-dedup",
+        b"magnet:?xt=urn:btih:" + h
+        + b"&tr=http%3A%2F%2Fa.example.com&tr=http%3A%2F%2Fa.example.com&tr=http%3A%2F%2Fa.example.com",
+        "test/t_magnet.c:138-149 test_dedup")
+    add("c-as-only", b"magnet:?xt=urn:btih:" + h + b"&as=http%3A%2F%2Falt-only.example.com%2Ffile",
+        "test/t_magnet.c:152-161 test_as_only")
+    add("c-btmh-bad-codec", b"magnet:?xt=urn:btmh:1200" + h + h + h[:24],
+        "test/t_magnet.c:208 test_btmh_reject")
+    add("c-btmh-other-codec", b"magnet:?xt=urn:btmh:1210" + h + h + h[:24],
+        "test/t_magnet.c:211 test_btmh_reject")
+    add("c-btmh-short", b"magnet:?xt=urn:btmh:" + h, "test/t_magnet.c:215 test_btmh_reject")
+    add("c-btmh-nonhex", b"magnet:?xt=urn:btmh:1220" + h + h + b"90abcdef1234567890abcdefzz",
+        "test/t_magnet.c:218 test_btmh_reject")
+    add("c-btmh-dup", b"magnet:?xt=urn:btmh:" + m + b"&xt=urn:btmh:" + m,
+        "test/t_magnet.c:222 test_btmh_reject")
+    add("c-btih-dup", b"magnet:?xt=urn:btih:" + h + b"&xt=urn:btih:" + h,
+        "test/t_magnet.c:228 test_btmh_reject")
+    add("c-v1-only", b"magnet:?xt=urn:btih:" + h, "test/t_magnet.c:236 test_v1_no_v2")
+
+    add("b-hex39", b"magnet:?xt=urn:btih:" + h[:39], "brief: 40 hex, one character short")
+    add("b-hex41", b"magnet:?xt=urn:btih:" + h + b"a", "brief: 40 hex, one character too many")
+    add("b-b32-31", b"magnet:?xt=urn:btih:" + b[:31], "brief: 32 base32, one character short")
+    add("b-b32-33", b"magnet:?xt=urn:btih:" + b + b"A", "brief: 32 base32, one character too many")
+    add("b-b32-padded", b"magnet:?xt=urn:btih:" + b[:31] + b"=",
+        "brief: RFC 4648 §6 has no padding character, so a `=` is not one of its 32 symbols")
+    add("b-nonhex", b"magnet:?xt=urn:btih:" + h[:19] + b"g" + h[20:],
+        "brief: 40 characters, one of them not a hex digit")
+    add("b-escape-xt", b"magnet:?xt=urn:btih:" + h[:37] + b"%zz",
+        "brief: an xt value with an escape that is not two hex digits")
+    add("b-escape-dn", b"magnet:?xt=urn:btih:" + h + b"&dn=x%zz",
+        "brief: a dn with an undecodable escape", MAGNET_PCT_LITERAL)
+    add("b-escape-tr", b"magnet:?xt=urn:btih:" + h + b"&tr=a%zzb",
+        "brief: a tr with an undecodable escape", MAGNET_PCT_LITERAL)
+    add("b-escape-tail", b"magnet:?xt=urn:btih:" + h + b"&dn=a%4",
+        "brief: a trailing incomplete escape", MAGNET_PCT_LITERAL)
+    add("b-plus-space", b"magnet:?xt=urn:btih:" + h + b"&dn=a+b",
+        "brief: `+` is a space in application/x-www-form-urlencoded")
+    add("b-plus-literal", b"magnet:?xt=urn:btih:" + h + b"&dn=a%2Bb",
+        "brief: %2B is a `+` that stayed a `+`")
+    add("b-empty-dn", b"magnet:?xt=urn:btih:" + h + b"&dn=",
+        "brief: an empty dn is a name of zero bytes, not a missing one")
+    add("b-no-equals-dn", b"magnet:?xt=urn:btih:" + h + b"&dn",
+        "brief: a piece with no `=` sets no name (src/proto/ntx_magnet.c:104)")
+    add("b-dup-v1-different", b"magnet:?xt=urn:btih:" + h + b"&xt=urn:btih:" + h[:39] + b"0",
+        "brief: two btih values, even two different ones, is one too many")
+    add("b-dup-mixed-order", b"magnet:?xt=urn:btmh:" + m + b"&xt=urn:btih:" + h
+        + b"&xt=urn:btih:" + h, "brief: a second btih after a btmh")
+    add("b-xt-neither", b"magnet:?xt=urn:foo:bar",
+        "brief: an xt that is neither the v1 nor the v2 form")
+    add("b-xt-bare-junk", b"magnet:?xt=hello", "brief: an xt with nothing recognisable in it")
+    add("b-xt-empty", b"magnet:?xt=", "brief: an xt with an empty value")
+    add("b-xt-no-equals", b"magnet:?xt", "brief: an xt with no `=` at all")
+    add("b-bare-hex", b"magnet:?xt=" + h, "brief: BEP 9's legacy form, no urn:btih: label")
+    add("b-bare-b32", b"magnet:?xt=" + b, "brief: the legacy form in base 32")
+    add("b-hex-upper", b"magnet:?xt=urn:btih:" + h.upper(), "brief: hex in either case")
+    add("b-b32-lower", b"magnet:?xt=urn:btih:" + b.lower(), "brief: base 32 in either case")
+    add("b-urn-mixed-case", b"magnet:?xt=URN:BTMH:" + m,
+        "brief: the urn label in either case (src/proto/ntx_magnet.c:111 strncasecmp)")
+    add("b-hybrid", b"magnet:?xt=urn:btih:" + h + b"&xt=urn:btmh:" + m,
+        "brief: both xt forms in one URI, each kind once")
+    add("b-btmh-trunc20", b"magnet:?xt=urn:btmh:" + m + b"&dn=only-v2",
+        "brief: btmh alone, so info_hash_v1 is trunc20 of the v2 hash (ntx_magnet.c:153)")
+    add("b-btmh-no-1220", b"magnet:?xt=urn:btmh:" + h + h, "brief: 64 hex without the 1220 prefix")
+    add("b-btmh-122a", b"magnet:?xt=urn:btmh:122A" + h + h + h[:24],
+        "brief: the multihash prefix is compared case-sensitively (ntx_magnet.c:74 memcmp)")
+    add("b-no-question", b"magnet:xt=urn:btih:" + h, "brief: no `?` is no query (ntx_magnet.c:96)")
+    add("b-no-scheme", b"http://x/?xt=urn:btih:" + h, "brief: not a magnet URI")
+    add("b-scheme-upper", b"MAGNET:?xt=urn:btih:" + h, "brief: the scheme in either case")
+    add("b-empty-query", b"magnet:?", "brief: an empty query has no xt in it")
+    add("b-empty-pieces", b"magnet:?&&xt=urn:btih:" + h + b"&&",
+        "brief: empty pieces are skipped and the split still accounts for them")
+    add("b-two-trackers", b"magnet:?xt=urn:btih:" + h
+        + b"&tr=udp%3A%2F%2Fa.example.com%3A6969&tr=http%3A%2F%2Fb.example.com%2Fannounce",
+        "brief: BEP 9's multiple tr entries")
+    add("b-seed-order", b"magnet:?xt=urn:btih:" + h + b"&as=http%3A%2F%2Falt&ws=http%3A%2F%2Fws",
+        "brief: ws then as, whatever order they came in")
+    add("b-roundtrip", b"magnet:?xt=urn:btih:" + h
+        + b"&dn=a%20b%2Fc%3Fd%23e%25f%26g&tr=http%3A%2F%2Fx%2F%3Fy%3Dz",
+        "brief: every reserved byte the encoder had to escape, come back as it went in")
+    add("b-lower-escape", b"magnet:?xt=urn:btih:" + h + b"&dn=a%2fb",
+        "brief: an escape's hex digits in either case")
+    add("b-long-dn", b"magnet:?xt=urn:btih:" + h + b"&dn=" + b"a" * 600,
+        "brief: a name longer than the C's buffer", MAGNET_CAP_NAME)
+    add("b-long-tr", b"magnet:?xt=urn:btih:" + h + b"&tr=" + b"u" * 600,
+        "brief: an announce longer than the C's buffer", MAGNET_CAP_TRACKERS)
+    add("b-question-in-scheme", b"magnet:?xt=urn:btih:" + h + b"&dn=a%3Fb",
+        "brief: a `?` in a value does not start a second query")
+    return rows
+
+# --- emitting -----------------------------------------------------------------
+
+def magnet_case(r: MagnetRow) -> tuple[str, str]:
+    """One `MagnetKat` and the comment naming where its URI came from and what each opinion said."""
+    v = r.value
+    has_v1, v1 = (v is not None and v[0] is not None), (v[0] if v and v[0] is not None else b"")
+    has_v2, v2 = (v is not None and v[1] is not None), (v[1] if v and v[1] is not None else b"")
+    has_dn, dn = (v is not None and v[2] is not None), (v[2] if v and v[2] is not None else b"")
+    trs = v[3] if v else []
+    seeds = v[4] if v else []
+    body = (
+        "MagnetKat {\n"
+        f"        name: {byte_literal(r.name.encode(), '        ')},\n"
+        f"        uri: {byte_literal(r.uri, '        ')},\n"
+        f"        accept: {'true' if v is not None else 'false'},\n"
+        f"        has_v1: {'true' if has_v1 else 'false'},\n"
+        f"        v1: {byte_literal(v1, '        ')},\n"
+        f"        has_v2: {'true' if has_v2 else 'false'},\n"
+        f"        v2: {byte_literal(v2, '        ')},\n"
+        f"        has_display: {'true' if has_dn else 'false'},\n"
+        f"        display: {byte_literal(dn, '        ')},\n"
+        f"        has_tier: {'true' if trs else 'false'},\n"
+        "        trackers: &["
+        + ", ".join(byte_literal(t, " ") for t in trs) + "],\n"
+        "        webseeds: &["
+        + ", ".join(byte_literal(s, " ") for s in seeds) + "],\n"
+        f"        c_divergence: {byte_literal(r.c_divergence.encode(), '        ')},\n"
+        "    }"
+    )
+    label = f"{r.name} -- {r.origin} -- c {r.c_line.split(chr(9))[0]}"
+    if r.c_divergence:
+        label += f" -- {r.c_divergence}"
+    return label, body
+
+MAGNET_SOURCES = [
+    "test/vectors/bep52/single_16k/manifest.txt",
+    "test/vectors/bep52/hybrid_ok/manifest.txt",
+    "test/t_magnet.c",
+    "src/proto/ntx_magnet.c",
+    "BEP 9 (bittorrent.org/beps/bep_0009.html), section 'magnet URI format'",
+    "RFC 3986 §2.1 and §2.4, and RFC 4648 §6 Table 3",
+]
+
+MAGNET_NOTES = [
+    "one row per URI: the verdict and all five fields of the Magnet the spec owes. Three sources",
+    "per row: ntx_magnet_parse compiled from src/proto/ntx_magnet.c, this tool's BEP 9 reader",
+    "(py_magnet), and its transcription of specs/Lib.antt's folds (py_magnet_fold); --check",
+    "re-derives every row with the fold and the C again.",
+    "BEP 9 gives xt, dn and tr. btmh and its 1220 prefix are in no BEP -- BEP 52, fetched, names",
+    "neither magnet nor btmh nor 1220 -- and are cited to docs/protocol.md and",
+    "src/proto/ntx_magnet.c:71-74.",
+    "refused rows carry accept: false and no fields at all.",
+    "A row whose c_divergence is not empty is one where the C differs from the spec and says why:",
+    "its pct_decode passes an undecodable escape through, and its name[512] and trackers[32][512]",
+    "are buffers, not rules. The label above the row repeats it.",
+]
+
+def magnet_blocks(rows: list[MagnetRow]) -> list[Block]:
+    return [Block(MAGNET_ROW_STRUCT, "MagnetKat", "MAGNET_KATS", [magnet_case(r) for r in rows])]
+
+def extract_magnet(repo: Path) -> tuple[list[Block], list[str], list[str]]:
+    rows = magnet_rows(repo)
+    lines = cc_magnet(rows)
+    rows = [replace(row, c_line=ln) for row, ln in zip(rows, lines)]
+    for row in rows:
+        agree_magnet(row, row.c_line)
+    return magnet_blocks(rows), MAGNET_SOURCES, MAGNET_NOTES
+
+def magnet_text(rows: list[MagnetRow]) -> str:
+    return emit("magnet", magnet_blocks(rows), MAGNET_SOURCES, MAGNET_NOTES)
+
+# --- --check ------------------------------------------------------------------
+
+MAGNET_ENTRY_RE = re.compile(
+    r"MagnetKat\s*\{(?P<body>.*?)\n    \}", re.S)
+
+def magnet_rows_from_rt(text: str) -> list[tuple]:
+    """The rows of the generated `MAGNET_KATS`, read back: name, URI, verdict, the five fields and
+    the divergence label. The inverse of `magnet_case`, which is what makes `--check` a reading of
+    the emitted file rather than of this tool's own memory."""
+    m = re.search(r"pub const MAGNET_KATS: &\[MagnetKat\] = &\[(.*?)\n\];", text, re.S)
+    if not m:
+        sys.exit("error: no MAGNET_KATS in the generated file")
+    out = []
+    for found in MAGNET_ENTRY_RE.finditer(m.group(1)):
+        body = found.group("body")
+
+        def field(name: str) -> bytes:
+            f = re.search(rf"{name}: &\[(.*?)\]", body, re.S)
+            if not f:
+                f = re.search(rf"{name}: (\[\];)", body)
+                sys.exit(f"error: no {name} in a MagnetKat")
+            return rt_bytes(f.group(1))
+
+        def flag(name: str) -> bool:
+            f = re.search(rf"{name}: (true|false)", body)
+            if not f:
+                sys.exit(f"error: no {name} in a MagnetKat")
+            return f.group(1) == "true"
+
+        def list_field(name: str) -> tuple:
+            f = re.search(rf"{name}: &\[(.*?)\],\n", body, re.S)
+            if not f:
+                sys.exit(f"error: no {name} in a MagnetKat")
+            items = re.findall(r"&\[(.*?)\]", f.group(1), re.S)
+            return tuple(rt_bytes(i) for i in items)
+
+        out.append((field("name"), field("uri"), flag("accept"), flag("has_v1"), field("v1"),
+                    flag("has_v2"), field("v2"), flag("has_display"), field("display"),
+                    flag("has_tier"), list_field("trackers"), list_field("webseeds"),
+                    field("c_divergence")))
+    if not out:
+        sys.exit("error: no MagnetKat entries in the generated file")
+    return out
+
+def check_magnet(repo: Path, rt: Path) -> int:
+    """Re-derive every row from the spec transcription and the compiled C, and compare the whole
+    generated file to the one on disk: a verdict, a hash, a name or an announce list that has
+    drifted cannot survive the byte-for-byte comparison."""
+    if not rt.is_file():
+        sys.exit(f"error: {rt} missing — run without --check first")
+    text = rt.read_text(encoding="utf-8")
+    lines = cc_magnet(magnet_rows(repo))
+    rows = [replace(row, c_line=ln) for row, ln in zip(magnet_rows(repo), lines)]
+    for row in rows:
+        agree_magnet(row, row.c_line)
+    fails = 0
+    again = magnet_text(rows)
+    if again != text:
+        fails += 1
+        a, b = again.splitlines(), text.splitlines()
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y:
+                print(f"FAIL {rt.name} line {i + 1}:\n  on disk  {y}\n  expected {x}")
+                break
+        if len(a) != len(b):
+            print(f"FAIL {rt.name} has {len(b)} lines, re-deriving gives {len(a)}")
+    read = magnet_rows_from_rt(text)
+    if len(read) != len(rows):
+        sys.exit(f"error: {rt.name} has {len(read)} rows, this tool derives {len(rows)}")
+    for row, got in zip(rows, read):
+        (name, uri, accept, has_v1, v1, has_v2, v2, has_dn, dn, has_tier, trs, seeds,
+         divergence) = got
+        want = row.value
+        if uri != row.uri:
+            fails += 1
+            print(f"FAIL {row.name}: the file's URI is {uri!r}, this tool says {row.uri!r}")
+        if accept != (want is not None):
+            fails += 1
+            print(f"FAIL {row.name}: the file says accept={accept}, re-deriving says"
+                  f" {want is not None}")
+        if py_magnet_projection(py_magnet(uri)) != py_magnet_projection(want):
+            fails += 1
+            print(f"FAIL {row.name}: the BEP 9 reader says {py_magnet_projection(py_magnet(uri))},"
+                  f" the file says {py_magnet_projection(want)}")
+        if want is not None:
+            for got, field, what in (((has_v1, v1), want[0], "info_hash_v1"),
+                                     ((has_v2, v2), want[1], "info_hash_v2"),
+                                     ((has_dn, dn), want[2], "display")):
+                if got != (field is not None, field or b""):
+                    fails += 1
+                    print(f"FAIL {row.name}: the file's {what} is"
+                          f" {(got[1].hex() if got[0] else 'None')}, re-deriving says"
+                          f" {(field.hex() if field is not None else 'None')}")
+        if trs != tuple(want[3] if want else []) or seeds != tuple(want[4] if want else []):
+            fails += 1
+            print(f"FAIL {row.name}: the file's announce list is {[t.hex() for t in trs]} and its"
+                  f" web seeds {[s.hex() for s in seeds]}")
+        if has_tier != bool(trs):
+            fails += 1
+            print(f"FAIL {row.name}: has_tier={has_tier} beside {len(trs)} announces")
+        if divergence.decode() != row.c_divergence:
+            fails += 1
+            print(f"FAIL {row.name}: the file's divergence label is {divergence!r}, this tool says"
+                  f" {row.c_divergence!r}")
+    for manifest in ("single_16k", "hybrid_ok"):
+        for key, uri in manifest_magnets(BEP52_DIR / manifest / "manifest.txt"):
+            if not any(r.uri == uri for r in rows):
+                fails += 1
+                print(f"FAIL the fixture URI {key} is not in {rt.name}")
+    print(f"{len(read)} rows, {fails} failure(s)")
+    return 1 if fails else 0
+
 FAMILIES: dict[str, Callable[[Path], Any]] = {
     "sha1": extract_sha1,
     "sha256": extract_sha256,
@@ -3467,7 +4284,8 @@ FAMILIES: dict[str, Callable[[Path], Any]] = {
     "hmac": extract_hmac,
     "hkdf": extract_hkdf,
     "bencode": extract_bencode,
-    # Tasks 8-14 add: magnet,
+    "magnet": extract_magnet,
+    # Tasks 9-14 add:
     # torrent, bep52, ... — one function + one entry here, see EXTENSION POINT.
 }
 
@@ -3554,6 +4372,7 @@ CHECKS: dict[str, Callable[[Path, Path], int]] = {
     "hmac": check_hmac,
     "hkdf": check_hkdf,
     "bencode": check_bencode,
+    "magnet": check_magnet,
 }
 
 # --- main -------------------------------------------------------------------

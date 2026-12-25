@@ -1,0 +1,684 @@
+-- The magnet URI format. Three documents, and each one is only cited for what it actually says.
+--
+-- BEP 9 ("The `magnet:` URI scheme", bittorrent/beps, fetched in full 2026-12-24) defines the
+-- framing and the parameters this client reads:
+--
+--   "The magnet URI format is:
+--      v1: magnet:?xt=urn:btih:<info-hash>&dn=<name>&tr=<tracker-url>&x.pe=<peer-address>
+--      v2: magnet:?xt=urn:btmh:<tagged-info-hash>&dn=<name>&tr=<tracker-url>&x.pe=<peer-address>"
+--
+--   "<info-hash> Is the info-hash hex encoded, for a total of 40 characters. For compatability with
+--    existing links in the wild, clients should also support the 32 character base32 encoded
+--    info-hash."
+--
+--   "<tagged-info-hash> Is the multihash formatted, hex encoded full infohash for torrents in the
+--    new metadata format. 'btmh' and 'btih' exact topics may exist in the same magnet if they
+--    describe the same hybrid torrent."
+--
+--   "``xt`` is the only mandatory parameter. ``dn`` is the display name ... ``tr`` is a tracker url,
+--    if there is one. If there are multiple trackers, multiple ``tr`` entries may be included."
+--
+-- RFC 3986 §2.1 defines percent-encoding ("The general form for percent-encoding is the percent
+-- character, followed by two hexadecimal digits") and §2.4 treats a string that does not match the
+-- production as an error. RFC 4648 supplies both alphabets the `xt` value is written in: §8 for base
+-- 16, §6 and its Table 3 for base 32.
+--
+-- Four things this file deliberately does *not* cite, because no standard says them:
+--
+--   * `ws=` and `as=` are in no BEP. They are not in BEP 9 and they are not in BEP 52. They are
+--     src/proto/ntx_magnet.h:13-14 (`char webseed[512]; char alt_source[512];`) and
+--     docs/protocol.md §"Magnet links (BEP 9)" ("`ws` (web seed URL) and `as` (acceptable source).
+--     If there is no `ws`, `as` is used as the web seed"). They are called webseeds here because that
+--     is what the client does with them, and no BEP number is invented for either.
+--   * the multihash prefix `1220` is not in BEP 52 either: the fetched BEP 52 text never mentions
+--     `btmh`, a magnet, or a `1220`. The two octets are multihash's own code and length fields
+--     (`0x12` = SHA-256, `0x20` = 32) and docs/protocol.md names the spelling ("BEP 52 multihash,
+--     `0x12` = SHA-256, exactly `1220` followed by 64 hex digits"). `is_btmh_1220` pins that one
+--     spelling and nothing wider: another code or length is not a SHA-256 digest, so it is not the v2
+--     info hash this client can use. The plan's "BEP 52 multihash" cite for it is therefore corrected
+--     here, not repeated.
+--   * `+` meaning a space is not in RFC 3986. §2.1 says nothing about `+`; the rule is
+--     `application/x-www-form-urlencoded`, which is how magnet parameters get written and how the C
+--     reads them (src/proto/ntx_magnet.c:34 `dst[o++] = (c == '+') ? ' ' : c;`) and how
+--     test/t_magnet.c:96 expects `Test+Torrent%20File` to read. It is applied because the producers
+--     use it, and named for what it is.
+--   * RFC 4648 §3.3's padding rules are not applied to the base-32 form. No magnet standard states
+--     them; both forms BEP 9 names are whole-quanta encodings of a fixed-length hash, so a correct
+--     link never needs them, and the C accepts the padded spellings (src/proto/ntx_magnet.c:56-66
+--     reads 32 characters and never looks at `=`). What is pinned is §6's Table 3 alphabet, §6's case
+--     insensitivity, and BEP 9's 32-character length.
+--
+-- Two readings of BEP 9 that are ours, because it leaves them open and a client needs one answer:
+--
+--   * a `btih` value may be written bare, with no `urn:btih:`. That is BEP 9's "existing links in the
+--     wild" sentence, it is the C's legacy path (src/proto/ntx_magnet.c:41 `strncasecmp` and move on),
+--     and it cannot be confused with the v2 form because `urn:btmh:` is nine characters and is tested
+--     first (src/proto/ntx_magnet.c:111).
+--   * a bad escape is a refused URI, not a literal. The C copies `%zz` through (its :25 takes the
+--     escape only when both digits are digits and falls through to :34 when they are not), which makes
+--     `%zz` and a literal `%zz` decode to the same thing while `%25zz` decodes to something else. RFC
+--     3986 §2.1's production says a percent sign not followed by two hexadecimal digits is not a
+--     percent-encoding, so the URI is refused. `rattle/testdata/magnet.rt` labels the rows where the
+--     two disagree.
+--
+-- Everything else below is the C's behaviour, which is the oracle: a repeated `xt` of one kind is
+-- refused (src/proto/ntx_magnet.c:112 `if (has_btmh) return -1;`, :118 `if (has_btih) return -1;`,
+-- test/t_magnet.c:227 and :231 pin both), a hybrid link carries both hashes (:111-121,
+-- test/t_magnet.c:192), `dn`/`ws`/`as` are first-wins (:123, :137, :142), trackers are deduplicated and
+-- appended in order (:129-135, test/t_magnet.c:138-149), and a btmh-only link owes the 20-byte id the
+-- announce and the handshake use (:153, docs/protocol.md "btih value, or trunc20(ih_v2) only btmh").
+-- The three places the C's buffers cut a value short -- 32 trackers, 512 bytes per field -- are buffer
+-- limits, not rules, so they are not in this spec; `rattle/testdata/magnet.rt` labels the rows where
+-- they bite.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌&&◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌,
+    ◌⊎◌
+from native.List use get_elem?, get_or, replicate
+from Rattle.core.specs.Traits.Cmp use list_eq
+from std.List use append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ntx_magnet.types use Magnet
+
+-- ---- the characters, one table each ----------------------------------------
+
+-- RFC 3986 §2.1's two hexadecimal digits, and RFC 4648 §8's base 16, which §8 calls "the standard
+-- case-insensitive hex encoding": `0`-`9`, `a`-`f` and `A`-`F`, and nothing else. The C's `hexval`
+-- (src/proto/ntx_magnet.c:6-11) is the same table and returns -1 for everything else.
+abbrev pub hex_digit : ℕ → Option ℕ
+hex_digit c =
+  cond (leb 0x30 c && leb c 0x39) (Some (c - 0x30))
+    (cond (leb 0x61 c && leb c 0x66) (Some (c - 0x57))
+      (cond (leb 0x41 c && leb c 0x46) (Some (c - 0x37)) None))
+
+abbrev pub is_hex_digit : ℕ → Bool
+is_hex_digit c = elim (hex_digit c) [ None ↦ false | Some v ↦ true ]
+
+-- A buffer as an array of its own width, or `None` when it is not that wide: the shape the two array
+-- builders below answer with, as one boolean test so each of their contracts is one equation.
+abbrev pub as_array_of : List ℕ → ℕ → Option (List ℕ)
+as_array_of bs n = cond (eqb (length bs) n) (Some bs) None
+
+-- RFC 4648 §6, Table 3: `A`-`Z` are 0-25 and `2`-`7` are 26-31. §6 opens by saying base 32 "is designed
+-- to represent arbitrary sequences of octets in a form that needs to be case insensitive", which is what
+-- makes a lower-case `a` the 26th value rather than an error; the C folds it by hand at
+-- src/proto/ntx_magnet.c:14 (`c = (char)(c - 'a' + 'A')`). `0`, `1`, `8` and `9` are not in Table 3 at
+-- all, so `b32_digit` refuses them as the C's `b32val` (src/proto/ntx_magnet.c:13-18) returns -1.
+abbrev pub b32_digit : ℕ → Option ℕ
+b32_digit c =
+  cond (leb 0x41 c && leb c 0x5a) (Some (c - 0x41))
+    (cond (leb 0x61 c && leb c 0x7a) (Some (c - 0x61))
+      (cond (leb 0x32 c && leb c 0x37) (Some (c - 0x32 + 26)) None))
+
+abbrev pub is_b32_digit : ℕ → Bool
+is_b32_digit c = elim (b32_digit c) [ None ↦ false | Some v ↦ true ]
+
+-- The value a character carries, `0` for a character outside Table 3. Nothing reads this before
+-- `is_base32_32` has refused such a character; `bencode`'s `digit_value` does the same for digits.
+abbrev pub b32_value_of : ℕ → ℕ
+b32_value_of c =
+  cond (leb 0x41 c && leb c 0x5a) (c - 0x41)
+    (cond (leb 0x61 c && leb c 0x7a) (c - 0x61)
+      (cond (leb 0x32 c && leb c 0x37) (c - 0x32 + 26) 0))
+
+-- §6's case fold, for the two `urn:` labels, which the wild writes in either case and which the C
+-- compares with `strncasecmp` (src/proto/ntx_magnet.c:41, :111). A non-letter is left alone: the
+-- alphabet test is the one that refuses.
+abbrev pub upcase : ℕ → ℕ
+upcase c = cond (leb 0x61 c && leb c 0x7a) (c - 0x20) c
+
+-- The case fold as a walk with the part already folded in front of it, which is what the code's loop does:
+-- it pushes one folded character at a time. `map upcase` says the same thing but the loop cannot meet it
+-- one character at a time, so the two places that compare a folded prefix use this.
+abbrev pub upcase_from : List ℕ → List ℕ → List ℕ
+upcase_from [] out = out
+upcase_from (c ∷ cs) out = upcase_from cs (out ++ [ upcase c ])
+
+abbrev pub upcased : List ℕ → List ℕ
+upcased bs = upcase_from bs []
+
+-- The first `n` characters, folded. `starts_ci` below compares one of these against a whole prefix.
+abbrev pub upcased_upto : ℕ → List ℕ → List ℕ
+upcased_upto n bs = upcase_from (take n bs) []
+
+abbrev pub all_hex : List ℕ → Bool
+all_hex [] = true
+all_hex (c ∷ rest) = cond (is_hex_digit c) (all_hex rest) false
+
+abbrev pub all_b32 : List ℕ → Bool
+all_b32 [] = true
+all_b32 (c ∷ rest) = cond (is_b32_digit c) (all_b32 rest) false
+
+-- ---- the three `xt` shapes, BEP 9's -----------------------------------------
+
+-- `urn:btih:<40 hex>`: BEP 9's "hex encoded, for a total of 40 characters", exactly.
+abbrev pub is_hex40 : List ℕ → Bool
+is_hex40 s = eqb (length s) 40 && all_hex s
+
+-- `urn:btih:<32 base32>`: BEP 9's "the 32 character base32 encoded info-hash", in §6's alphabet.
+abbrev pub is_base32_32 : List ℕ → Bool
+is_base32_32 s = eqb (length s) 32 && all_b32 s
+
+-- `urn:btmh:1220<64 hex>`: BEP 9's "multihash formatted, hex encoded full infohash" as spelled out by
+-- docs/protocol.md. The four prefix characters are digits, so there is no case question in them, and the
+-- C's `memcmp(s, "1220", 4)` (src/proto/ntx_magnet.c:74) is case-sensitive: `xt=urn:btmh:122A...` is not
+-- a SHA-256 multihash and both refuse it.
+abbrev pub is_btmh_1220 : List ℕ → Bool
+is_btmh_1220 s =
+  eqb (length s) 68
+    && eqb (get_or s 0 0) 0x31
+    && eqb (get_or s 1 0) 0x32
+    && eqb (get_or s 2 0) 0x32
+    && eqb (get_or s 3 0) 0x30
+    && all_hex (drop 4 s)
+
+-- Two characters as one octet, high nibble first: RFC 4648 §8's "These 8 bits are then treated as 2
+-- concatenated 4-bit groups". `None` on an odd length or a non-digit is RFC 4648 §3.3's MUST-reject.
+-- This is a whole-buffer scan -- every character of `s` is read, and either all of it decodes or none
+-- does -- which is the one case the plan's standing amendment (Task 7) keeps a literal `¬ ∃` for.
+abbrev pub hp_from : List ℕ → List ℕ → Option (List ℕ)
+hp_from [] out = Some out
+hp_from (hi ∷ lo ∷ rest) out =
+  elim (hex_digit hi)
+    [ None ↦ None
+    | Some h ↦ elim (hex_digit lo)
+        [ None ↦ None | Some l ↦ hp_from rest (out ++ [ h * 16 + l ]) ] ]
+hp_from (_ ∷ _) out = None
+
+abbrev pub hex_pairs : List ℕ → Option (List ℕ)
+hex_pairs bs = hp_from bs []
+
+abbrev pub hex40_of : List ℕ → Option (List ℕ)
+hex40_of s = cond (is_hex40 s) (hex_pairs s) None
+
+abbrev pub btmh_1220_of : List ℕ → Option (List ℕ)
+btmh_1220_of s = cond (is_btmh_1220 s) (hex_pairs (drop 4 s)) None
+
+-- ---- base 32, in the groups §6 itself describes ----------------------------
+
+-- RFC 4648 §6: "a 40-bit input group is formed by concatenating 5 8bit input groups" and "These 40 bits
+-- are then treated as 8 concatenated 5-bit groups", left to right. So eight characters are one group and
+-- five octets, and 20 octets are four groups. Accumulator form, so the code's inner loop over eight
+-- characters and this say the same thing byte for byte; the C keeps the same 40 bits in a `uint32_t` and
+-- emits each octet as soon as eight bits are there (src/proto/ntx_magnet.c:59-64).
+abbrev pub group_acc : List ℕ → ℕ → ℕ
+group_acc [] acc = acc
+group_acc (c ∷ rest) acc = group_acc rest (acc * 32 + b32_value_of c)
+
+abbrev pub group_value : List ℕ → ℕ
+group_value cs = group_acc cs 0
+
+-- The five octets of one group, most significant first: the C's `acc >> bits` walk.
+-- The divisors are written out -- 2 ^ 32, 2 ^ 24, 2 ^ 16, 2 ^ 8 -- because the code cannot spell `^` as
+-- exponentiation: in a Rattle expression `^` is exclusive or.
+abbrev pub group_bytes : List ℕ → List ℕ
+group_bytes cs =
+  [ group_value cs / 4294967296 % 256,
+    group_value cs / 16777216 % 256,
+    group_value cs / 65536 % 256,
+    group_value cs / 256 % 256,
+    group_value cs % 256 ]
+
+-- The four groups of a 32-character value, concatenated in order. The eight-character pattern is §6's
+-- quantum; `is_base32_32` refuses anything else before anything calls this.
+-- The first `k` groups, counted: the loop below counts groups, and this way its accumulator and this say
+-- the same thing at every step. Only ever used at `k = 4`, on a buffer `is_base32_32` has said is 32
+-- characters of Table 3, where it is the same four groups as §6's, left to right.
+abbrev pub groups_of : ℕ → List ℕ → List ℕ
+groups_of zero s = []
+groups_of (suc k) s = group_bytes (take 8 s) ++ groups_of k (drop 8 s)
+
+abbrev pub groups_bytes : List ℕ → List ℕ
+groups_bytes s = groups_of 4 s
+
+abbrev pub base32_32_of : List ℕ → Option (List ℕ)
+base32_32_of s = cond (is_base32_32 s) (Some (groups_bytes s)) None
+
+-- ---- percent-decoding ------------------------------------------------------
+
+-- RFC 3986 §2.1 plus `application/x-www-form-urlencoded`'s `+`. An escape is taken exactly when three
+-- characters are there and the last two are hexadecimal digits -- the C's `i + 2 < srclen` and `hi >= 0
+-- && lo >= 0` (src/proto/ntx_magnet.c:25-28) -- and when they are not, the C copies the characters
+-- through and this refuses. `%2B` is a literal `+` in both, because in both the escape is taken first.
+-- Three equations, so the recursion is on a subterm in every one of them: a one-character tail has
+-- nothing to escape with, a two-character tail cannot hold an escape, and from three characters up the
+-- head is either an escape, which consumes three, or an ordinary byte, which consumes one.
+
+-- One byte on the front of a decoded value, unless the rest refused.
+abbrev pub pct_cons : ℕ → Option (List ℕ) → Option (List ℕ)
+pct_cons b out = elim out [ None ↦ None | Some o ↦ Some (b ∷ o) ]
+
+-- An ordinary byte, with the form-urlencoded `+` already turned into a space.
+abbrev pub plain_byte : ℕ → ℕ
+plain_byte c = cond (eqb c 0x2b) 0x20 c
+
+-- The walk, with the bytes already decoded sitting in front of it as an argument: the shape that lets a
+-- loop say "the whole buffer decodes to what I have, decoded from here" as one equation. Four equations, so
+-- the recursion is on a subterm in every one of them.
+abbrev pub pdp_from : List ℕ → List ℕ → Option (List ℕ)
+pdp_from [] out = Some out
+pdp_from (c ∷ []) out = cond (eqb c 0x25) None (Some (out ++ [ plain_byte c ]))
+pdp_from (c ∷ a ∷ []) out =
+  cond (eqb c 0x25) None (pdp_from [ a ] (out ++ [ plain_byte c ]))
+pdp_from (c ∷ a ∷ b ∷ rest) out =
+  cond (eqb c 0x25)
+    (elim (hex_digit a)
+      [ None ↦ None
+      | Some h ↦ elim (hex_digit b)
+          [ None ↦ None | Some l ↦ pdp_from rest (out ++ [ h * 16 + l ]) ] ] )
+    (pdp_from (a ∷ b ∷ rest) (out ++ [ plain_byte c ]))
+
+abbrev pub percent_decode_of : List ℕ → Option (List ℕ)
+percent_decode_of s = pdp_from s []
+
+-- `decodes_to raw out`: `out` is the decoded value of the query substring `raw`. Every field a `Magnet`
+-- holds owes its bytes to one of these, so this is the one place "the field equals the decoded value of
+-- its parameter" means anything; `matches` below uses it for the fields whose value is chosen from
+-- several candidates.
+abbrev pub decodes_to : List ℕ → List ℕ → Type 0
+decodes_to raw out = percent_decode_of raw ≡ Some out
+
+-- A parameter's value, decoded, or `None` when it had no value to decode or a bad escape in it.
+abbrev pub value_decoded : Option (List ℕ) → Option (List ℕ)
+value_decoded raw = elim raw [ None ↦ None | Some r ↦ percent_decode_of r ]
+
+-- A piece with no `=` asks nothing and so cannot fail; that is why the `None` arm is `true`.
+abbrev pub decodable : Option (List ℕ) → Bool
+decodable raw =
+  elim raw [ None ↦ true | Some r ↦ elim (percent_decode_of r) [ None ↦ false | Some o ↦ true ] ]
+
+abbrev pub all_decodable : List (Option (List ℕ)) → Bool
+all_decodable [] = true
+all_decodable (r ∷ rest) = cond (decodable r) (all_decodable rest) false
+
+-- ---- the query, split at `&` ------------------------------------------------
+
+-- One parameter: the key, and the raw bytes after its first `=`, or `None` when the piece had no `=` at
+-- all. src/proto/ntx_magnet.c:102-107 skips a piece with no `=` (`if (len > 0)`, then `memchr`, then `if
+-- (eq)`), and `param_is` below refuses one, so `None` means "no value to read", not "empty value".
+abbrev pub Param : Type 0
+Param = List ℕ × Option (List ℕ)
+
+abbrev pub key_of : Param → List ℕ
+key_of p = p.0
+
+abbrev pub raw_of : Param → Option (List ℕ)
+raw_of p = p.1
+
+-- Every parameter's raw value, in order, for `all_decodable`: what the whole query owes a decoding.
+abbrev pub raws_of : List Param → List (Option (List ℕ))
+raws_of [] = []
+raws_of (p ∷ ps) = raw_of p ∷ raws_of ps
+
+-- The first `=` of a piece, if it has one: the key is everything before it and the value everything
+-- after (src/proto/ntx_magnet.c:103 `memchr(p, '=', len)`, :106 `eq + 1`). A whole-buffer scan, so its
+-- `None` half is the literal `¬ ∃` the plan's amendment keeps.
+abbrev pub equals_index : List ℕ → Option ℕ
+equals_index [] = None
+equals_index (c ∷ rest) =
+  cond (eqb c 0x3d) (Some 0) (elim (equals_index rest) [ None ↦ None | Some j ↦ Some (suc j) ])
+
+abbrev pub param_of : List ℕ → Param
+param_of piece =
+  elim (equals_index piece)
+    [ None ↦ (piece, None)
+    | Some j ↦ (take j piece, Some (drop (suc j) piece)) ]
+
+-- The pieces between `&`s, in order, empties kept: `a&&b` is three pieces, and the empty one is the C's
+-- `if (len > 0)` (src/proto/ntx_magnet.c:102), which skips it and keeps looping. Keeping them is what
+-- lets `piece_count` pin the split; `param_is` refuses an empty piece, so keeping them changes no
+-- answer. Accumulator form, so the code's split loop and this are the same walk.
+abbrev pub split_amp : List ℕ → List ℕ → List (List ℕ) → List (List ℕ)
+split_amp [] cur out = out ++ [ cur ]
+split_amp (c ∷ rest) cur out =
+  cond (eqb c 0x26) (split_amp rest [] (out ++ [ cur ])) (split_amp rest (cur ++ [ c ]) out)
+
+abbrev pub pieces : List ℕ → List (List ℕ)
+pieces bs = split_amp bs [] []
+
+-- The map over the pieces, as the walk the code runs: it appends one parameter at a time.
+abbrev pub params_fold : List (List ℕ) → List Param → List Param
+params_fold [] out = out
+params_fold (p ∷ ps) out = params_fold ps (out ++ [ param_of p ])
+
+abbrev pub params_of : List ℕ → List Param
+params_of bs = params_fold (pieces bs) []
+
+-- How many `&`s a buffer holds. The split must produce exactly one more piece than this, which is what
+-- "no parameter is unaccounted for" means for the splitting loop.
+abbrev pub count_amp : List ℕ → ℕ
+count_amp [] = zero
+count_amp (c ∷ rest) = cond (eqb c 0x26) (suc (count_amp rest)) (count_amp rest)
+
+-- The first `?`, which is where the query starts (src/proto/ntx_magnet.c:95 `strchr(url, '?')`).
+abbrev pub question_index : List ℕ → Option ℕ
+question_index [] = None
+question_index (c ∷ rest) =
+  cond (eqb c 0x3f) (Some 0) (elim (question_index rest) [ None ↦ None | Some j ↦ Some (suc j) ])
+
+-- `magnet:` case-insensitively (BEP 9 spells it lower case, the C reads it with `strncasecmp` at
+-- src/proto/ntx_magnet.c:94), and a URI shorter than the seven characters is refused, as `strncasecmp`
+-- refuses it by meeting its NUL first.
+abbrev pub magnet_scheme : List ℕ
+magnet_scheme = [ 0x6d, 0x61, 0x67, 0x6e, 0x65, 0x74, 0x3a ]
+
+-- The same reading `starts_ci` gives a prefix, spelled out here because this file defines `starts_ci`
+-- below: BEP 9 writes the scheme lower case, the C reads it with `strncasecmp` at
+-- src/proto/ntx_magnet.c:94, and a URI shorter than the seven characters is refused as `strncasecmp`
+-- refuses it by meeting its NUL first.
+abbrev pub is_magnet_prefix : List ℕ → Bool
+is_magnet_prefix uri =
+  leb (length magnet_scheme) (length uri)
+    && list_eq eqb (upcased_upto (length magnet_scheme) uri) (upcase_from magnet_scheme [])
+
+-- The bytes after the first `?`, or `None`: no `?` is no query, which is the C's `if (!q) return -1`
+-- (src/proto/ntx_magnet.c:96).
+abbrev pub query_of : List ℕ → Option (List ℕ)
+query_of uri =
+  cond (is_magnet_prefix uri)
+    (elim (question_index (drop 7 uri))
+      [ None ↦ None
+      | Some j ↦ Some (drop (suc j) (drop 7 uri)) ] )
+    None
+
+-- ---- the five keys, and what reads one -------------------------------------
+
+-- BEP 9's `xt`, `dn` and `tr`, and the client's own `ws` and `as`. The C compares each with `klen == 2
+-- && memcmp(p, "xt", 2) == 0` (src/proto/ntx_magnet.c:109, :122, :127, :136, :141): exactly two bytes,
+-- case-sensitive, so `XT=` and `tr =` are not the parameter they look like and are ignored.
+abbrev pub xt_key : List ℕ
+xt_key = [ 0x78, 0x74 ]
+
+abbrev pub display_key : List ℕ
+display_key = [ 0x64, 0x6e ]
+
+abbrev pub tracker_key : List ℕ
+tracker_key = [ 0x74, 0x72 ]
+
+abbrev pub webseed_key : List ℕ
+webseed_key = [ 0x77, 0x73 ]
+
+abbrev pub alt_key : List ℕ
+alt_key = [ 0x61, 0x73 ]
+
+-- The two `urn:` labels, nine characters each. That equal length is what makes a bare value
+-- unambiguous: nothing nine characters long that reads `urn:btmh:` can also be a 40-hex hash.
+abbrev pub urn_btih : List ℕ
+urn_btih = [ 0x75, 0x72, 0x6e, 0x3a, 0x62, 0x74, 0x69, 0x68, 0x3a ]
+
+abbrev pub urn_btmh : List ℕ
+urn_btmh = [ 0x75, 0x72, 0x6e, 0x3a, 0x62, 0x74, 0x6d, 0x68, 0x3a ]
+
+abbrev pub starts_ci : List ℕ → List ℕ → Bool
+starts_ci s pre =
+  leb (length pre) (length s)
+    && list_eq eqb (upcased_upto (length pre) s) (upcase_from pre [])
+
+-- Is this the parameter called `key`, and does it have a value? The second half is the C's `if (eq)`
+-- (src/proto/ntx_magnet.c:104).
+abbrev pub param_is : List ℕ → Param → Bool
+param_is key p =
+  list_eq eqb (key_of p) key && elim (raw_of p) [ None ↦ false | Some v ↦ true ]
+
+abbrev pub any_list : (List ℕ → Bool) → List (List ℕ) → Bool
+any_list f [] = false
+any_list f (x ∷ rest) = cond (f x) true (any_list f rest)
+
+abbrev pub all : (List ℕ → Bool) → List (List ℕ) → Bool
+all f [] = true
+all f (v ∷ rest) = cond (f v) (all f rest) false
+
+-- `x` at the end of `acc` unless something equal is already there, first copy and order kept. BEP 9
+-- allows "multiple ``tr`` entries" and no standard says a repeated one is a second announce, while
+-- src/proto/ntx_magnet.c:129-135 refuses to add a duplicate and test/t_magnet.c:138-149 pins the result
+-- (three identical `tr=` give `n_trackers == 1`). The dedup is therefore in the spec, not in prose.
+abbrev pub keep_once : List (List ℕ) → List ℕ → List (List ℕ)
+keep_once acc v = cond (any_list (λ w. list_eq eqb w v) acc) acc (acc ++ [ v ])
+
+-- ---- the `xt` value, in its three shapes -----------------------------------
+
+-- The C tests `urn:btmh:` first (src/proto/ntx_magnet.c:111) and only then tries `urn:btih:`, so a value
+-- that carries the v2 label is never read as a v1 hash even when it fails (:113 refuses the URI).
+abbrev pub value_is_btmh : List ℕ → Bool
+value_is_btmh v = starts_ci v urn_btmh
+
+abbrev pub xt_v2_of_value : List ℕ → Option (List ℕ)
+xt_v2_of_value v = cond (value_is_btmh v) (btmh_1220_of (drop 9 v)) None
+
+abbrev pub hex_or_b32 : List ℕ → Option (List ℕ)
+hex_or_b32 s = cond (is_hex40 s) (hex40_of s) (base32_32_of s)
+
+-- The v1 form, with the `urn:btih:` label optional (this file's header for why) and, inside it, BEP 9's
+-- two spellings tried in the C's order: 40 hex first (src/proto/ntx_magnet.c:43), then 32 base 32 (:52).
+abbrev pub xt_v1_of_value : List ℕ → Option (List ℕ)
+xt_v1_of_value v =
+  cond (value_is_btmh v) None
+    (cond (starts_ci v urn_btih) (hex_or_b32 (drop 9 v)) (hex_or_b32 v))
+
+-- Is this parameter one whose value the parser has to be able to read? Only an `xt`: the C feeds the
+-- decoded value of `xt` to `parse_xt`/`parse_btmh` and returns -1 when both refuse it
+-- (src/proto/ntx_magnet.c:111-120), while a `dn`, `tr`, `ws` or `as` whose bytes will not decode is kept
+-- as it came (its :34 copies the characters through). With this file's `percent_decode` refusing a bad
+-- escape, "the value of an `xt` will not decode" is the case that refuses the URI, and it is the only one:
+-- `rattle/testdata/magnet.rt` labels the `%zz`-in-`xt` row where the C and this differ.
+abbrev pub xt_ok : Param → Bool
+xt_ok p = cond (param_is xt_key p) (decodable (raw_of p)) true
+
+abbrev pub all_xt_ok : List Param → Bool
+all_xt_ok [] = true
+all_xt_ok (p ∷ ps) = cond (xt_ok p) (all_xt_ok ps) false
+
+-- Does an `xt` value name a hash at all? Both of the two above answering `None` is the C's `return -1`,
+-- which refuses the whole URI even when another `xt` in it parsed fine (test/t_magnet.c:206-221).
+abbrev pub xt_parses_value : List ℕ → Bool
+xt_parses_value v =
+  elim (xt_v1_of_value v)
+    [ None ↦ elim (xt_v2_of_value v) [ None ↦ false | Some w ↦ true ]
+    | Some h ↦ true ]
+
+-- ---- the fold over the parameters, prefix by prefix -------------------------
+
+-- Everything below takes the parameters first and answers one field, so a loop that has read the first
+-- `i` of them can say `acc ≡ answer (take i ps)`, and each whole answer is a fold over the whole list.
+
+-- The raw value of the first parameter called `key`, first-wins: `dn` (the C's `if (!out->has_name)`,
+-- src/proto/ntx_magnet.c:123), `ws` (:137) and `as` (:142) all behave this way.
+abbrev pub first_raw : List Param → List ℕ → Option (List ℕ)
+first_raw [] key = None
+first_raw (p ∷ ps) key = cond (param_is key p) (raw_of p) (first_raw ps key)
+
+-- Has a parameter called `key` been reached? The C sets `has_name`, `has_webseed` and `has_alt_source`
+-- after calling `pct_decode` whatever came out of it (src/proto/ntx_magnet.c:123-126, :137-140, :142-145),
+-- so the first one wins even when this spec refuses to decode its value; that is what the loop's `seen`
+-- says, and what `first_decoded` below implements.
+abbrev pub has_key : List Param → List ℕ → Bool
+has_key ps key = elim (first_raw ps key) [ None ↦ false | Some r ↦ true ]
+
+abbrev pub first_decoded : List Param → List ℕ → Option (List ℕ)
+first_decoded ps key = elim (first_raw ps key) [ None ↦ None | Some r ↦ percent_decode_of r ]
+
+-- Every raw value of the parameter called `key`, in order: what a field's bytes came from.
+abbrev pub raws_of_key : List Param → List ℕ → List (List ℕ)
+raws_of_key [] key = []
+raws_of_key (p ∷ ps) key =
+  cond (param_is key p)
+    (elim (raw_of p) [ None ↦ raws_of_key ps key | Some r ↦ r ∷ raws_of_key ps key ])
+    (raws_of_key ps key)
+
+-- The trackers: every `tr` value, decoded, deduplicated, in the order they appeared.
+abbrev pub tr_step : Param → List (List ℕ) → List (List ℕ)
+tr_step p acc =
+  elim (raw_of p)
+    [ None ↦ acc
+    | Some r ↦ elim (percent_decode_of r) [ None ↦ acc | Some v ↦ keep_once acc v ] ]
+
+abbrev pub tr_fold : List Param → List (List ℕ) → List (List ℕ)
+tr_fold [] acc = acc
+tr_fold (p ∷ ps) acc = tr_fold ps (cond (param_is tracker_key p) (tr_step p acc) acc)
+
+abbrev pub tr_values : List Param → List (List ℕ)
+tr_values ps = tr_fold ps []
+
+-- BEP 3's tiers, from a client that has none. src/proto/ntx_magnet.h:11 is `char trackers[32][512]`, one
+-- flat list, and src/proto/ntx_magnet.c:132-135 appends to it without ever starting a second group, so
+-- no input produces a second tier. The pinned API's `trackers` is BEP 3's `announce-list` shape, so the
+-- flat list is the one tier and no trackers at all is no tier.
+abbrev pub trackers_of : List Param → List (List (List ℕ))
+trackers_of ps = cond (list_eq (list_eq eqb) (tr_values ps) []) [] [ tr_values ps ]
+
+-- The two `xt` answers. The C's `has_btmh`/`has_btih` are set only by a value that parsed, and a second
+-- one of either kind is refused on the spot (:112, :118), so among the parameters of a URI that parses
+-- there is at most one of each kind and "first" is the only answer there is.
+-- The value an `xt` parameter carries. The C decodes the value before it looks at it -- its :110 fills
+-- `dec` and its :111 reads `dec` -- so the label test and both hash forms see decoded bytes here too. A
+-- value that will not decode is `None` and contributes nothing; `all_decodable` is what refuses the URI
+-- for it.
+abbrev pub xt_value : Param → Option (List ℕ)
+xt_value p = cond (param_is xt_key p) (value_decoded (raw_of p)) None
+
+abbrev pub xt_values : List Param → List (List ℕ)
+xt_values [] = []
+xt_values (p ∷ ps) = elim (xt_value p) [ None ↦ xt_values ps | Some v ↦ v ∷ xt_values ps ]
+
+abbrev pub v1_first : List Param → Option (List ℕ)
+v1_first [] = None
+v1_first (p ∷ ps) =
+  elim (xt_value p)
+    [ None ↦ v1_first ps
+    | Some v ↦ cond (value_is_btmh v) (v1_first ps)
+        (elim (xt_v1_of_value v) [ None ↦ v1_first ps | Some h ↦ Some h ]) ]
+
+abbrev pub v2_first : List Param → Option (List ℕ)
+v2_first [] = None
+v2_first (p ∷ ps) =
+  elim (xt_value p)
+    [ None ↦ v2_first ps
+    | Some v ↦ cond (value_is_btmh v)
+        (elim (xt_v2_of_value v) [ None ↦ v2_first ps | Some h ↦ Some h ])
+        (v2_first ps) ]
+
+-- How many `xt` values of each kind a parameter list holds. Two of one kind is the C's `return -1`.
+abbrev pub count_v1 : List Param → ℕ
+count_v1 [] = zero
+count_v1 (p ∷ ps) =
+  elim (xt_value p)
+    [ None ↦ count_v1 ps
+    | Some v ↦ cond (value_is_btmh v) (count_v1 ps) (suc (count_v1 ps)) ]
+
+abbrev pub count_v2 : List Param → ℕ
+count_v2 [] = zero
+count_v2 (p ∷ ps) =
+  elim (xt_value p)
+    [ None ↦ count_v2 ps
+    | Some v ↦ cond (value_is_btmh v) (suc (count_v2 ps)) (count_v2 ps) ]
+
+-- Every `xt` value names a hash, and neither kind appears twice.
+abbrev pub xt_is_good : List Param → Bool
+xt_is_good ps =
+  all xt_parses_value (xt_values ps) && leb (count_v1 ps) 1 && leb (count_v2 ps) 1
+
+-- The one derivation the C folds into a field and the pinned struct keeps as a thing of its own: a
+-- v2-only magnet still owes the 20-byte id the announce and the handshake use
+-- (src/proto/ntx_magnet.h:7 "btih value, or trunc20(ih_v2) only btmh"; src/proto/ntx_magnet.c:153
+-- `memcpy(out->info_hash, out->ih_v2, 20)`). It is a claim of its own, and `rattle/testdata/magnet.rt`
+-- has a row for it.
+abbrev pub trunc20 : List ℕ → List ℕ
+trunc20 v2 = take 20 v2
+
+-- ---- the five answers, each a function of the query ------------------------
+
+-- The `btih` value: the v1 hash if the link carried one, and the first 20 octets of the v2 hash when it
+-- carried only a `btmh` (the C's :153 again, which is why the v1 case above wins over the fold).
+abbrev pub v1_of_query : List ℕ → Option (List ℕ)
+v1_of_query uri =
+  elim (query_of uri)
+    [ None ↦ None
+    | Some q ↦ elim (v1_first (params_of q))
+        [ None ↦ elim (v2_first (params_of q))
+            [ None ↦ None | Some v2 ↦ Some (trunc20 v2) ]
+        | Some h ↦ Some h ] ]
+
+abbrev pub v2_of_query : List ℕ → Option (List ℕ)
+v2_of_query uri =
+  elim (query_of uri) [ None ↦ None | Some q ↦ v2_first (params_of q) ]
+
+abbrev pub display_of_query : List ℕ → Option (List ℕ)
+display_of_query uri =
+  elim (query_of uri) [ None ↦ None | Some q ↦ first_decoded (params_of q) display_key ]
+
+abbrev pub trackers_of_query : List ℕ → List (List (List ℕ))
+trackers_of_query uri =
+  elim (query_of uri) [ None ↦ [] | Some q ↦ trackers_of (params_of q) ]
+
+-- `ws=` and `as=` in one list, `ws` first: the C keeps two fields (src/proto/ntx_magnet.h:13-14) and
+-- docs/protocol.md says "If there is no `ws`, `as` is used as the web seed", so the list is that
+-- priority, and each of the two is first-wins because each of the C's two fields is first-wins.
+abbrev pub webseeds_of_query : List ℕ → List (List ℕ)
+webseeds_of_query uri =
+  elim (query_of uri)
+    [ None ↦ []
+    | Some q ↦ elim (first_decoded (params_of q) webseed_key)
+        [ None ↦ elim (first_decoded (params_of q) alt_key) [ None ↦ [] | Some a ↦ [ a ] ]
+        | Some w ↦ elim (first_decoded (params_of q) alt_key) [ None ↦ [ w ] | Some a ↦ [ w, a ] ] ] ]
+
+-- The whole-input predicate `parse`'s `None` half is stated with: the URI is a `magnet:` URI with a `?`,
+-- every value in its query decodes, and it carries at least one `xt` that names a hash, of each kind at
+-- most once. `parse` answers `None` exactly when this is `false`.
+--
+-- The plan's standing amendment (Task 7,
+-- docs/superpowers/plans/2026-12-20-rattle-rewrite-phase1.md:32) is why the `None` half is this
+-- predicate rather than `¬ ∃ (m : Magnet). …`: the five answers above are total functions of the query,
+-- so a literal `¬ ∃` over `Magnet`s "related to the query" would quantify over the outputs of those very
+-- functions, which is true of any parser that agrees with itself -- including one that refuses a valid
+-- link. What is worth claiming is that the buffer, read as a whole, is a magnet this spec accepts.
+abbrev pub good_query : List Param → Bool
+good_query ps =
+  all_xt_ok ps && ltb zero (length (xt_values ps)) && xt_is_good ps
+
+abbrev pub parsable : List ℕ → Bool
+parsable uri =
+  cond (is_magnet_prefix uri)
+    (elim (question_index (drop 7 uri))
+      [ None ↦ false
+      | Some j ↦ good_query (params_of (drop (suc j) (drop 7 uri))) ] )
+    false
+
+-- ---- what a `Magnet` has to say about the query it came from ---------------
+
+-- Step 2 of the task: each field equals the decoded value of its parameter, and no parameter is
+-- unaccounted for. The five equalities are the first half -- each one is a fold over *all* of `params_of
+-- q`, so no field can be built from a subset of the query -- `piece_count` is the second: the query
+-- split into exactly one more piece than it has `&`s, which a split loop that dropped a piece could not
+-- satisfy. The last two are the third: every display and tracker byte string is the decoding of the raw
+-- substring that carried it, by `decodes_to`, rather than of something else in the buffer. (`ws` and
+-- `as` need no such clause: `webseeds_of_query` is `percent_decode_of` of a raw value by its own
+-- definition, so the equality above already is that claim.)
+abbrev pub piece_count : List ℕ → Bool
+piece_count q = eqb (length (pieces q)) (suc (count_amp q))
+
+-- Does one of these raw values decode to `out`? The boolean twin of `decodes_to`, for a claim that has
+-- to be an argument to `cond` rather than a proposition.
+abbrev pub some_decodes_to : List (List ℕ) → List ℕ → Bool
+some_decodes_to raws out =
+  any_list (λ r. elim (percent_decode_of r) [ None ↦ false | Some o ↦ list_eq eqb o out ]) raws
+
+abbrev pub matches : List ℕ → Magnet → Type 0
+matches uri m =
+  elim (query_of uri)
+    [ None ↦ ⊤
+    | Some q ↦
+        v1_of_query uri ≡ m.info_hash_v1
+          × v2_of_query uri ≡ m.info_hash_v2
+          × display_of_query uri ≡ m.display
+          × trackers_of_query uri ≡ m.trackers
+          × webseeds_of_query uri ≡ m.webseeds
+          × (piece_count q ≡ true)
+          × ( (d : List ℕ) → m.display ≡ Some d →
+                decodes_to (elim (first_raw (params_of q) display_key)
+                  [ None ↦ [] | Some r ↦ r ]) d )
+          × ( (t : List ℕ) → (any_list (λ x. list_eq eqb x t) (tr_values (params_of q)) ≡ true) →
+                (some_decodes_to (raws_of_key (params_of q) tracker_key) t ≡ true) )
+    ]

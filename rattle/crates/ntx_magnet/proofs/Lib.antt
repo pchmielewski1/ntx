@@ -1,0 +1,1564 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_magnet.specs use
+    as_array_of, all, all_b32, all_hex, all_xt_ok, any_list, b32_digit, b32_value_of, base32_32_of,
+    btmh_1220_of, count_amp, count_v1, count_v2, decodable, decodes_to, equals_index, first_decoded, first_raw,
+    group_acc, group_bytes, group_value, groups_bytes, groups_of, has_key, hex40_of, hex_digit, hp_from,
+    is_b32_digit, is_hex40, is_hex_digit, is_base32_32, is_btmh_1220, keep_once, magnet_scheme, param_is,
+    param_of, params_fold, params_of, Param,
+    parsable, pdp_from, percent_decode_of, pieces, plain_byte, question_index, raw_of, raws_of_key,
+    split_amp, starts_ci,
+    tr_fold, trunc20, upcase, upcase_from, upcased_upto, v1_first, v2_first, value_decoded, value_is_btmh,
+    xt_ok, xt_parses_value, xt_v1_of_value, xt_v2_of_value, xt_value, xt_values, xt_key, tracker_key,
+    display_key, webseed_key, alt_key, urn_btih, urn_btmh,
+    display_of_query, good_query, is_magnet_prefix, matches, piece_count, query_of, some_decodes_to,
+    trackers_of, trackers_of_query, tr_step, tr_values, v1_of_query, v2_of_query, webseeds_of_query,
+    xt_is_good
+from Rattle.ntx_magnet.types use Magnet
+from Rattle.ntx_magnet.crate.needs use
+    all_b32-loop-i-preserved-goal, all_b32-returns-goal, all_eq-in_bounds-b-goal,
+    all_eq-loop-i-preserved-goal, all_eq-returns-clause-no-goal, all_eq-returns-clause-yes-goal,
+    all_hex-loop-i-preserved-goal, all_hex-returns-goal, base32_32-returns-goal,
+    btmh_1220-returns-goal, count_v1-loop-i-preserved-goal, count_v1-overflow_add-n-goal,
+    count_v1-returns-goal, count_v2-loop-i-preserved-goal, count_v2-overflow_add-n-goal,
+    count_v2-returns-goal, equals_index-loop-i-preserved-goal,
+    equals_index-returns-then-piece-eq61-clause-some-goal, first_decoded-loop-i-preserved-goal,
+    first_decoded-returns-goal, group_value-loop-i-preserved-goal,
+    group_value-overflow_add-acc-goal, group_value-overflow_mul-acc-goal, group_value-returns-goal,
+    groups_bytes-cast-value-2-goal, groups_bytes-cast-value-3-goal, groups_bytes-cast-value-4-goal,
+    groups_bytes-cast-value-goal, groups_bytes-loop-g-preserved-goal, groups_bytes-returns-goal,
+    hex40-returns-goal, hex_pairs-loop-i-preserved-goal, hex_pairs-returns-goal,
+    hex_pairs-returns-in-None-2-goal, hex_pairs-returns-in-None-goal,
+    hex_pairs-returns-then-i-len-goal, keep_once-loop-i-preserved-goal, keep_once-returns-goal,
+    keep_once-returns-then-found-goal, param_is-loop-i-preserved-goal, param_is-returns-goal,
+    param_is-returns-then-len-len-goal, param_of-overflow_add-result-goal,
+    params_of-loop-i-preserved-goal, params_of-returns-goal, parse-returns-clause-none-goal,
+    parse-returns-clause-some-goal, percent_decode-loop-i-preserved-goal,
+    percent_decode-returns-goal, percent_decode-returns-in-None-2-goal,
+    percent_decode-returns-in-None-goal, percent_decode-returns-then-i-len-goal,
+    query_of-overflow_add-result-goal, query_of-returns-goal,
+    question_after_scheme-loop-i-init-goal, question_after_scheme-loop-i-preserved-goal,
+    question_after_scheme-returns-clause-none-goal,
+    question_after_scheme-returns-then-uri-eq63-clause-some-goal, slice_from-loop-i-init-goal,
+    slice_from-loop-i-preserved-goal, slice_from-returns-goal, slice_range-loop-i-init-goal,
+    slice_range-loop-i-preserved-goal, slice_range-returns-goal, slice_upto-loop-i-preserved-goal,
+    slice_upto-returns-goal, split_pieces-loop-i-preserved-goal, starts_ci-loop-i-preserved-goal,
+    starts_ci-returns-goal, tr_values-loop-i-preserved-goal, tr_values-returns-goal,
+    upcase_all-loop-i-preserved-goal, upcase_all-returns-goal, xt_all_parse-loop-i-preserved-goal,
+    xt_all_parse-returns-goal, xt_first_v1-loop-i-preserved-goal,
+    xt_first_v1-returns-clause-len-goal, xt_first_v1-returns-goal,
+    xt_first_v2-loop-i-preserved-goal, xt_first_v2-returns-clause-len-goal,
+    xt_first_v2-returns-goal, xt_v2_of_value-returns-goal
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    take_next, written_next
+from Rattle.core.specs.Traits.Cmp use list_eq
+from native.List use
+    drop-drop, drop-eq-get_or-cons, drop-take, drop_of_length-le, elements, ext_get_or, get_elem?,
+    get_elem?-eq-get_or,
+    get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-eq_default,
+    get_or-take, length-append, length-drop, length-take, length-take_of_le, lengths, take-append,
+    take-append-drop, take-length, take-suc, take-take, take_of_length-le
+from native.Nat use
+    add-mod, div-add-mod, div-eq_of_lt, min-eq_left, mod-add-div, mod-eq_of_lt, mod-eq-zero_of_dvd, mod-lt,
+    mod-mod, mul-mod_right, one-le-pow, pow-add, pow-suc, mul_comm, mul-le-mul_left, le_trans, le-suc,
+    le-max_left, le-max_right
+from native.Bool use eqb-eq-true_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from RattleLanguage.Target use address_space
+from Prim.Native.Nat use pred, suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌&&◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌,
+    ◌⊎◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- The toolkit.
+--
+-- Every loop in this crate reads `xs[i]` and appends to an accumulator, while every spec in
+-- `specs/Lib.antt` consumes its input from the front. The lemmas below are the two bridge facts that
+-- mismatch needs over and over -- "the part up to `i`, with the element at `i` appended" and "the part from
+-- `i`, as one element and the rest" -- and then, for each spec that keeps its answer at the front, what
+-- that spec does when one element is added on the right. Each of those is its own definition's clause, used
+-- once per element already read.
+
+pub got-at : (A : Type 0) (xs : List A) (d : A) (at : ℕ) → at < length xs →
+    get_elem? xs at ≡ Some (get_or xs at d)
+got-at A xs d at lt = get_elem?-eq-get_or xs d lt
+
+pub drop-cons : (A : Type 0) (xs : List A) (d : A) (at : ℕ) → at < length xs →
+    drop at xs ≡ get_or xs at d ∷ drop (suc at) xs
+drop-cons A xs d at lt = grind (drop-eq-get_or-cons xs at d lt)
+
+pub drop-two : (A : Type 0) (xs : List A) (d : A) (at : ℕ) → at + 1 < length xs →
+    drop at xs ≡ get_or xs at d ∷ get_or xs (suc at) d ∷ drop (suc (suc at)) xs
+drop-two A xs d at lt =
+  let one : drop at xs ≡ get_or xs at d ∷ drop (suc at) xs = drop-cons A xs d at (omega lt) in
+  let two : drop (suc at) xs ≡ get_or xs (suc at) d ∷ drop (suc (suc at)) xs =
+      drop-cons A xs d (suc at) (omega lt) in
+  grind (one, two)
+
+pub drop-three : (A : Type 0) (xs : List A) (d : A) (at : ℕ) → at + 2 < length xs →
+    drop at xs
+      ≡ get_or xs at d ∷ get_or xs (suc at) d ∷ get_or xs (suc (suc at)) d
+        ∷ drop (suc (suc (suc at))) xs
+drop-three A xs d at lt =
+  let one : drop at xs ≡ get_or xs at d ∷ drop (suc at) xs = drop-cons A xs d at (omega lt) in
+  let two : drop (suc at) xs
+      ≡ get_or xs (suc at) d ∷ get_or xs (suc (suc at)) d ∷ drop (suc (suc (suc at))) xs =
+      drop-two A xs d (suc at) (omega lt) in
+  grind (one, two)
+
+pub take-suc-append : (A : Type 0) (xs : List A) (d : A) (at : ℕ) → at < length xs →
+    take (suc at) xs ≡ take at xs ++ [ get_or xs at d ]
+take-suc-append A [] d at lt = elim lt [ ]
+take-suc-append A (x ∷ xs) d zero lt = grind
+take-suc-append A (x ∷ xs) d (suc at) lt =
+  let r : take (suc at) xs ≡ take at xs ++ [ get_or xs at d ] = take-suc-append A xs d at (omega lt) in
+  grind (r)
+
+-- ---- the two decoders, one step at a time ---------------------------------
+-- `hp_from` and `pdp_from` consume their input a few characters at a time, so the loop's step is always one
+-- of these: what the definition says about the characters it is about to read.
+
+pub hp-nil : (out : List ℕ) → hp_from [] out ≡ Some out
+unfolding hp_from
+hp-nil out = refl
+
+pub hp-pair : (hi lo h l : ℕ) (rest out : List ℕ) →
+    hex_digit hi ≡ Some h → hex_digit lo ≡ Some l →
+    hp_from (hi ∷ lo ∷ rest) out ≡ hp_from rest (out ++ [ h * 16 + l ])
+unfolding hp_from
+hp-pair hi lo h l rest out dhi dlo = grind (dhi, dlo)
+
+pub hp-bad-hi : (hi lo : ℕ) (rest out : List ℕ) → hex_digit hi ≡ None →
+    hp_from (hi ∷ lo ∷ rest) out ≡ None
+unfolding hp_from
+hp-bad-hi hi lo rest out dhi = grind (dhi)
+
+pub hp-bad-lo : (hi lo h : ℕ) (rest out : List ℕ) →
+    hex_digit hi ≡ Some h → hex_digit lo ≡ None → hp_from (hi ∷ lo ∷ rest) out ≡ None
+unfolding hp_from
+hp-bad-lo hi lo h rest out dhi dlo = grind (dhi, dlo)
+
+pub hp-single : (c : ℕ) (out : List ℕ) → hp_from (c ∷ []) out ≡ None
+unfolding hp_from
+hp-single c out = refl
+
+-- The octets a successful `hp_from` has produced: one per pair of characters, on top of what it was given.
+pub hp-length : (bs out o : List ℕ) → hp_from bs out ≡ Some o → length o ≡ length out + length bs / 2
+unfolding hp_from
+hp-length [] out o same = grind (same)
+hp-length (hi ∷ lo ∷ rest) out o same =
+  grind (hp-length rest, same, length-append, append-nil, append_assoc, div-add-mod)
+hp-length (c ∷ []) out o same = grind (same)
+
+pub pdp-nil : (out : List ℕ) → pdp_from [] out ≡ Some out
+unfolding pdp_from
+pdp-nil out = refl
+
+pub pdp-plain : (c : ℕ) (rest out : List ℕ) → eqb c 0x25 ≡ false →
+    pdp_from (c ∷ rest) out ≡ pdp_from rest (out ++ [ plain_byte c ])
+unfolding pdp_from
+pdp-plain c [] out not = grind (not)
+pdp-plain c (a ∷ []) out not = grind (not)
+pdp-plain c (a ∷ b ∷ rest) out not = grind (not)
+
+pub pdp-escape : (c hi lo h l : ℕ) (rest out : List ℕ) →
+    eqb c 0x25 ≡ true → hex_digit hi ≡ Some h → hex_digit lo ≡ Some l →
+    pdp_from (c ∷ hi ∷ lo ∷ rest) out ≡ pdp_from rest (out ++ [ h * 16 + l ])
+unfolding pdp_from
+pdp-escape c hi lo h l rest out pct dhi dlo = grind (pct, dhi, dlo)
+
+pub pdp-bad-hi : (c hi lo : ℕ) (rest out : List ℕ) →
+    eqb c 0x25 ≡ true → hex_digit hi ≡ None → pdp_from (c ∷ hi ∷ lo ∷ rest) out ≡ None
+unfolding pdp_from
+pdp-bad-hi c hi lo rest out pct dhi = grind (pct, dhi)
+
+pub pdp-bad-lo : (c hi lo h : ℕ) (rest out : List ℕ) →
+    eqb c 0x25 ≡ true → hex_digit hi ≡ Some h → hex_digit lo ≡ None →
+    pdp_from (c ∷ hi ∷ lo ∷ rest) out ≡ None
+unfolding pdp_from
+pdp-bad-lo c hi lo h rest out pct dhi dlo = grind (pct, dhi, dlo)
+
+-- ---- the folds, one element more on the right -----------------------------
+
+pub all-snoc : (f : List ℕ → Bool) (xs : List (List ℕ)) (x : List ℕ) →
+    all f (xs ++ [ x ]) ≡ (f x && all f xs)
+unfolding all
+all-snoc f [] x = grind
+all-snoc f (y ∷ ys) x = grind (all-snoc f ys x)
+
+pub any_list-snoc : (f : List ℕ → Bool) (xs : List (List ℕ)) (x : List ℕ) →
+    any_list f (xs ++ [ x ]) ≡ (any_list f xs || f x)
+unfolding any_list
+any_list-snoc f [] x = grind
+any_list-snoc f (y ∷ ys) x = grind (any_list-snoc f ys x)
+
+pub list_eq-snoc : (A B : Type 0) (eq : A → B → Bool) (xs : List A) (ys : List B) (x : A) (y : B) →
+    list_eq eq (xs ++ [ x ]) (ys ++ [ y ]) ≡ (eq x y && list_eq eq xs ys)
+unfolding list_eq
+list_eq-snoc A B eq [] ys x y = grind
+list_eq-snoc A B eq (u ∷ xs) [] x y = grind (list_eq-snoc A B eq xs [] x y)
+list_eq-snoc A B eq (u ∷ xs) (v ∷ ys) x y =
+  grind (list_eq-snoc A B eq xs ys x y, append-nil, append_assoc)
+
+pub list_eq-length : (A B : Type 0) (eq : A → B → Bool) (xs : List A) (ys : List B) →
+    list_eq eq xs ys ≡ true → length xs ≡ length ys
+unfolding list_eq
+list_eq-length A B eq [] [] same = refl
+list_eq-length A B eq [] (y ∷ ys) same = grind (same)
+list_eq-length A B eq (x ∷ xs) [] same = grind (same)
+list_eq-length A B eq (x ∷ xs) (y ∷ ys) same = grind (list_eq-length A B eq xs ys, same)
+
+pub upcase_from-nil : (out : List ℕ) → upcase_from [] out ≡ out
+unfolding upcase_from
+upcase_from-nil out = grind
+
+pub upcase_from-length : (xs out : List ℕ) → length (upcase_from xs out) ≡ length out + length xs
+unfolding upcase_from
+upcase_from-length [] out = grind (lengths)
+upcase_from-length (c ∷ xs) out =
+  grind (upcase_from-length xs (out ++ [ upcase c ]), length-append, append-nil, append_assoc)
+
+-- The part already folded sits in front of the rest, which is the shape the loop's `push` gives.
+pub upcase_from-append : (xs ys out : List ℕ) →
+    upcase_from (xs ++ ys) out ≡ upcase_from ys (upcase_from xs out)
+unfolding upcase_from
+upcase_from-append [] ys out = refl
+upcase_from-append (c ∷ xs) ys out =
+  grind (upcase_from-append xs ys (out ++ [ upcase c ]), append_assoc)
+
+pub upcase_from-single : (c : ℕ) (out : List ℕ) → upcase_from [ c ] out ≡ out ++ [ upcase c ]
+upcase_from-single c out = refl
+
+-- The part already folded sits in front of the rest, which is the shape the loop's `push` gives.
+pub upcase_from-snoc : (bs out : List ℕ) (at : ℕ) → at < length bs →
+    upcase_from (take (suc at) bs) out ≡ upcase_from (take at bs) out ++ [ upcase (get_or bs at 0) ]
+upcase_from-snoc bs out at lt =
+  let cut : take (suc at) bs ≡ take at bs ++ [ get_or bs at 0 ] =
+      take-suc-append ℕ bs 0 at lt in
+  let mid : upcase_from (take (suc at) bs) out
+      ≡ upcase_from [ get_or bs at 0 ] (upcase_from (take at bs) out) = grind (cut, upcase_from-append) in
+  grind (mid, upcase_from-single)
+
+pub upcase_from-step : (bs out : List ℕ) (at : ℕ) → at < length bs →
+    upcase_from (take (at + 1) bs) out ≡ upcase_from (take at bs) out ++ [ upcase (get_or bs at 0) ]
+upcase_from-step bs out at lt =
+  let cut : take (at + 1) bs ≡ take at bs ++ [ get_or bs at 0 ] =
+      take_next bs at (get_elem?-eq-get_or bs 0 lt) in
+  let mid : upcase_from (take (at + 1) bs) out
+      ≡ upcase_from [ get_or bs at 0 ] (upcase_from (take at bs) out) = grind (cut, upcase_from-append) in
+  grind (mid, upcase_from-single)
+
+pub all_hex-snoc : (s : List ℕ) (c : ℕ) → all_hex (s ++ [ c ]) ≡ (is_hex_digit c && all_hex s)
+unfolding all_hex
+all_hex-snoc [] c = grind
+all_hex-snoc (d ∷ s) c = grind (all_hex-snoc s c)
+
+pub all_b32-snoc : (s : List ℕ) (c : ℕ) → all_b32 (s ++ [ c ]) ≡ (is_b32_digit c && all_b32 s)
+unfolding all_b32
+all_b32-snoc [] c = grind
+all_b32-snoc (d ∷ s) c = grind (all_b32-snoc s c)
+
+pub all_xt_ok-snoc : (ps : List Param) (p : Param) →
+    all_xt_ok (ps ++ [ p ]) ≡ (xt_ok p && all_xt_ok ps)
+unfolding all_xt_ok
+all_xt_ok-snoc [] p = grind
+all_xt_ok-snoc (q ∷ ps) p = grind (all_xt_ok-snoc ps p)
+
+pub xt_values-snoc : (ps : List Param) (p : Param) →
+    xt_values (ps ++ [ p ]) ≡ elim (xt_value p) [ None ↦ xt_values ps | Some v ↦ xt_values ps ++ [ v ] ]
+unfolding xt_values
+xt_values-snoc [] p = grind
+xt_values-snoc (q ∷ ps) p = grind (xt_values-snoc ps p)
+
+pub count_v1-snoc : (ps : List Param) (p : Param) →
+    count_v1 (ps ++ [ p ])
+      ≡ elim (xt_value p)
+          [ None ↦ count_v1 ps
+          | Some v ↦ cond (value_is_btmh v) (count_v1 ps) (suc (count_v1 ps)) ]
+unfolding count_v1
+count_v1-snoc [] p = grind
+count_v1-snoc (q ∷ ps) p = grind (count_v1-snoc ps p)
+
+pub count_v2-snoc : (ps : List Param) (p : Param) →
+    count_v2 (ps ++ [ p ])
+      ≡ elim (xt_value p)
+          [ None ↦ count_v2 ps
+          | Some v ↦ cond (value_is_btmh v) (suc (count_v2 ps)) (count_v2 ps) ]
+unfolding count_v2
+count_v2-snoc [] p = grind
+count_v2-snoc (q ∷ ps) p = grind (count_v2-snoc ps p)
+
+-- A parameter whose `xt_value` answered is one whose value decoded, so the two halves of
+-- `xt_all_parse`'s flag agree about it.
+pub xt_ok-of-some : (p : Param) (v : List ℕ) → xt_value p ≡ Some v → xt_ok p ≡ true
+unfolding xt_ok xt_value value_decoded
+xt_ok-of-some p v same = grind (same)
+
+pub first_raw-snoc-old : (ps : List Param) (p : Param) (key : List ℕ) → has_key ps key ≡ true →
+    first_raw (ps ++ [ p ]) key ≡ first_raw ps key
+unfolding first_raw has_key
+first_raw-snoc-old [] p key has = grind (has)
+first_raw-snoc-old (q ∷ ps) p key has = grind (first_raw-snoc-old ps p key, has)
+
+pub first_raw-snoc-new : (ps : List Param) (p : Param) (key : List ℕ) → has_key ps key ≡ false →
+    first_raw (ps ++ [ p ]) key ≡ cond (param_is key p) (raw_of p) None
+unfolding first_raw has_key
+first_raw-snoc-new [] p key has = grind
+first_raw-snoc-new (q ∷ ps) p key has = grind (first_raw-snoc-new ps p key, has)
+
+pub has_key-snoc : (ps : List Param) (p : Param) (key : List ℕ) →
+    has_key (ps ++ [ p ]) key ≡ (has_key ps key || param_is key p)
+unfolding first_raw has_key
+has_key-snoc [] p key = grind
+has_key-snoc (q ∷ ps) p key = grind (has_key-snoc ps p key)
+
+-- A first answer, kept: appending to a list that already has one does not change it, and appending to one
+-- that has none takes the other list's answer.
+pub v1_first-append-some : (xs ys : List Param) (h : List ℕ) →
+    v1_first xs ≡ Some h → v1_first (xs ++ ys) ≡ Some h
+unfolding v1_first xt_value
+v1_first-append-some [] ys h same = grind (same)
+v1_first-append-some (x ∷ xs) ys h same = grind (v1_first-append-some xs ys h, same)
+
+pub v1_first-append-none : (xs ys : List Param) →
+    v1_first xs ≡ None → v1_first (xs ++ ys) ≡ v1_first ys
+unfolding v1_first xt_value
+v1_first-append-none [] ys same = grind (same)
+v1_first-append-none (x ∷ xs) ys same = grind (v1_first-append-none xs ys, same)
+
+pub v2_first-append-some : (xs ys : List Param) (h : List ℕ) →
+    v2_first xs ≡ Some h → v2_first (xs ++ ys) ≡ Some h
+unfolding v2_first xt_value
+v2_first-append-some [] ys h same = grind (same)
+v2_first-append-some (x ∷ xs) ys h same = grind (v2_first-append-some xs ys h, same)
+
+pub v2_first-append-none : (xs ys : List Param) →
+    v2_first xs ≡ None → v2_first (xs ++ ys) ≡ v2_first ys
+unfolding v2_first xt_value
+v2_first-append-none [] ys same = grind (same)
+v2_first-append-none (x ∷ xs) ys same = grind (v2_first-append-none xs ys, same)
+
+-- ---- what the answers look like -------------------------------------------
+-- The `ensures len` clauses say a decoded hash is 20 or 32 octets long, and `parse` needs them to know the
+-- array conversions cannot fail. Each is read off the definition that fixed the length.
+
+pub groups_of-length : (k : ℕ) (s : List ℕ) → length (groups_of k s) ≡ 5 * k
+unfolding groups_of group_bytes
+groups_of-length zero s = grind
+groups_of-length (suc k) s = grind (groups_of-length k (drop 8 s))
+
+pub hex_digit-lt : (c h : ℕ) → hex_digit c ≡ Some h → h < 16
+unfolding hex_digit
+hex_digit-lt c h same = grind (same)
+
+pub b32_value-lt : (c : ℕ) → b32_value_of c < 32
+unfolding b32_value_of
+b32_value-lt c = grind
+
+pub is_hex40-length : (s : List ℕ) → is_hex40 s ≡ true → length s ≡ 40
+unfolding is_hex40 upcased_upto
+is_hex40-length s same = grind (same, list_eq-length, upcase_from-length, lengths)
+
+pub hex40_of-length : (s bs : List ℕ) → hex40_of s ≡ Some bs → length bs ≡ 20
+unfolding hex40_of
+hex40_of-length s bs same =
+  let four-0 : length s ≡ 40 = is_hex40-length s (grind (same)) in
+  grind (same, hp-length s [] bs, four-0)
+
+pub btmh_1220_of-length : (s bs : List ℕ) → btmh_1220_of s ≡ Some bs → length bs ≡ 32
+unfolding btmh_1220_of is_btmh_1220
+btmh_1220_of-length s bs same =
+  let six-8 : length s ≡ 68 = grind (same) in
+  grind (same, hp-length (drop 4 s) [] bs, six-8, length-drop 4 s)
+
+pub base32_32_of-length : (s bs : List ℕ) → base32_32_of s ≡ Some bs → length bs ≡ 20
+unfolding base32_32_of groups_bytes
+base32_32_of-length s bs same = grind (same, groups_of-length 4 s)
+
+pub xt_v1_of_value-length : (v h : List ℕ) → xt_v1_of_value v ≡ Some h → length h ≡ 20
+unfolding xt_v1_of_value hex40_of base32_32_of groups_bytes is_hex40 is_base32_32
+xt_v1_of_value-length v h same =
+  grind (same, hp-length, groups_of-length, list_eq-length, upcase_from-length, lengths)
+
+pub xt_v2_of_value-length : (v h : List ℕ) → xt_v2_of_value v ≡ Some h → length h ≡ 32
+unfolding xt_v2_of_value btmh_1220_of is_btmh_1220
+xt_v2_of_value-length v h same =
+  grind (same, hp-length, list_eq-length, upcase_from-length, length-drop, lengths)
+
+pub v1_first-length : (ps : List Param) (h : List ℕ) → v1_first ps ≡ Some h → length h ≡ 20
+unfolding v1_first xt_value
+v1_first-length [] h same = grind (same)
+v1_first-length (p ∷ ps) h same = grind (v1_first-length ps h, xt_v1_of_value-length, same)
+
+pub v2_first-length : (ps : List Param) (h : List ℕ) → v2_first ps ≡ Some h → length h ≡ 32
+unfolding v2_first xt_value
+v2_first-length [] h same = grind (same)
+v2_first-length (p ∷ ps) h same = grind (v2_first-length ps h, xt_v2_of_value-length, same)
+
+-- ---- arithmetic the 40-bit quantum needs ----------------------------------
+-- `group_value` folds eight characters into 40 bits in a `usize`, so the two overflow obligations and the
+-- five `as u8` casts all lean on the same fact: at most eight characters, at most 2 ^ 40.
+
+pub pow-mono-2 : (n m : ℕ) → n ≤ m → 2 ^ n ≤ 2 ^ m
+pow-mono-2 n zero le = grind (le)
+pow-mono-2 n (suc m) le =
+  let twice : 2 ^ suc m ≡ 2 ^ m + 2 ^ m = grind (pow-suc 2 m) in
+  grind (pow-mono-2 n m, twice, le)
+
+pub pow-2-40 : 2 ^ 40 ≡ 1099511627776
+pow-2-40 = refl
+
+pub group_acc-lt : (cs : List ℕ) (acc : ℕ) (k : ℕ) →
+    acc < 2 ^ k → 5 * length cs + k ≤ 40 → group_acc cs acc < 2 ^ 40
+unfolding group_acc
+group_acc-lt [] acc k acc-lt cond = grind (acc-lt, pow-mono-2 k 40, cond)
+group_acc-lt (c ∷ cs) acc k acc-lt cond =
+  let v : b32_value_of c < 32 = b32_value-lt c in
+  let five : 2 ^ 5 ≡ 32 = refl in
+  let next : acc * 32 + b32_value_of c < 2 ^ (k + 5) =
+      grind (acc-lt, v, pow-add 2 k 5, five) in
+  grind (group_acc-lt cs (acc * 32 + b32_value_of c) (k + 5), next, cond, pow-mono-2 (k + 5) 40)
+
+pub group_value-lt : (cs : List ℕ) → length cs ≤ 8 → group_value cs < 1099511627776
+unfolding group_value
+group_value-lt cs len =
+  let lt : group_acc cs zero < 2 ^ 40 = group_acc-lt cs zero zero (grind) (omega len) in
+  grind (lt, pow-2-40)
+
+-- ---- the split, counted ---------------------------------------------------
+-- `piece_count q` says the parameter list is the number of `&` in the query plus one, which is all the
+-- splitting loop's accumulator can ever be worth.
+
+pub split_amp-length : (rest cur : List ℕ) (out : List (List ℕ)) →
+    length (split_amp rest cur out) ≡ suc (count_amp rest + length out)
+unfolding split_amp count_amp
+split_amp-length [] cur out = grind (length-append)
+split_amp-length (c ∷ rest) cur out =
+  let one : length (split_amp rest (cur ++ [ c ]) out) ≡ suc (count_amp rest + length out) =
+      split_amp-length rest (cur ++ [ c ]) out in
+  let two : length (split_amp rest [] (out ++ [ cur ]))
+      ≡ suc (count_amp rest + length (out ++ [ cur ])) = split_amp-length rest [] (out ++ [ cur ]) in
+  grind (one, two, length-append, append-nil, append_assoc)
+
+pub pieces-length : (bs : List ℕ) → length (pieces bs) ≡ suc (count_amp bs)
+unfolding pieces
+pieces-length bs =
+  let one : length (split_amp bs [] []) ≡ suc (count_amp bs + zero) = split_amp-length bs [] [] in
+  grind (one)
+
+-- `take` past the end is the whole list, in a form whose index is an explicit argument.
+pub take-of_length_le : {A : Type 0} (xs : List A) (n : ℕ) → length xs ≤ n → take n xs ≡ xs
+take-of_length_le xs n le = take_of_length-le xs le
+
+-- A `take` whose count is clamped by the list's own length, which is the shape a bounded copy loop stops in.
+pub take-min_length : (xs : List ℕ) (n : ℕ) → take n xs ≡ take (min n (length xs)) xs
+take-min_length xs n = grind (take-take n (length xs) xs, take-length xs)
+
+-- Two lists that are equal are `list_eq`. The copy loops' answers and the flags that compare them are
+-- stated with `list_eq`, their contracts with `≡`.
+pub list_eq-of-true : (xs ys : List ℕ) → list_eq eqb xs ys ≡ true → xs ≡ ys
+unfolding list_eq
+list_eq-of-true [] [] same = refl
+list_eq-of-true [] (y ∷ ys) same = grind (same)
+list_eq-of-true (x ∷ xs) [] same = grind (same)
+list_eq-of-true (x ∷ xs) (y ∷ ys) same =
+  let xy : x ≡ y = grind (same, eqb-eq-true_iff) in
+  let ih : list_eq eqb xs ys ≡ true = grind (same) in
+  let tail : xs ≡ ys = list_eq-of-true xs ys ih in
+  grind (xy, tail)
+pub list_eq-of_eq : (xs ys : List ℕ) → xs ≡ ys → list_eq eqb xs ys ≡ true
+unfolding list_eq
+list_eq-of_eq [] [] same = refl
+list_eq-of_eq [] (y ∷ ys) same = grind (same)
+list_eq-of_eq (x ∷ xs) [] same = grind (same)
+list_eq-of_eq (x ∷ xs) (y ∷ ys) same =
+  let ih : list_eq eqb xs ys ≡ true = list_eq-of_eq xs ys (grind (same)) in
+  grind (ih, same, eqb-eq-true_iff)
+
+-- `groups_of` one group further along, as an equation the tactic can read without unfolding `suc`.
+-- A `%` with fewer than two characters after it: the escape cannot be read, whatever it was followed by.
+pub pdp-from-pct-short : (c : ℕ) (t out : List ℕ) → eqb c 0x25 ≡ true → length t ≤ 1 →
+    pdp_from (c ∷ t) out ≡ None
+unfolding pdp_from
+pdp-from-pct-short c [] out pct lt = grind (pct)
+pdp-from-pct-short c (a ∷ []) out pct lt = grind (pct)
+pdp-from-pct-short c (a ∷ b ∷ rest) out pct lt = grind (lt)
+
+pub group_acc-step : (c : ℕ) (t : List ℕ) (acc : ℕ) →
+    group_acc (c ∷ t) acc ≡ group_acc t (acc * 32 + b32_value_of c)
+group_acc-step c t acc = refl
+
+pub groups_of-suc : (k : ℕ) (s : List ℕ) →
+    groups_of (suc k) s ≡ group_bytes (take 8 s) ++ groups_of k (drop 8 s)
+groups_of-suc k s = refl
+
+-- The position `question_index` answered with is inside the buffer, whatever option it answered with: the
+-- option is a function's result here, so the `Some` is the caller's test, not a hypothesis to name.
+pub question_index-lt_of_some : (s : List ℕ) (o : Option ℕ) → question_index s ≡ o →
+    (j : ℕ) → o ≡ Some j → j < length s
+unfolding question_index
+question_index-lt_of_some [] o same j is = grind (same, is, with_powers)
+question_index-lt_of_some (c ∷ t) o same j is =
+  let ih : (p : Option ℕ) → question_index t ≡ p → (k : ℕ) → p ≡ Some k → k < length t =
+      question_index-lt_of_some t in
+  grind (ih, same, is, with_powers)
+
+-- The position `equals_index` answered with is inside the buffer, whatever option it answered with.
+pub equals_index-lt_of_some : (s : List ℕ) (o : Option ℕ) → equals_index s ≡ o →
+    (j : ℕ) → o ≡ Some j → j < length s
+unfolding equals_index
+equals_index-lt_of_some [] o same j is = grind (same, is, with_powers)
+equals_index-lt_of_some (c ∷ t) o same j is =
+  let ih : (p : Option ℕ) → equals_index t ≡ p → (k : ℕ) → p ≡ Some k → k < length t =
+      equals_index-lt_of_some t in
+  grind (ih, same, is, with_powers)
+pub take-zero : (A : Type 0) (xs : List A) → take zero xs ≡ []
+take-zero A xs = refl
+
+pub drop-length-nil : (A : Type 0) (xs : List A) (n : ℕ) → length xs ≤ n → drop n xs ≡ []
+drop-length-nil A xs n le = drop_of_length-le xs le
+
+-- The same step as `take-suc-append`, for the loop that starts its cursor somewhere other than zero: the
+-- read at `at` is the element at offset `at - from` of the part that is left.
+pub take-suc-drop-append : (bs : List ℕ) (from at : ℕ) → from ≤ at → at < length bs →
+    take (at + 1 - from) (drop from bs) ≡ take (at - from) (drop from bs) ++ [ get_or bs at 0 ]
+take-suc-drop-append bs from at le-from lt =
+  let inside : at - from < length (drop from bs) = omega (length-drop, le-from, lt) in
+  let plus : at + 1 - from ≡ at - from + 1 = omega in
+  let one-more : take (at - from + 1) (drop from bs)
+      ≡ take (at - from) (drop from bs) ++ [ get_or (drop from bs) (at - from) 0 ] =
+    take_next (drop from bs) (at - from) (get_elem?-eq-get_or (drop from bs) 0 inside) in
+  let same : get_or (drop from bs) (at - from) 0 ≡ get_or bs at 0 =
+      grind (get_or-drop from bs (at - from) 0) in
+  grind (one-more, same, plus)
+
+pub question_index-nil : question_index [] ≡ None
+question_index-nil = refl
+
+-- A position the scan answered with is a position in the buffer, which is what keeps the `+ 1` that
+-- `query_of` adds inside the address space.
+pub question_index-some-lt : (s : List ℕ) (j : ℕ) → question_index s ≡ Some j → j < length s
+unfolding question_index
+question_index-some-lt [] j same = grind (same)
+question_index-some-lt (c ∷ t) j same =
+  let ih : (k : ℕ) → question_index t ≡ Some k → k < length t = question_index-some-lt t in
+  grind (ih, same, with_powers)
+
+pub list_eq-nil : (A : Type 0) (eq : A → A → Bool) → list_eq eq [] [] ≡ true
+list_eq-nil A eq = refl
+
+pub any_list-nil : (f : List ℕ → Bool) → any_list f [] ≡ false
+any_list-nil f = refl
+
+pub all-nil : (f : List ℕ → Bool) → all f [] ≡ true
+all-nil f = refl
+
+pub all_xt_ok-nil : all_xt_ok [] ≡ true
+all_xt_ok-nil = refl
+
+-- A buffer of the width asked for is the array the caller wanted: the one thing the three array builders
+-- and `xt_v2_of_value` need to hear about `as_array_of`.
+pub as_array_of-some : (bs : List ℕ) (n : ℕ) → length bs ≡ n → as_array_of bs n ≡ Some bs
+unfolding as_array_of
+as_array_of-some bs n eq = grind (eq)
+
+-- The two bridge facts in the shape the loop obligations can use: the element's default is written down,
+-- so the only thing left for the tactic to find is the index, which the loop's own test bounds.
+pub take-step-ℕ : (xs : List ℕ) (i : ℕ) → i < length xs →
+    take (i + 1) xs ≡ take i xs ++ [ get_or xs i 0 ]
+take-step-ℕ xs i lt = take_next xs i (get_elem?-eq-get_or xs 0 lt)
+
+pub take-step-Param : (xs : List Param) (i : ℕ) → i < length xs →
+    take (i + 1) xs ≡ take i xs ++ [ get_or xs i ([] , None) ]
+take-step-Param xs i lt = take_next xs i (get_elem?-eq-get_or xs ([] , None) lt)
+
+pub take-step-LL : (xs : List (List ℕ)) (i : ℕ) → i < length xs →
+    take (i + 1) xs ≡ take i xs ++ [ get_or xs i [] ]
+take-step-LL xs i lt = take_next xs i (get_elem?-eq-get_or xs [] lt)
+
+pub drop-step-ℕ : (xs : List ℕ) (i : ℕ) → i < length xs →
+    drop i xs ≡ get_or xs i 0 ∷ drop (i + 1) xs
+drop-step-ℕ xs i lt = drop_next xs i (get_elem?-eq-get_or xs 0 lt)
+
+pub drop-step-2ℕ : (xs : List ℕ) (i : ℕ) → i + 1 < length xs →
+    drop i xs ≡ get_or xs i 0 ∷ get_or xs (i + 1) 0 ∷ drop (i + 1 + 1) xs
+drop-step-2ℕ xs i lt =
+  let one : drop i xs ≡ get_or xs i 0 ∷ drop (i + 1) xs = drop-step-ℕ xs i (omega lt) in
+  let two : drop (i + 1) xs ≡ get_or xs (i + 1) 0 ∷ drop (i + 1 + 1) xs =
+      drop-step-ℕ xs (i + 1) (omega lt) in
+  grind (one, two)
+
+pub drop-step-3ℕ : (xs : List ℕ) (i : ℕ) → i + 2 < length xs →
+    drop i xs ≡ get_or xs i 0 ∷ get_or xs (i + 1) 0 ∷ get_or xs (i + 2) 0 ∷ drop (i + 2 + 1) xs
+drop-step-3ℕ xs i lt =
+  let one : drop i xs ≡ get_or xs i 0 ∷ drop (i + 1) xs = drop-step-ℕ xs i (omega lt) in
+  let two : drop (i + 1) xs
+      ≡ get_or xs (i + 1) 0 ∷ get_or xs (i + 1 + 1) 0 ∷ drop (i + 1 + 1 + 1) xs =
+      drop-step-2ℕ xs (i + 1) (omega lt) in
+  grind (one, two)
+
+pub drop-step-Param : (xs : List Param) (i : ℕ) → i < length xs →
+    drop i xs ≡ get_or xs i ([] , None) ∷ drop (i + 1) xs
+drop-step-Param xs i lt = drop_next xs i (get_elem?-eq-get_or xs ([] , None) lt)
+
+pub drop-step-LL : (xs : List (List ℕ)) (i : ℕ) → i < length xs →
+    drop i xs ≡ get_or xs i [] ∷ drop (i + 1) xs
+drop-step-LL xs i lt = drop_next xs i (get_elem?-eq-get_or xs [] lt)
+
+-- ---- building `good_query` and `parsable` from the pieces `parse` computed ----
+--
+-- `parse` computed each of these one function call at a time, so the obligation has forty-odd hypotheses
+-- about them and `grind` loses the thread. These three lemmas say the same thing in the spec's own
+-- vocabulary with only the handful of facts needed, so the obligation hands them a few equations.
+
+-- An `xt` that answers with a hash means the query holds at least one `xt` value: the counter that is
+-- `xt_values` cannot be empty, which is the one thing `all_xt_ok` cannot see.
+pub v1_first-some-nonempty : (ps : List Param) (h : List ℕ) → v1_first ps ≡ Some h →
+    0 < length (xt_values ps)
+unfolding v1_first xt_values xt_value
+v1_first-some-nonempty [] h same = grind (same)
+v1_first-some-nonempty (p ∷ ps) h same =
+  grind (v1_first-some-nonempty ps h, same, lengths, length-append, with_powers)
+
+pub v2_first-some-nonempty : (ps : List Param) (h : List ℕ) → v2_first ps ≡ Some h →
+    0 < length (xt_values ps)
+unfolding v2_first xt_values xt_value
+v2_first-some-nonempty [] h same = grind (same)
+v2_first-some-nonempty (p ∷ ps) h same =
+  grind (v2_first-some-nonempty ps h, same, lengths, length-append, with_powers)
+
+-- ---- handing `matches` its eight claims one at a time ----
+--
+-- `matches` asks eight things of a `Magnet`. `parse` computed each one into a local of its own, so the
+-- obligation is eight equalities plus the `elim (query_of uri)` that `matches` starts with. This does that
+-- `elim` once, where the only facts in reach are the eight, and the obligation then only has to prove each
+-- equality on its own.
+
+pub matches-of : (uri q : List ℕ) (m : Magnet) → query_of uri ≡ Some q →
+    v1_of_query uri ≡ m.info_hash_v1 → v2_of_query uri ≡ m.info_hash_v2 →
+    display_of_query uri ≡ m.display → trackers_of_query uri ≡ m.trackers →
+    webseeds_of_query uri ≡ m.webseeds → piece_count q ≡ true →
+    ((d : List ℕ) → m.display ≡ Some d →
+        decodes_to (elim (first_raw (params_of q) display_key) [ None ↦ [] | Some r ↦ r ]) d) →
+    ((t : List ℕ) → any_list (λ x. list_eq eqb x t) (tr_values (params_of q)) ≡ true →
+        some_decodes_to (raws_of_key (params_of q) tracker_key) t ≡ true) →
+    parsable uri ≡ true → matches uri m
+unfolding matches
+matches-of uri q m qe a1 a2 a3 a4 a5 a6 a7 a8 pa =
+  grind (auto, qe, a1, a2, a3, a4, a5, a6, a7, a8, pa) steps 12800000
+
+-- A tracker in the deduplicated list came from some `tr` value's bytes: `keep_once` only ever appends a
+-- value that came out of `percent_decode_of`, and `tr_step` only calls it for a `tr` parameter.
+
+pub keep_once-member : (acc : List (List ℕ)) (v t : List ℕ) →
+    any_list (λ x. list_eq eqb x t) (keep_once acc v)
+      ≡ (any_list (λ x. list_eq eqb x t) acc || list_eq eqb v t)
+unfolding keep_once
+keep_once-member acc v t = grind (auto, any_list-snoc, with_lists) steps 12800000
+
+pub any_list-cons : (f : List ℕ → Bool) (x : List ℕ) (xs : List (List ℕ)) →
+    any_list f (x ∷ xs) ≡ (f x || any_list f xs)
+unfolding any_list
+any_list-cons f x xs = grind (auto, with_lists) steps 12800000
+
+-- The fold's answer, stated as an equation rather than an implication: both sides then have the same
+-- `elim (raw_of p)` and `elim (percent_decode_of r)` standing where a case split would be, so `grind`
+-- matches them arm by arm instead of having to look inside either, which is where its split budget went.
+-- `parsable` asks `good_query` of the query it finds by its own walk; `query_of` finds the same query by
+-- the C's. One `question_after_scheme` answer, spelled out, turns one into the other.
+pub parsable-eq-query_of : (uri q : List ℕ) → query_of uri ≡ Some q →
+    parsable uri ≡ good_query (params_of q)
+unfolding parsable query_of
+parsable-eq-query_of uri q qe = grind (auto, qe, is_magnet_prefix, with_powers) steps 12800000
+
+pub tr_fold-any : (ps : List Param) (acc : List (List ℕ)) (t : List ℕ) →
+    any_list (λ x. list_eq eqb x t) (tr_fold ps acc)
+      ≡ (any_list (λ x. list_eq eqb x t) acc || some_decodes_to (raws_of_key ps tracker_key) t)
+unfolding tr_fold tr_step raws_of_key some_decodes_to keep_once
+tr_fold-any [] acc t = grind (auto, any_list-nil, with_lists) steps 12800000
+tr_fold-any (p ∷ ps) acc t =
+  let ih : (a : List (List ℕ)) → any_list (λ x. list_eq eqb x t) (tr_fold ps a)
+      ≡ (any_list (λ x. list_eq eqb x t) a || some_decodes_to (raws_of_key ps tracker_key) t) =
+      λ a. tr_fold-any ps a t in
+  let at : any_list (λ x. list_eq eqb x t) (tr_fold ps (cond (param_is tracker_key p) (tr_step p acc) acc))
+      ≡ (any_list (λ x. list_eq eqb x t) (cond (param_is tracker_key p) (tr_step p acc) acc)
+          || some_decodes_to (raws_of_key ps tracker_key) t) =
+      ih (cond (param_is tracker_key p) (tr_step p acc) acc) in
+  grind (auto, at, keep_once-member, any_list-cons, any_list-snoc, any_list-nil, with_lists)
+    steps 12800000
+
+pub tr_values-member : (ps : List Param) (t : List ℕ) →
+    any_list (λ x. list_eq eqb x t) (tr_values ps) ≡ true →
+    some_decodes_to (raws_of_key ps tracker_key) t ≡ true
+unfolding tr_values
+tr_values-member ps t h =
+  let got : any_list (λ x. list_eq eqb x t) (tr_fold ps [])
+      ≡ (any_list (λ x. list_eq eqb x t) [] || some_decodes_to (raws_of_key ps tracker_key) t) =
+      tr_fold-any ps [] t in
+  grind (auto, got, h, any_list-nil, with_lists) steps 12800000
+
+pub good_query-v1 : (ps : List Param) (n1 n2 : ℕ) (h : List ℕ) →
+    (all xt_parses_value (xt_values ps) && all_xt_ok ps) ≡ true →
+    count_v1 ps ≡ n1 → count_v2 ps ≡ n2 → n1 ≤ 1 → n2 ≤ 1 → v1_first ps ≡ Some h →
+    good_query ps ≡ true
+unfolding good_query xt_is_good
+good_query-v1 ps n1 n2 h ok c1 c2 le1 le2 first =
+  let ne : 0 < length (xt_values ps) = v1_first-some-nonempty ps h first in
+  grind only (ok, c1, c2, le1, le2, ne, with_powers, lengths) steps 12800000
+
+pub good_query-v2 : (ps : List Param) (n1 n2 : ℕ) (h : List ℕ) →
+    (all xt_parses_value (xt_values ps) && all_xt_ok ps) ≡ true →
+    count_v1 ps ≡ n1 → count_v2 ps ≡ n2 → n1 ≤ 1 → n2 ≤ 1 → v2_first ps ≡ Some h →
+    good_query ps ≡ true
+unfolding good_query xt_is_good
+good_query-v2 ps n1 n2 h ok c1 c2 le1 le2 first =
+  let ne : 0 < length (xt_values ps) = v2_first-some-nonempty ps h first in
+  grind only (ok, c1, c2, le1, le2, ne, with_powers, lengths) steps 12800000
+
+-- The query the code holds and the query the spec derives are the same buffer, so what `good_query` says
+-- of one says it of the URI.
+-- The same two, with the answer kept in an `Option` rather than unpacked: `parse` has the answer inside a
+-- match record, where the name of the binding is the compiler's, not the proof's.
+pub good_query-v1-of : (ps : List Param) (n1 n2 : ℕ) (o : Option (List ℕ)) →
+    (all xt_parses_value (xt_values ps) && all_xt_ok ps) ≡ true →
+    count_v1 ps ≡ n1 → count_v2 ps ≡ n2 → n1 ≤ 1 → n2 ≤ 1 → v1_first ps ≡ o →
+    ¬ (o ≡ None) → good_query ps ≡ true
+good_query-v1-of ps n1 n2 None ok c1 c2 le1 le2 first not = grind (not, first)
+good_query-v1-of ps n1 n2 (Some h) ok c1 c2 le1 le2 first not =
+  good_query-v1 ps n1 n2 h ok c1 c2 le1 le2 first
+
+pub good_query-v2-of : (ps : List Param) (n1 n2 : ℕ) (o : Option (List ℕ)) →
+    (all xt_parses_value (xt_values ps) && all_xt_ok ps) ≡ true →
+    count_v1 ps ≡ n1 → count_v2 ps ≡ n2 → n1 ≤ 1 → n2 ≤ 1 → v2_first ps ≡ o →
+    ¬ (o ≡ None) → good_query ps ≡ true
+good_query-v2-of ps n1 n2 None ok c1 c2 le1 le2 first not = grind (not, first)
+good_query-v2-of ps n1 n2 (Some h) ok c1 c2 le1 le2 first not =
+  good_query-v2 ps n1 n2 h ok c1 c2 le1 le2 first
+
+pub parsable-of-query_of : (uri q : List ℕ) → query_of uri ≡ Some q → good_query (params_of q) ≡ true →
+    parsable uri ≡ true
+unfolding parsable query_of
+parsable-of-query_of uri q is good = grind (auto, is, good, with_powers)
+
+pub ruleset default_tactic =
+  (auto, with_elements, with_powers, with_lists, append-nil, append_assoc, elements, lengths, at_take,
+   take_next, drop_next, drop-take, take-step-ℕ, take-step-Param, take-step-LL, drop-step-ℕ,
+   drop-step-2ℕ, drop-step-3ℕ, drop-step-Param, drop-step-LL, at_set, at_set_same, at_set_other, at_bound, at_back, at_front,
+   has_some, get_or, get_or-append, get_or-append_right, get_or-take, get_or-drop, get_or-eq_default,
+   length-append, length-take, length-take_of_le, length-drop, take-append, take-append-drop, take-length,
+   take_of_length-le, take-suc, take-take, ext_get_or, get_elem?-eq-get_or, get_elem?-eq-none, got-at,
+   drop-cons, drop-two, drop-three, take-suc-append, split_amp, count_amp, mod-lt, mod-mod,
+   mod-eq_of_lt, div-add-mod,
+   add-mod, mul-mod_right, pow-add, pow-suc, one-le-pow, eqb-eq-true_iff, leb-eq-true_iff,
+   ltb-eq-true_iff, ltb-eq-false_iff, list_eq-snoc, list_eq-length, all-snoc, any_list-snoc, all_hex-snoc,
+   all_b32-snoc, all_xt_ok-snoc, xt_values-snoc, count_v1-snoc, count_v2-snoc, xt_ok-of-some,
+   first_raw-snoc-old, first_raw-snoc-new, has_key-snoc, v1_first-append-some, v1_first-append-none,
+   v2_first-append-some, v2_first-append-none, upcase_from-nil, upcase_from-length, upcase_from-snoc,
+   hp-nil, hp-pair, hp-bad-hi, hp-bad-lo, hp-single, hp-length, pdp-nil, pdp-plain, pdp-escape,
+   upcase_from-step, question_index-some-lt, question_index-lt_of_some, take-of_length_le,
+   take-min_length, list_eq-of_eq, list_eq-of-true, groups_of-suc, equals_index-lt_of_some, pdp-from-pct-short, group_acc-step,
+   good_query-v1, good_query-v2, good_query-v1-of, good_query-v2-of, parsable-of-query_of,
+   v1_first-some-nonempty, matches-of, keep_once-member, tr_fold-any, tr_values-member,
+   v2_first-some-nonempty,
+   take-zero, drop-length-nil, take-suc-drop-append, question_index-nil, list_eq-nil, any_list-nil,
+   all-nil, all_xt_ok-nil, as_array_of-some,
+   pdp-bad-hi, pdp-bad-lo, split_amp-length, pieces-length, group_acc-lt, group_value-lt, b32_value-lt,
+   hex_digit-lt, groups_of-length, is_hex40-length, hex40_of-length, btmh_1220_of-length, pow-mono-2,
+   pow-2-40, base32_32_of-length, xt_v1_of_value-length, xt_v2_of_value-length, v1_first-length, v2_first-length,
+   with_powers)
+
+-- ============================================================================
+-- The obligations.
+--
+-- Each is one line of code's claim about itself: the invariant holds at the start, is kept by a step, and
+-- says the answer when the loop stops; or an arm's result is what the contract promised; or a computation
+-- stays inside the address space. Every one of them cites the loop's own invariant plus the toolkit lemma
+-- that turns "the accumulator appended one element" into "the spec, one element further along".
+
+pub upcase_all-loop-i-preserved {𝓁} : upcase_all-loop-i-preserved-goal {𝓁}
+unfolding upcase_from upcase
+upcase_all-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : drop i bs ≡ get_or bs i 0 ∷ drop (i + 1) bs = drop-step-ℕ bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step)
+pub upcase_all-returns {𝓁} : upcase_all-returns-goal {𝓁}
+unfolding upcase_from upcase
+upcase_all-returns known =
+  grind (known, known.loop-i.invariant, drop-length-nil, upcase_from-nil)
+
+pub starts_ci-loop-i-preserved {𝓁} : starts_ci-loop-i-preserved-goal {𝓁}
+unfolding upcase_from upcased_upto list_eq
+starts_ci-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i 0 ] = take-step-ℕ bs i (omega (known)) in
+  let cs = known.args.pre.now in
+  let at-2 : get_elem? cs i ≡ Some (get_or cs i 0) = got-at ℕ cs 0 i (omega (known)) in
+  let step-2 : take (i + 1) cs ≡ take i cs ++ [ get_or cs i 0 ] = take-step-ℕ cs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, at-2, step-2, upcase_from-step, list_eq-snoc)
+pub starts_ci-returns {𝓁} : starts_ci-returns-goal {𝓁}
+unfolding list_eq starts_ci upcase_from upcased_upto
+starts_ci-returns known =
+  grind (known, known.loop-i.invariant, take-length, upcase_from-nil)
+
+pub percent_decode-loop-i-preserved {𝓁} : percent_decode-loop-i-preserved-goal {𝓁}
+unfolding pdp_from hex_digit plain_byte
+percent_decode-loop-i-preserved known =
+  let s = known.args.s.now in
+  let i = known.loop-i.i in
+  let out = known.loop-i.out in
+  let inv : pdp_from (drop i s) out ≡ pdp_from s [] = known.loop-i.invariant.1 in
+  let three : i + 2 < length s →
+      drop i s ≡ get_or s i 0 ∷ get_or s (i + 1) 0 ∷ get_or s (i + 2) 0 ∷ drop (i + 2 + 1) s =
+      λ lt. drop-step-3ℕ s i lt in
+  let one : i < length s → drop i s ≡ get_or s i 0 ∷ drop (i + 1) s =
+      λ lt. drop-step-ℕ s i lt in
+  let esc : (c hi lo h l : ℕ) → eqb c 0x25 ≡ true → hex_digit hi ≡ Some h → hex_digit lo ≡ Some l →
+      pdp_from (c ∷ hi ∷ lo ∷ drop (i + 2 + 1) s) out
+      ≡ pdp_from (drop (i + 2 + 1) s) (out ++ [ h * 16 + l ]) =
+      λ c hi lo h l pct dhi dlo.
+        pdp-escape c hi lo h l (drop (i + 2 + 1) s) out pct dhi dlo in
+  let plain : (c : ℕ) → eqb c 0x25 ≡ false →
+      pdp_from (c ∷ drop (i + 1) s) out ≡ pdp_from (drop (i + 1) s) (out ++ [ plain_byte c ]) =
+      λ c not. pdp-plain c (drop (i + 1) s) out not in
+  elim (known.if-c-eq37.branch)
+    [ inl arm ↦
+        grind (known, known.loop-i.invariant, known.loop-i-test.is, arm, inv, three, esc,
+          length-append, append-nil, append_assoc, get_elem?-eq-get_or) steps 12800000
+    | inr arm ↦
+        grind (known, known.loop-i.invariant, known.loop-i-test.is, arm, inv, one, plain,
+          length-append, append-nil, append_assoc, get_elem?-eq-get_or) steps 12800000 ]
+
+pub percent_decode-returns-then-i-len {𝓁} : percent_decode-returns-then-i-len-goal {𝓁}
+unfolding pdp_from hex_digit plain_byte
+percent_decode-returns-then-i-len known =
+  let i = known.loop-i.i in
+  let s = known.args.s.now in
+  let out = known.loop-i.out in
+  let keep : pdp_from (drop i s) out ≡ pdp_from s [] = known.loop-i.invariant.1 in
+  let one : drop i s ≡ get_or s i 0 ∷ drop (i + 1) s = drop-step-ℕ s i (omega (known)) in
+  let len : length (drop (i + 1) s) ≡ length s - (i + 1) = length-drop (i + 1) s in
+  let none : (c : ℕ) → eqb c 0x25 ≡ true → ¬ (i + 2 < length s) →
+      pdp_from (c ∷ drop (i + 1) s) out ≡ None =
+      λ c pct ge. pdp-from-pct-short c (drop (i + 1) s) out pct (omega (known, len, ge)) in
+  grind (known, known.loop-i-test.is, known.element-s.is, get_elem?-eq-get_or, keep, one, none)
+    steps 12800000
+
+pub percent_decode-returns {𝓁} : percent_decode-returns-goal {𝓁}
+unfolding pdp_from hex_digit plain_byte
+percent_decode-returns known =
+  let i = known.loop-i.i in
+  let s = known.args.s.now in
+  let out = known.loop-i.out in
+  let keep : pdp_from (drop i s) out ≡ pdp_from s [] = known.loop-i.invariant.1 in
+  let nil : drop i s ≡ [] = drop-length-nil ℕ s i (omega (known, known.loop-i-test.is)) in
+  let end : pdp_from [] out ≡ Some out = pdp-nil out in
+  grind (known, keep, nil, end)
+
+pub percent_decode-returns-in-None {𝓁} : percent_decode-returns-in-None-goal {𝓁}
+unfolding pdp_from hex_digit plain_byte
+percent_decode-returns-in-None known =
+  let i = known.loop-i.i in
+  let s = known.args.s.now in
+  let out = known.loop-i.out in
+  let keep : pdp_from (drop i s) out ≡ pdp_from s [] = known.loop-i.invariant.1 in
+  let three : drop i s ≡ get_or s i 0 ∷ get_or s (i + 1) 0 ∷ get_or s (i + 2) 0 ∷ drop (i + 2 + 1) s =
+      drop-step-3ℕ s i (omega (known)) in
+  let bad : (c hi lo : ℕ) → eqb c 0x25 ≡ true → hex_digit hi ≡ None →
+      pdp_from (c ∷ hi ∷ lo ∷ drop (i + 2 + 1) s) out ≡ None =
+      λ c hi lo pct dhi. pdp-bad-hi c hi lo (drop (i + 2 + 1) s) out pct dhi in
+  grind (known, known.loop-i-test.is, keep, three, bad, known.hex_digit.ensures.value,
+    known.element-s.is, get_elem?-eq-get_or, length-append, append-nil, append_assoc)
+    steps 12800000
+
+pub percent_decode-returns-in-None-2 {𝓁} : percent_decode-returns-in-None-2-goal {𝓁}
+unfolding pdp_from hex_digit plain_byte
+percent_decode-returns-in-None-2 known =
+  let i = known.loop-i.i in
+  let s = known.args.s.now in
+  let out = known.loop-i.out in
+  let keep : pdp_from (drop i s) out ≡ pdp_from s [] = known.loop-i.invariant.1 in
+  let three : drop i s ≡ get_or s i 0 ∷ get_or s (i + 1) 0 ∷ get_or s (i + 2) 0 ∷ drop (i + 2 + 1) s =
+      drop-step-3ℕ s i (omega (known)) in
+  let bad : (c hi lo h : ℕ) → eqb c 0x25 ≡ true → hex_digit hi ≡ Some h → hex_digit lo ≡ None →
+      pdp_from (c ∷ hi ∷ lo ∷ drop (i + 2 + 1) s) out ≡ None =
+      λ c hi lo h pct dhi dlo. pdp-bad-lo c hi lo h (drop (i + 2 + 1) s) out pct dhi dlo in
+  grind (known, known.loop-i-test.is, keep, three, bad, known.hex_digit.ensures.value,
+    known.hex_digit-then-c-eq37.ensures.value, known.in-None-hex_digit.is, known.in-Some.is,
+    known.element-s.is, get_elem?-eq-get_or, length-append, append-nil, append_assoc)
+    steps 12800000
+
+pub hex_pairs-loop-i-preserved {𝓁} : hex_pairs-loop-i-preserved-goal {𝓁}
+unfolding hp_from hex_digit
+hex_pairs-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let out = known.loop-i.out in
+  let inv : hp_from (drop i bs) out ≡ hp_from bs [] = known.loop-i.invariant.1 in
+  let two : i + 1 < length bs →
+      drop i bs ≡ get_or bs i 0 ∷ get_or bs (i + 1) 0 ∷ drop (i + 1 + 1) bs =
+      λ lt. drop-step-2ℕ bs i lt in
+  let pair : (hi lo h l : ℕ) → hex_digit hi ≡ Some h → hex_digit lo ≡ Some l →
+      hp_from (hi ∷ lo ∷ drop (i + 1 + 1) bs) out
+      ≡ hp_from (drop (i + 1 + 1) bs) (out ++ [ h * 16 + l ]) =
+      λ hi lo h l dhi dlo. hp-pair hi lo h l (drop (i + 1 + 1) bs) out dhi dlo in
+  grind (known, known.loop-i.invariant, known.loop-i-test.is, known.hex_digit.ensures.value,
+    known.hex_digit-2.ensures.value, known.in-Some.is, known.in-Some-hex_digit.is, known.i.is,
+    known.borrow-push, inv, two, pair, length-append, append-nil, append_assoc,
+    get_elem?-eq-get_or) steps 12800000
+
+pub hex_pairs-returns-in-None {𝓁} : hex_pairs-returns-in-None-goal {𝓁}
+unfolding hp_from hex_digit
+hex_pairs-returns-in-None known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let out = known.loop-i.out in
+  let keep : hp_from (drop i bs) out ≡ hp_from bs [] = known.loop-i.invariant.1 in
+  let two : drop i bs ≡ get_or bs i 0 ∷ get_or bs (i + 1) 0 ∷ drop (i + 1 + 1) bs =
+      drop-step-2ℕ bs i (omega (known)) in
+  let bad : (hi lo : ℕ) → hex_digit hi ≡ None →
+      hp_from (hi ∷ lo ∷ drop (i + 1 + 1) bs) out ≡ None =
+      λ hi lo dhi. hp-bad-hi hi lo (drop (i + 1 + 1) bs) out dhi in
+  grind (known, known.loop-i-test.is, keep, two, bad, known.hex_digit.ensures.value,
+    known.element-bs.is, get_elem?-eq-get_or) steps 12800000
+
+pub hex_pairs-returns-in-None-2 {𝓁} : hex_pairs-returns-in-None-2-goal {𝓁}
+unfolding hp_from hex_digit
+hex_pairs-returns-in-None-2 known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let out = known.loop-i.out in
+  let keep : hp_from (drop i bs) out ≡ hp_from bs [] = known.loop-i.invariant.1 in
+  let two : drop i bs ≡ get_or bs i 0 ∷ get_or bs (i + 1) 0 ∷ drop (i + 1 + 1) bs =
+      drop-step-2ℕ bs i (omega (known)) in
+  let bad : (hi lo h : ℕ) → hex_digit hi ≡ Some h → hex_digit lo ≡ None →
+      hp_from (hi ∷ lo ∷ drop (i + 1 + 1) bs) out ≡ None =
+      λ hi lo h dhi dlo. hp-bad-lo hi lo h (drop (i + 1 + 1) bs) out dhi dlo in
+  grind (known, known.loop-i-test.is, keep, two, bad, known.hex_digit.ensures.value,
+    known.hex_digit-2.ensures.value, known.element-bs.is, known.element-bs-2.is,
+    known.in-Some.is, get_elem?-eq-get_or) steps 12800000
+
+pub hex_pairs-returns {𝓁} : hex_pairs-returns-goal {𝓁}
+unfolding hp_from hex_digit
+hex_pairs-returns known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let out = known.loop-i.out in
+  let keep : hp_from (drop i bs) out ≡ hp_from bs [] = known.loop-i.invariant.1 in
+  let nil : drop i bs ≡ [] = drop-length-nil ℕ bs i (omega (known, known.loop-i-test.is)) in
+  let end : hp_from [] out ≡ Some out = hp-nil out in
+  grind (known, keep, nil, end)
+
+pub hex40-returns {𝓁} : hex40-returns-goal {𝓁}
+hex40-returns known =
+  grind (known, hex40_of-length, as_array_of-some)
+
+pub btmh_1220-returns {𝓁} : btmh_1220-returns-goal {𝓁}
+btmh_1220-returns known =
+  grind (known, btmh_1220_of-length, as_array_of-some)
+
+pub base32_32-returns {𝓁} : base32_32-returns-goal {𝓁}
+base32_32-returns known =
+  grind (known, base32_32_of-length, as_array_of-some)
+
+pub all_hex-loop-i-preserved {𝓁} : all_hex-loop-i-preserved-goal {𝓁}
+unfolding all_hex is_hex_digit
+all_hex-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.s.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i 0 ] = take-step-ℕ bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, all_hex-snoc)
+pub all_hex-returns {𝓁} : all_hex-returns-goal {𝓁}
+unfolding all_hex is_hex_digit
+all_hex-returns known =
+  grind (known, known.loop-i.invariant, take-length)
+
+pub all_b32-loop-i-preserved {𝓁} : all_b32-loop-i-preserved-goal {𝓁}
+unfolding all_b32 is_b32_digit b32_digit
+all_b32-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.s.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i 0 ] = take-step-ℕ bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, all_b32-snoc)
+pub all_b32-returns {𝓁} : all_b32-returns-goal {𝓁}
+unfolding all_b32 is_b32_digit b32_digit
+all_b32-returns known =
+  grind (known, known.loop-i.invariant, take-length)
+
+pub groups_bytes-loop-g-preserved {𝓁} : groups_bytes-loop-g-preserved-goal {𝓁}
+unfolding b32_value_of group_acc group_bytes group_value groups_of
+groups_bytes-loop-g-preserved known =
+  let s = known.args.s.now in
+  let g = known.loop-g.g in
+  let inv : known.loop-g.out ++ groups_of (4 - g) (drop (8 * g) s) ≡ groups_bytes s =
+      known.loop-g.invariant.1 in
+  let four : suc (4 - g - 1) ≡ 4 - g = omega (known.loop-g.invariant.0, known.loop-g-test.is) in
+  let unroll : groups_of (4 - g) (drop (8 * g) s)
+      ≡ group_bytes (take 8 (drop (8 * g) s)) ++ groups_of (4 - g - 1) (drop 8 (drop (8 * g) s)) =
+      grind (groups_of-suc, four) in
+  let dd : drop 8 (drop (8 * g) s) ≡ drop (8 * g + 8) s = drop-drop 8 (8 * g) s in
+  let base : known.base.result ≡ 8 * g = grind (known.base.is) in
+  let chunk : known.slice_range-chunk.result ≡ take 8 (drop (8 * g) s) =
+      grind (known.slice_range-chunk.ensures, base, known.loop-g.invariant.0,
+        known.loop-g-test.is, length-drop, with_powers) in
+  let val : known.group_value-value.result ≡ group_value (take 8 (drop (8 * g) s)) =
+      grind (known.group_value-value.ensures, chunk) in
+  grind (known, known.loop-g.invariant, known.loop-g-test.is, inv, unroll, dd, val, base, chunk,
+    append_assoc, length-append, group_value-lt, mod-lt, with_powers) steps 12800000
+
+pub groups_bytes-returns {𝓁} : groups_bytes-returns-goal {𝓁}
+unfolding group_bytes groups_of
+groups_bytes-returns known =
+  grind (known, known.loop-g.invariant, append-nil)
+
+pub groups_bytes-cast-value {𝓁} : groups_bytes-cast-value-goal {𝓁}
+groups_bytes-cast-value known =
+  grind (known, group_value-lt, mod-lt)
+
+pub groups_bytes-cast-value-2 {𝓁} : groups_bytes-cast-value-2-goal {𝓁}
+groups_bytes-cast-value-2 known =
+  grind (known, group_value-lt, mod-lt)
+
+pub groups_bytes-cast-value-3 {𝓁} : groups_bytes-cast-value-3-goal {𝓁}
+groups_bytes-cast-value-3 known =
+  grind (known, group_value-lt, mod-lt)
+
+pub groups_bytes-cast-value-4 {𝓁} : groups_bytes-cast-value-4-goal {𝓁}
+groups_bytes-cast-value-4 known =
+  grind (known, group_value-lt, mod-lt)
+
+pub group_value-loop-i-preserved {𝓁} : group_value-loop-i-preserved-goal {𝓁}
+unfolding group_acc group_value b32_value_of
+group_value-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let cs = known.args.cs.now in
+  let one : drop i cs ≡ get_or cs i 0 ∷ drop (i + 1) cs = drop-step-ℕ cs i (omega (known)) in
+  let chain : group_acc (drop (i + 1) cs) (known.loop-i.acc * 32 + b32_value_of (get_or cs i 0))
+      ≡ group_acc cs zero = grind (known.loop-i.invariant, one, group_acc-step) in
+  let acc : known.acc.result ≡ known.loop-i.acc * 32 + known.b32_value.result = known.acc.is in
+  let bv : known.b32_value.result ≡ b32_value_of (get_or cs i 0) =
+      grind (known.b32_value.ensures.value, known.element-cs.is, get_elem?-eq-get_or) in
+  let next : known.i.result ≡ i + 1 = known.i.is in
+  grind (known, chain, acc, bv, next, b32_value-lt, pow-mono-2) steps 12800000
+
+pub group_value-overflow_mul-acc {𝓁} : group_value-overflow_mul-acc-goal {𝓁}
+unfolding group_acc b32_value_of
+group_value-overflow_mul-acc known =
+  grind (known, known.loop-i.invariant, pow-mono-2, pow-2-40)
+
+pub group_value-overflow_add-acc {𝓁} : group_value-overflow_add-acc-goal {𝓁}
+unfolding group_acc b32_value_of
+group_value-overflow_add-acc known =
+  grind (known, known.loop-i.invariant, b32_value-lt, pow-mono-2, pow-2-40)
+
+pub group_value-returns {𝓁} : group_value-returns-goal {𝓁}
+unfolding group_acc
+group_value-returns known =
+  grind (known, known.loop-i.invariant, drop-length-nil)
+
+pub question_after_scheme-loop-i-init {𝓁} : question_after_scheme-loop-i-init-goal {𝓁}
+unfolding question_index
+question_after_scheme-loop-i-init known =
+  grind (known)
+
+pub question_after_scheme-loop-i-preserved {𝓁} : question_after_scheme-loop-i-preserved-goal {𝓁}
+unfolding question_index
+question_after_scheme-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.uri.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : drop i bs ≡ get_or bs i 0 ∷ drop (i + 1) bs = drop-step-ℕ bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step)
+
+pub question_after_scheme-returns-then-uri-eq63-clause-some {𝓁} :
+    question_after_scheme-returns-then-uri-eq63-clause-some-goal {𝓁}
+unfolding question_index
+question_after_scheme-returns-then-uri-eq63-clause-some known =
+  let now : question_index (drop known.loop-i.i known.args.uri.now) ≡ Some zero =
+      grind (auto, known, known.element-uri.is, known.if-uri-eq63.is, get_elem?-eq-get_or,
+        drop-step-ℕ) in
+  let here : question_index (drop 7 known.args.uri.now) ≡ Some (known.loop-i.i - 7 + zero) =
+      known.loop-i.invariant.2 zero now in
+  grind (auto, known, known.loop-i.invariant.0, here) steps 12800000
+
+pub question_after_scheme-returns-clause-none {𝓁} : question_after_scheme-returns-clause-none-goal {𝓁}
+unfolding question_index
+question_after_scheme-returns-clause-none known eq =
+  grind (known, known.loop-i.invariant, eq, drop-length-nil, question_index-nil)
+
+pub query_of-overflow_add-result {𝓁} : query_of-overflow_add-result-goal {𝓁}
+query_of-overflow_add-result known =
+  let uri = known.args.uri.now in
+  let j = known.in-Some.field-0 in
+  let sp : question_index (drop 7 uri) ≡ Some (j - 7) =
+      grind (auto, known.question_after_scheme.ensures, known.in-Some.is) in
+  let lt : j - 7 < length (drop 7 uri) =
+      question_index-lt_of_some (drop 7 uri) (Some (j - 7)) sp (j - 7) refl in
+  let dl : length (drop 7 uri) ≡ length uri - 7 = length-drop 7 uri in
+  omega (lt, dl, known.ranges.uri-length)
+
+pub query_of-returns {𝓁} : query_of-returns-goal {𝓁}
+unfolding query_of
+query_of-returns known =
+  elim (known.match-question_after_scheme.branch)
+    [ inl arm ↦
+        grind (auto, known, arm, known.question_after_scheme.ensures, known.is_magnet_prefix.ensures)
+          steps 12800000
+    | inr arm ↦
+        let uri = known.args.uri.now in
+        let i = arm.in-Some.field-0 in
+        let ge : 7 ≤ i = grind (auto, known.question_after_scheme.ensures, arm.in-Some.is) in
+        let sp : question_index (drop 7 uri) ≡ Some (i - 7) =
+            grind (auto, known.question_after_scheme.ensures, arm.in-Some.is) in
+        let sl : arm.slice_from.result ≡ drop (i + 1) uri =
+            grind (auto, arm.slice_from.ensures.value) in
+        let dd : drop (i + 1) uri ≡ drop (suc (i - 7)) (drop 7 uri) =
+            grind (auto, drop-drop, ge, with_powers) in
+        grind (auto, known, arm, sl, dd, sp, drop-drop) steps 12800000 ]
+
+pub slice_from-loop-i-init {𝓁} : slice_from-loop-i-init-goal {𝓁}
+slice_from-loop-i-init known =
+  grind (known, append-nil)
+
+pub slice_from-loop-i-preserved {𝓁} : slice_from-loop-i-preserved-goal {𝓁}
+slice_from-loop-i-preserved known =
+  let bs = known.args.bs.now in
+  let start = known.args.at in
+  let i = known.loop-i.i in
+  let e : get_or bs i 0 ≡ known.element-bs.value =
+      cc (known.element-bs.is, get_elem?-eq-get_or bs 0 {n = i} (omega (known))) in
+  let step : take (known.i.result - start) (drop start bs)
+      ≡ take (i - start) (drop start bs) ++ [ known.element-bs.value ] =
+      ap (λ k. take (k - start) (drop start bs)) known.i.is
+      ∙ take-suc-drop-append bs start i known.loop-i.invariant.0 (omega (known))
+      ∙ ap (λ x. take (i - start) (drop start bs) ++ [ x ]) e in
+  (omega (known), omega (known),
+   grind (auto, known, known.loop-i.invariant, known.push.ensures.value, step, with_lists,
+     append_assoc))
+
+pub slice_from-returns {𝓁} : slice_from-returns-goal {𝓁}
+slice_from-returns known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let at = known.args.at in
+  let len : length (drop at bs) ≡ length bs - at = length-drop at bs in
+  let whole : take (i - at) (drop at bs) ≡ drop at bs =
+      take-of_length_le (drop at bs) (i - at) (omega (known, known.loop-i-test.is, len)) in
+  grind (known, known.loop-i.invariant, known.loop-i-test.is, whole)
+
+pub slice_range-loop-i-init {𝓁} : slice_range-loop-i-init-goal {𝓁}
+slice_range-loop-i-init known =
+  grind (known, append-nil, take-zero)
+
+pub slice_range-loop-i-preserved {𝓁} : slice_range-loop-i-preserved-goal {𝓁}
+slice_range-loop-i-preserved known =
+  let bs = known.args.bs.now in
+  let start = known.args.from in
+  let i = known.loop-i.i in
+  let e : get_or bs i 0 ≡ known.element-bs.value =
+      cc (known.element-bs.is, get_elem?-eq-get_or bs 0 {n = i} (omega (known))) in
+  let step : take (known.i.result - start) (drop start bs)
+      ≡ take (i - start) (drop start bs) ++ [ known.element-bs.value ] =
+      ap (λ k. take (k - start) (drop start bs)) known.i.is
+      ∙ take-suc-drop-append bs start i known.loop-i.invariant.0 (omega (known))
+      ∙ ap (λ x. take (i - start) (drop start bs) ++ [ x ]) e in
+  (omega (known), omega (known),
+   grind (auto, known, known.loop-i.invariant, known.push.ensures.value, step, with_lists,
+     append_assoc))
+
+pub slice_range-returns {𝓁} : slice_range-returns-goal {𝓁}
+slice_range-returns known =
+  let i = known.loop-i.i in
+  let start = known.args.from in
+  let d = drop start known.args.bs.now in
+  let len : length d ≡ length known.args.bs.now - start = length-drop start known.args.bs.now in
+  let clamped : take (i - start) d ≡ take (min (i - start) (length d)) d = take-min_length d (i - start) in
+  let want : take (known.args.to - start) d ≡ take (min (known.args.to - start) (length d)) d =
+      take-min_length d (known.args.to - start) in
+  grind (known, known.loop-i.invariant, known.not-then-i-to, len, clamped, want) steps 12800000
+
+pub slice_upto-loop-i-preserved {𝓁} : slice_upto-loop-i-preserved-goal {𝓁}
+slice_upto-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i 0 ] = take-step-ℕ bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, append_assoc)
+pub slice_upto-returns {𝓁} : slice_upto-returns-goal {𝓁}
+slice_upto-returns known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let clamped : take i bs ≡ take (min i (length bs)) bs = take-min_length bs i in
+  let want : take known.args.n bs ≡ take (min known.args.n (length bs)) bs =
+      take-min_length bs known.args.n in
+  grind (known, known.loop-i.invariant, known.not-then-i-n, clamped, want) steps 12800000
+
+pub split_pieces-loop-i-preserved {𝓁} : split_pieces-loop-i-preserved-goal {𝓁}
+unfolding count_amp pieces split_amp
+split_pieces-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : drop i bs ≡ get_or bs i 0 ∷ drop (i + 1) bs = drop-step-ℕ bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step)
+pub params_of-loop-i-preserved {𝓁} : params_of-loop-i-preserved-goal {𝓁}
+unfolding params_fold param_of
+params_of-loop-i-preserved known =
+  let fold : (p : List ℕ) (rest : List (List ℕ)) (out : List Param) →
+      params_fold (p ∷ rest) out ≡ params_fold rest (out ++ [ param_of p ]) =
+      λ p rest out. refl in
+  grind (known, known.loop-i.invariant, known.loop-i-test.is, known.i.is, known.borrow-push,
+    known.param_of.ensures, known.element-value.is, drop-step-LL, get_elem?-eq-get_or,
+    append-nil, length-append, append_assoc) steps 12800000
+
+pub params_of-returns {𝓁} : params_of-returns-goal {𝓁}
+unfolding params_fold param_of
+params_of-returns known =
+  let end : params_fold [] known.loop-i.out ≡ known.loop-i.out = refl in
+  grind (known, known.loop-i.invariant, known.loop-i-test.is, drop-length-nil, end)
+    steps 12800000
+
+pub first_decoded-loop-i-preserved {𝓁} : first_decoded-loop-i-preserved-goal {𝓁}
+unfolding first_decoded first_raw has_key param_is decodable percent_decode_of
+first_decoded-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.ps.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i ([] , None)) = got-at Param bs ([] , None) i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i ([] , None) ] = take-step-Param bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, first_raw-snoc-old, first_raw-snoc-new, has_key-snoc)
+pub first_decoded-returns {𝓁} : first_decoded-returns-goal {𝓁}
+unfolding first_decoded first_raw has_key param_is decodable percent_decode_of
+first_decoded-returns known =
+  let i = known.loop-i.i in
+  let ps = known.args.ps.now in
+  let full : take i ps ≡ ps = take-of_length_le ps i (omega (known)) in
+  grind (known, known.loop-i.invariant, full)
+
+pub param_is-loop-i-preserved {𝓁} : param_is-loop-i-preserved-goal {𝓁}
+unfolding param_is list_eq
+param_is-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.key.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i 0 ] = take-step-ℕ bs i (omega (known)) in
+  let cs = known.args.named.now in
+  let at-2 : get_elem? cs i ≡ Some (get_or cs i 0) = got-at ℕ cs 0 i (omega (known)) in
+  let step-2 : take (i + 1) cs ≡ take i cs ++ [ get_or cs i 0 ] = take-step-ℕ cs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, at-2, step-2, list_eq-snoc)
+pub param_is-returns {𝓁} : param_is-returns-goal {𝓁}
+unfolding param_is
+param_is-returns known =
+  grind (known, known.loop-i.invariant, take-length, list_eq-nil)
+
+pub param_is-returns-then-len-len {𝓁} : param_is-returns-then-len-len-goal {𝓁}
+unfolding param_is
+param_is-returns-then-len-len known =
+  grind (known, list_eq-length, lengths)
+
+pub tr_values-loop-i-preserved {𝓁} : tr_values-loop-i-preserved-goal {𝓁}
+unfolding any_list decodable keep_once param_is percent_decode_of tr_fold tr_step value_decoded
+tr_values-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.ps.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i ([] , None)) = got-at Param bs ([] , None) i (omega (known)) in
+  let step : drop i bs ≡ get_or bs i ([] , None) ∷ drop (i + 1) bs = drop-step-Param bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, param_is, decodable, percent_decode_of)
+pub tr_values-returns {𝓁} : tr_values-returns-goal {𝓁}
+unfolding tr_fold tr_values
+tr_values-returns known =
+  grind (known, known.loop-i.invariant, drop-length-nil)
+
+pub keep_once-loop-i-preserved {𝓁} : keep_once-loop-i-preserved-goal {𝓁}
+unfolding keep_once any_list
+keep_once-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.acc in
+  let f : List ℕ → Bool = λ (w : List ℕ). list_eq eqb w known.args.v.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i []) = got-at (List ℕ) bs [] i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i [] ] = take-step-LL bs i (omega (known)) in
+  let snoc : any_list f (take i bs ++ [ get_or bs i [] ])
+      ≡ (any_list f (take i bs) || f (get_or bs i [])) =
+      any_list-snoc f (take i bs) (get_or bs i []) in
+  grind (auto, known, known.loop-i.invariant, known.i.is, at, step, snoc, with_lists)
+    steps 12800000
+
+pub keep_once-returns {𝓁} : keep_once-returns-goal {𝓁}
+unfolding keep_once any_list
+keep_once-returns known =
+  let f : List ℕ → Bool = λ (w : List ℕ). list_eq eqb w known.args.v.now in
+  let full : take known.loop-i.i known.args.acc ≡ known.args.acc =
+      take-of_length_le known.args.acc known.loop-i.i (omega (known)) in
+  let any : any_list f known.args.acc ≡ known.loop-i.found =
+      grind (auto, known.loop-i.invariant.1, full) in
+  let done : keep_once known.args.acc known.args.v.now
+      ≡ cond known.loop-i.found known.args.acc (known.args.acc ++ [ known.args.v.now ]) =
+      grind (auto, any) in
+  grind (auto, known, known.loop-i.invariant, full, any, done) steps 12800000
+
+pub keep_once-returns-then-found {𝓁} : keep_once-returns-then-found-goal {𝓁}
+unfolding keep_once any_list
+keep_once-returns-then-found known =
+  let f : List ℕ → Bool = λ (w : List ℕ). list_eq eqb w known.args.v.now in
+  let full : take known.loop-i.i known.args.acc ≡ known.args.acc =
+      take-of_length_le known.args.acc known.loop-i.i (omega (known)) in
+  let any : any_list f known.args.acc ≡ known.loop-i.found =
+      grind (auto, known.loop-i.invariant.1, full) in
+  let done : keep_once known.args.acc known.args.v.now
+      ≡ cond known.loop-i.found known.args.acc (known.args.acc ++ [ known.args.v.now ]) =
+      grind (auto, any) in
+  grind (auto, known, known.loop-i.invariant, full, any, done) steps 12800000
+
+pub all_eq-loop-i-preserved {𝓁} : all_eq-loop-i-preserved-goal {𝓁}
+unfolding list_eq
+all_eq-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.a.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i 0 ] = take-step-ℕ bs i (omega (known)) in
+  let cs = known.args.b.now in
+  let at-2 : get_elem? cs i ≡ Some (get_or cs i 0) = got-at ℕ cs 0 i (omega (known)) in
+  let step-2 : take (i + 1) cs ≡ take i cs ++ [ get_or cs i 0 ] = take-step-ℕ cs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, at-2, step-2, list_eq-snoc)
+pub all_eq-in_bounds-b {𝓁} : all_eq-in_bounds-b-goal {𝓁}
+all_eq-in_bounds-b known =
+  grind (known, known.loop-i.invariant, lengths)
+
+pub all_eq-returns-clause-yes {𝓁} : all_eq-returns-clause-yes-goal {𝓁}
+all_eq-returns-clause-yes known =
+  let i = known.loop-i.i in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let flag : list_eq eqb a b ≡ known.loop-i.same =
+      grind (auto, known.loop-i.invariant.2,
+        take-of_length_le a i (omega (known)), take-of_length_le b i (omega (known))) in
+  grind (auto, known, flag, list_eq-of-true) steps 12800000
+
+pub all_eq-returns-clause-no {𝓁} : all_eq-returns-clause-no-goal {𝓁}
+unfolding list_eq
+all_eq-returns-clause-no known =
+  let i = known.loop-i.i in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let fa : take i a ≡ a = take-of_length_le a i (omega (known)) in
+  let fb : take i b ≡ b = take-of_length_le b i (omega (known)) in
+  grind (known, known.loop-i.invariant, known.loop-i-test.is, fa, fb, list_eq-of_eq)
+
+pub xt_all_parse-loop-i-preserved {𝓁} : xt_all_parse-loop-i-preserved-goal {𝓁}
+unfolding xt_values xt_parses_value all all_xt_ok xt_ok decodable value_decoded
+xt_all_parse-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.ps.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i ([] , None)) = got-at Param bs ([] , None) i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i ([] , None) ] = take-step-Param bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, xt_values-snoc, all-snoc, all_xt_ok-snoc, xt_ok-of-some)
+pub xt_all_parse-returns {𝓁} : xt_all_parse-returns-goal {𝓁}
+unfolding xt_values xt_parses_value all all_xt_ok xt_ok decodable value_decoded
+xt_all_parse-returns known =
+  grind (known, known.loop-i.invariant, take-length, all-nil, all_xt_ok-nil)
+
+pub count_v1-loop-i-preserved {𝓁} : count_v1-loop-i-preserved-goal {𝓁}
+unfolding count_v1 xt_value value_is_btmh
+count_v1-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.ps.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i ([] , None)) = got-at Param bs ([] , None) i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i ([] , None) ] = take-step-Param bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, count_v1-snoc)
+pub count_v1-overflow_add-n {𝓁} : count_v1-overflow_add-n-goal {𝓁}
+count_v1-overflow_add-n known =
+  grind (known, known.loop-i.invariant, known.ranges)
+
+pub count_v1-returns {𝓁} : count_v1-returns-goal {𝓁}
+unfolding count_v1 xt_value value_is_btmh
+count_v1-returns known =
+  grind (known, known.loop-i.invariant, take-length)
+
+pub count_v2-loop-i-preserved {𝓁} : count_v2-loop-i-preserved-goal {𝓁}
+unfolding count_v2 xt_value value_is_btmh
+count_v2-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.ps.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i ([] , None)) = got-at Param bs ([] , None) i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i ([] , None) ] = take-step-Param bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, count_v2-snoc)
+pub count_v2-overflow_add-n {𝓁} : count_v2-overflow_add-n-goal {𝓁}
+count_v2-overflow_add-n known =
+  grind (known, known.loop-i.invariant, known.ranges)
+
+pub count_v2-returns {𝓁} : count_v2-returns-goal {𝓁}
+unfolding count_v2 xt_value value_is_btmh
+count_v2-returns known =
+  grind (known, known.loop-i.invariant, take-length)
+
+pub xt_first_v1-loop-i-preserved {𝓁} : xt_first_v1-loop-i-preserved-goal {𝓁}
+unfolding v1_first xt_value value_is_btmh
+xt_first_v1-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.ps.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i ([] , None)) = got-at Param bs ([] , None) i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i ([] , None) ] = take-step-Param bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, v1_first-append-some, v1_first-append-none)
+pub xt_first_v1-returns {𝓁} : xt_first_v1-returns-goal {𝓁}
+unfolding v1_first xt_value value_is_btmh
+xt_first_v1-returns known =
+  grind (known, known.loop-i.invariant, take-length)
+
+pub xt_first_v1-returns-clause-len {𝓁} : xt_first_v1-returns-clause-len-goal {𝓁}
+xt_first_v1-returns-clause-len known v eq =
+  grind (known, known.loop-i.invariant, v1_first-length, eq)
+
+pub xt_first_v2-loop-i-preserved {𝓁} : xt_first_v2-loop-i-preserved-goal {𝓁}
+unfolding v2_first xt_value value_is_btmh
+xt_first_v2-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.ps.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i ([] , None)) = got-at Param bs ([] , None) i (omega (known)) in
+  let step : take (i + 1) bs ≡ take i bs ++ [ get_or bs i ([] , None) ] = take-step-Param bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, v2_first-append-some, v2_first-append-none)
+pub xt_first_v2-returns {𝓁} : xt_first_v2-returns-goal {𝓁}
+unfolding v2_first xt_value value_is_btmh
+xt_first_v2-returns known =
+  grind (known, known.loop-i.invariant, take-length)
+
+pub xt_first_v2-returns-clause-len {𝓁} : xt_first_v2-returns-clause-len-goal {𝓁}
+xt_first_v2-returns-clause-len known v eq =
+  grind (known, known.loop-i.invariant, v2_first-length, eq)
+
+pub equals_index-loop-i-preserved {𝓁} : equals_index-loop-i-preserved-goal {𝓁}
+unfolding equals_index
+equals_index-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let bs = known.args.piece.now in
+  let at : get_elem? bs i ≡ Some (get_or bs i 0) = got-at ℕ bs 0 i (omega (known)) in
+  let step : drop i bs ≡ get_or bs i 0 ∷ drop (i + 1) bs = drop-step-ℕ bs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step)
+pub equals_index-returns-then-piece-eq61-clause-some {𝓁} :
+    equals_index-returns-then-piece-eq61-clause-some-goal {𝓁}
+unfolding equals_index
+equals_index-returns-then-piece-eq61-clause-some known i eq =
+  let now : equals_index (drop known.loop-i.i known.args.piece.now) ≡ Some zero =
+      grind (known, eq, get_elem?-eq-get_or, drop-step-ℕ) steps 12800000 in
+  let here : equals_index known.args.piece.now ≡ Some (known.loop-i.i + zero) =
+      known.loop-i.invariant.1 zero now in
+  grind (known, here) steps 12800000
+
+pub xt_v2_of_value-returns {𝓁} : xt_v2_of_value-returns-goal {𝓁}
+xt_v2_of_value-returns known =
+  grind (known, btmh_1220_of-length, as_array_of-some)
+
+pub param_of-overflow_add-result {𝓁} : param_of-overflow_add-result-goal {𝓁}
+param_of-overflow_add-result known =
+  let piece = known.args.piece.now in
+  let j = known.in-Some.field-0 in
+  let ei : equals_index piece ≡ Some j =
+      grind (auto, known.equals_index.ensures, known.in-Some.is) in
+  let lt : j < length piece = equals_index-lt_of_some piece (Some j) ei j refl in
+  omega (lt, known.ranges.piece-length)
+
+pub parse-returns-clause-some {𝓁} : parse-returns-clause-some-goal {𝓁}
+unfolding matches good_query parsable piece_count v1_of_query v2_of_query display_of_query trackers_of_query webseeds_of_query some_decodes_to
+parse-returns-clause-some known m eq =
+  let uri = known.args.uri.now in
+  let q : List ℕ = elim known.query_of.result [ None ↦ [] | Some v ↦ v ] in
+  let ps = known.params_of-ps.result in
+  let qe : query_of uri ≡ Some q =
+      grind (auto, known, known.query_of.ensures.value, known.query_of) steps 12800000 in
+  let pe : ps ≡ params_of q =
+      grind (auto, known.params_of-ps, known.params_of-ps.ensures.value, qe) steps 12800000 in
+  let xt : (all xt_parses_value (xt_values ps) && all_xt_ok ps) ≡ true =
+      grind (auto, known.xt_all_parse.ensures.value, known.if-not-xt_all_parse) in
+  let c1 : count_v1 ps ≡ known.count_v1.result = grind (auto, known.count_v1.ensures.value, pe) in
+  let c2 : count_v2 ps ≡ known.count_v2.result = grind (auto, known.count_v2.ensures.value, pe) in
+  let l1 : known.count_v1.result ≤ 1 = grind (auto, known.if-count_v1, known.count_v1.ensures.value, pe) in
+  let l2 : known.count_v2.result ≤ 1 = grind (auto, known.if-count_v2, known.count_v2.ensures.value, pe) in
+  let f1 : v1_first ps ≡ known.xt_first_v1.result =
+      grind (auto, known.xt_first_v1.ensures.value, pe) in
+  let f2 : v2_first ps ≡ known.xt_first_v2-v2_bytes.result =
+      grind (auto, known.xt_first_v2-v2_bytes.ensures.value, pe) in
+  let gq : good_query known.params_of-ps.result ≡ true =
+      elim (known.match-xt_first_v1.branch)
+        [ inl arm ↦
+            elim (known.match-v2_bytes-2.branch)
+              [ inl arm2 ↦ grind (auto, arm, arm2, known.match-v2_bytes-2, f2) steps 12800000
+              | inr arm2 ↦
+                  good_query-v2-of ps known.count_v1.result known.count_v2.result
+                    known.xt_first_v2-v2_bytes.result xt c1 c2 l1 l2 f2
+                    (λ no. grind (auto, arm, arm2, f2, no) steps 12800000) ]
+        | inr arm ↦
+            good_query-v1-of ps known.count_v1.result known.count_v2.result
+              known.xt_first_v1.result xt c1 c2 l1 l2 f1
+              (λ no. grind (auto, arm, f1, no) steps 12800000) ] in
+  let gq2 : good_query (params_of q) ≡ true = grind (auto, gq, pe) steps 12800000 in
+  let pa : parsable uri ≡ true = parsable-of-query_of uri q qe gq2 in
+  let h1 : v1_of_query uri ≡ m.info_hash_v1 =
+      grind (auto, known, eq, pe, qe, trunc20, xt_value, v1_first, v2_first, with_powers)
+        steps 12800000 in
+  let h2 : v2_of_query uri ≡ m.info_hash_v2 =
+      grind (auto, known, eq, pe, qe, xt_value, v2_first, with_powers) steps 12800000 in
+  let h3 : display_of_query uri ≡ m.display =
+      grind (auto, known, eq, pe, qe, first_decoded, first_raw, value_decoded, percent_decode_of)
+        steps 12800000 in
+  let h4 : trackers_of_query uri ≡ m.trackers =
+      grind (auto, known, eq, pe, qe, trackers_of, tr_values, tr_fold, tr_step, keep_once, with_lists,
+        list_eq, any_list) steps 12800000 in
+  let h5 : webseeds_of_query uri ≡ m.webseeds =
+      grind (auto, known, eq, pe, qe, first_decoded, first_raw, with_lists) steps 12800000 in
+  let h6 : piece_count q ≡ true = grind (auto, pieces-length, with_powers) steps 12800000 in
+  let h7 : (d : List ℕ) → m.display ≡ Some d →
+      decodes_to (elim (first_raw (params_of q) display_key) [ None ↦ [] | Some r ↦ r ]) d =
+      grind (auto, known, eq, pe, qe, first_decoded, first_raw, value_decoded, percent_decode_of,
+        decodes_to) steps 12800000 in
+  let h8 : (t : List ℕ) → any_list (λ x. list_eq eqb x t) (tr_values (params_of q)) ≡ true →
+      some_decodes_to (raws_of_key (params_of q) tracker_key) t ≡ true =
+      λ t ht. grind (auto, pe, tr_values-member, ht) steps 12800000 in
+  ( pa, matches-of uri q m qe h1 h2 h3 h4 h5 h6 h7 h8 pa )
+
+pub parse-returns-clause-none {𝓁} : parse-returns-clause-none-goal {𝓁}
+unfolding matches good_query parsable piece_count xt_is_good xt_values xt_value xt_ok all_xt_ok all any_list value_decoded decodable first_raw has_key param_is
+parse-returns-clause-none known eq =
+  let uri = known.args.uri.now in
+  let q : List ℕ = elim known.query_of.result [ None ↦ [] | Some v ↦ v ] in
+  let ps = known.params_of-ps.result in
+  let qe : query_of uri ≡ Some q =
+      grind (auto, known, known.query_of.ensures.value, known.query_of) steps 12800000 in
+  let pe : ps ≡ params_of q =
+      grind (auto, known.params_of-ps, known.params_of-ps.ensures.value, qe) steps 12800000 in
+  let xt : (all xt_parses_value (xt_values ps) && all_xt_ok ps) ≡ true =
+      grind (auto, known.xt_all_parse.ensures.value, known.if-not-xt_all_parse) in
+  let c1 : count_v1 ps ≡ known.count_v1.result = grind (auto, known.count_v1.ensures.value, pe) in
+  let c2 : count_v2 ps ≡ known.count_v2.result = grind (auto, known.count_v2.ensures.value, pe) in
+  let l1 : known.count_v1.result ≤ 1 = grind (auto, known.if-count_v1, known.count_v1.ensures.value, pe) in
+  let l2 : known.count_v2.result ≤ 1 = grind (auto, known.if-count_v2, known.count_v2.ensures.value, pe) in
+  let f1 : v1_first ps ≡ known.xt_first_v1.result =
+      grind (auto, known.xt_first_v1.ensures.value, pe) in
+  let f2 : v2_first ps ≡ known.xt_first_v2-v2_bytes.result =
+      grind (auto, known.xt_first_v2-v2_bytes.ensures.value, pe) in
+  let gq : good_query known.params_of-ps.result ≡ true =
+      elim (known.match-xt_first_v1.branch)
+        [ inl arm ↦
+            elim (known.match-v2_bytes-2.branch)
+              [ inl arm2 ↦ grind (auto, arm, arm2, known.match-v2_bytes-2, f2) steps 12800000
+              | inr arm2 ↦
+                  good_query-v2-of ps known.count_v1.result known.count_v2.result
+                    known.xt_first_v2-v2_bytes.result xt c1 c2 l1 l2 f2
+                    (λ no. grind (auto, arm, arm2, f2, no) steps 12800000) ]
+        | inr arm ↦
+            good_query-v1-of ps known.count_v1.result known.count_v2.result
+              known.xt_first_v1.result xt c1 c2 l1 l2 f1
+              (λ no. grind (auto, arm, f1, no) steps 12800000) ] in
+  let gq2 : good_query (params_of q) ≡ true = grind (auto, gq, pe) steps 12800000 in
+  let pf : parsable uri ≡ good_query (params_of q) = parsable-eq-query_of uri q qe in
+  let gf : good_query (params_of q) ≡ false = grind (auto, eq, pf) in
+  grind (gf, gq2) steps 12800000
