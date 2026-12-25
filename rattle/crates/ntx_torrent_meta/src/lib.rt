@@ -1334,7 +1334,7 @@ fn acceptable(info: &Value, whole: &Value) -> bool
     if has_key(info, K_FILE_TREE) {
         return v2_body(info, whole, name.as_slice(), ps);
     }
-    v1_body(info, name.as_slice(), ps)
+    v1_body(info, ps)
 }
 
 /// BEP 3 §info dictionary's `pieces`: a non-empty string whose length is a multiple of 20 ("The piece hashes
@@ -1342,10 +1342,24 @@ fn acceptable(info: &Value, whole: &Value) -> bool
 /// src/core/ntx_torrent.c:204's `hashes != expected`. A torrent with no bytes has no piece and no hash, so a
 /// total of nothing is refused, which src/core/ntx_store.c:268 also refuses.
 #[total]
-fn v1_body(info: &Value, name: &[u8], ps: u64) -> bool
+fn v1_body(info: &Value, ps: u64) -> bool
     ensures { result ≡ specs.v1_body info.now ps }
 {
-    let Some(fs) = v1_table(info, name, false) else {
+    // BEP 3's single-file name is `info`'s own: src/core/ntx_torrent.c:366 reads
+    // `ntx_be_dict_get(info, "name")` and `:400-405` copies `namebe->sp`, so the C never takes a name from
+    // its caller here. A `name` parameter of our own made this contract false, because `specs.v1_body`
+    // (specs/Lib.antt:877-885) asks `v1_files_of` for the table under `name_or info` -- a caller free to
+    // hand any name could make the code's table and the spec's table differ, e.g. `info` with
+    // `name = "a", length = 5, piece length = 5, pieces = 20 bytes` and caller `name = []`: the code refused
+    // on `component_ok([])` while the spec answered `true`. Reading the field here is what the only caller
+    // (below, `acceptable`'s twin) already did, so no torrent is judged differently. `specs.name_or`
+    // (specs/Lib.antt:855-856) is `dict_bytes`'s answer with `[]` when the field is absent, and
+    // `v1_component_ok`'s empty clause (specs/Lib.antt:310-314) refuses that name anyway.
+    let name: Vec<u8> = match dict_bytes(info, K_NAME) {
+        Some(bs) => bs,
+        None => Vec::new(),
+    };
+    let Some(fs) = v1_table(info, name.as_slice(), false) else {
         return false;
     };
     if fs.is_empty() {

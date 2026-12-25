@@ -67,8 +67,9 @@ from Rattle.ntx_torrent_meta.specs use
     if_v2, is_dict, is_dot, is_dotdot, is_padding_entry, is_padding_path, k_announce, k_attr, 
     k_file_tree, k_files, k_length, k_meta_version, k_path, k_name, k_pad, k_piece_layers, k_piece_length, k_pieces, 
     k_pieces_root, k_private, k_url_list, keep_bytes, key_ok, layer_len_ok, layer_pairs, 
-    layers_ok_whole, layers_present, leaf_file, leaf_ok, length_ok, lens_go, matches, member_keys, 
-    member_of, meta_files, meta_version_of, more_digits, n_hashes, nat_of, nilp, nonneg, np_files, 
+    layers_ok_whole, layers_present, leaf_file, leaf_ok, length_ok, lens_go, matches, member_keys, rows_of, 
+    member_of, meta_files, meta_version_of, more_digits, n_hashes, name_of, name_or, nat_of, nilp, nonneg,
+    np_files, 
     num_pieces_of, only_empty_row, opt_eqb, opt_file_eqb, opt_files_eqb, opt_none, pad_path, 
     path_bytes, path_one, paths_eqb, piece_count, piece_length_of, pow2, private_of, props_of, 
     props_ok, props_ok_node, props_only_two, root_is_single, root_of, root_ok, root_shape, row_ok, rows_go, 
@@ -171,6 +172,13 @@ pub dict-view-back : (xs : List (List ℕ × Value)) →
     Value-Dict-pair-list-view (Value-Dict-pair-list-back xs) ≡ xs
 dict-view-back [] = refl
 dict-view-back (x ∷ xs) = grind (dict-view-back xs)
+
+-- The borrow's `now` puts a `Vec`'s contents back through the generated view pair, exactly as
+-- `dict-view-back` does for a dictionary's rows: `Value-list-view (Value-list-back xs)` is `xs`, and without
+-- this a `Vec`'s `len` and the spec's `get_list` of the same field speak about two different lists.
+pub list-view-back : (xs : List Value) → Value-list-view (Value-list-back xs) ≡ xs
+list-view-back [] = refl
+list-view-back (x ∷ xs) = grind (list-view-back xs)
 
 pub take-all : (A : Type 0) (xs : List A) → take (length xs) xs ≡ xs
 take-all A xs = take-length xs
@@ -758,6 +766,16 @@ path_bytes-length (x ∷ rest) = ap suc (path_bytes-length rest)
 pub path_is_padding-returns-then-len-ne2 {𝓁} : path_is_padding-returns-then-len-ne2-goal {𝓁}
 unfolding pad_path is_padding_path path_bytes get_list get lookup entries_of list_eq k_pad all_digits more_digits FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
 path_is_padding-returns-then-len-ne2 known =
+  -- The one fact the refused arm needs, said out loud, because neither of the two levers that would produce
+  -- it works here: `grind` leaves `length (path_bytes (get_list fe k_path))` alone -- not a variable, and
+  -- `is_padding_path` has already been computed into `eqb (length (path_bytes (get_list fe k_path))) 2` --
+  -- and `rw` cannot rewrite inside the obligation, whose goal at that point is the generated,
+  -- non-`unfoldable` `path_is_padding-returns-then-len-ne2-goal`. A hypothesis needs no split. Four rewrites
+  -- say the length is the code's own `cs.len()`, which the arm's witness says is not 2:
+  --   length (path_bytes (get_list fe k_path)) = length (get_list fe k_path)   path_bytes-length
+  --                                     = length cs.now                        get_list-view
+  --                                     = cs.len()                             Vec::len's contract
+  --                                     ≢ 2                                    the arm's own witness
   -- An `elim` arm is handed no equation about the scrutinee, so the case analysis is written as a
   -- function against `(x : T) → (x ≡ scrutinee) → goal` and applied to `refl`: each arm then really
   -- does know which case it is in, and the `get_list` case that follows from it can be cited.
@@ -780,11 +798,26 @@ path_is_padding-returns-then-len-ne2 known =
                     get_list-other known.args.fe.now k_path w (grind (e, e2)) (grind (e2)))
               | Dict kvs ↦ λ e2. grind (e, e2, known, known.dict_get-cs.ensures.value,
                     get_list-other known.args.fe.now k_path w (grind (e, e2)) (grind (e2)))
-              | VList xs ↦ λ e2. grind (e, e2, known, get-lookup known.args.fe.now k_path,
+              | VList xs ↦ λ e2.
+                  -- Three levers tried against this arm, none of which bites, so it is left as the other three
+                  -- are and the finding is written down instead. (a) `grind` will not split
+                  -- `length (path_bytes (get_list fe k_path))`: not a variable, and `is_padding_path` has
+                  -- already been computed into `eqb (length (path_bytes (get_list fe k_path))) 2`. (b) Naming
+                  -- `path_bytes-length` at it changes nothing. (c) `rw` cannot reach into the obligation: the
+                  -- goal here is the generated, non-`unfoldable`
+                  -- `path_is_padding-returns-then-len-ne2-goal` -- "cannot be unfolded here: take it out of
+                  -- this `unfolding` ... or mark it `unfoldable` there" -- and the
+                  -- `(cs : List Value) → (cs ≡ get_list fe k_path) → goal` binder this file uses for `elim`
+                  -- arms leaves `rw` looking at that same abbreviation. What is left, and not tried: state the
+                  -- fact over the arm's own record path. The goal is spelled over
+                  -- `known.before.before.before.before.before.before.before.args.fe`, and a fact about
+                  -- `known.args.fe` checked and did not help -- `grind` keeps the two in different classes.
+                  grind (e, e2, known, get-lookup known.args.fe.now k_path,
                     more_digits-app, known.dict_get-cs.ensures.value, known.if-len-ne2.is,
                     known.len.ensures.value, known.in-List.is, known.in-Some.is,
                     path_bytes-length (get_list known.args.fe.now k_path),
                     get_list-view known.args.fe.now k_path xs (grind (e, e2))) ] in
+  
           inner w refl ] in
   step (lookup (entries_of known.args.fe.now) k_path) refl known
 
@@ -811,16 +844,26 @@ unfolding v1_entry v1_path_ok all_path_one path_one get get_nat get_list get_int
 v1_entry-returns-then-not-path_ok known =
   let g0 : get known.args.fe.now k_length ≡ lookup (entries_of known.args.fe.now) k_length = get-lookup known.args.fe.now k_length in
   let g1 : get known.args.fe.now k_path ≡ lookup (entries_of known.args.fe.now) k_path = get-lookup known.args.fe.now k_path in
+  -- The list the code walks and the list the spec asks about are the same list, and nothing in reach said so:
+  -- `grind` left `Value-list-back known.in-List.field-0` and the spec applied to `known.as_slice.result.now`
+  -- alone, because the borrow's `now` puts a `Vec`'s contents through the generated view pair, which is what
+  -- `list-view-back` is for. As one equation they land in the same class of `grind`'s congruence closure.
+  let av : known.as_slice.result.now ≡
+      get_list known.args.fe.now k_path =
+    grind (known.as_slice.ensures.value, known.in-List.is, known.in-Some-dict_get.is,
+      get_list-view known.args.fe.now k_path (Value-list-back known.in-List.field-0)
+        (grind (known.in-List.is, known.in-Some-dict_get.is, g1)),
+      list-view-back known.in-List.field-0) in
   elim (lookup (entries_of known.args.fe.now) k_length)
-    [ None ↦ grind (g0, g1, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
+    [ None ↦ grind (g0, g1, av, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
     | Some q ↦ elim (lookup (entries_of known.args.fe.now) k_path)
-        [ None ↦ grind (g0, g1, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
+        [ None ↦ grind (g0, g1, av, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
         | Some w ↦ elim w
-            [ Bytes bs ↦ grind (g0, g1, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
-            | Int x ↦ grind (g0, g1, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
+            [ Bytes bs ↦ grind (g0, g1, av, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
+            | Int x ↦ grind (g0, g1, av, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
             | VList xs ↦
-            grind (g0, g1, known, all_path_one-app, path_bytes-Bytes-single, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
-            | Dict kvs ↦ grind (g0, g1, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases) ] ] ]
+            grind (g0, g1, av, known, all_path_one-app, path_bytes-Bytes-single, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases)
+            | Dict kvs ↦ grind (g0, g1, av, known, known.if-not-path_ok.is, known.in-List.is, known.in-Some-dict_get.is, known.as_slice.ensures.value, known.path_ok.ensures.value, get_list_cases) ] ] ]
 
 pub v1_entries-loop-i-preserved {𝓁} : v1_entries-loop-i-preserved-goal {𝓁}
 v1_entries-loop-i-preserved known =
@@ -844,26 +887,36 @@ unfolding v1_table v1_files_of v1_entries get get_list get_nat get_int lookup en
 v1_table-returns-then-has_key-3 known =
   let g0 : get known.args.info.now k_length ≡ lookup (entries_of known.args.info.now) k_length = get-lookup known.args.info.now k_length in
   let g1 : get known.args.info.now k_files ≡ lookup (entries_of known.args.info.now) k_files = get-lookup known.args.info.now k_files in
+  -- The list the code walks and the list the spec asks about are the same list, and nothing in reach said so:
+  -- `grind` left `Value-list-back known.in-List.field-0` and the spec applied to `known.as_slice.result.now`
+  -- alone, because the borrow's `now` puts a `Vec`'s contents through the generated view pair, which is what
+  -- `list-view-back` is for. As one equation they land in the same class of `grind`'s congruence closure.
+  let av : known.as_slice.result.now ≡
+      get_list known.args.info.now k_files =
+    grind (known.as_slice.ensures.value, known.in-List.is, known.in-Some-dict_get.is,
+      get_list-view known.args.info.now k_files (Value-list-back known.in-List.field-0)
+        (grind (known.in-List.is, known.in-Some-dict_get.is, g1)),
+      list-view-back known.in-List.field-0) in
   elim (lookup (entries_of known.args.info.now) k_length)
     [ None ↦ elim (lookup (entries_of known.args.info.now) k_files)
-        [ None ↦ grind (g0, g1, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
+        [ None ↦ grind (g0, g1, av, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
           known.has_key-2.ensures.value, known.not-then-has_key, known.has_key.ensures.value,
           known.dict_get-xs.ensures.value, known.v1_entries.ensures.value, get_list_cases)
         | Some w ↦ elim w
-            [ Bytes bs ↦ grind (g0, g1, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
+            [ Bytes bs ↦ grind (g0, g1, av, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
           known.has_key-2.ensures.value, known.not-then-has_key, known.has_key.ensures.value,
           known.dict_get-xs.ensures.value, known.v1_entries.ensures.value, get_list_cases)
-            | Int x ↦ grind (g0, g1, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
+            | Int x ↦ grind (g0, g1, av, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
           known.has_key-2.ensures.value, known.not-then-has_key, known.has_key.ensures.value,
           known.dict_get-xs.ensures.value, known.v1_entries.ensures.value, get_list_cases)
             | VList xs ↦
-            grind (g0, g1, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
+            grind (g0, g1, av, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
           known.has_key-2.ensures.value, known.not-then-has_key, known.has_key.ensures.value,
           known.dict_get-xs.ensures.value, known.v1_entries.ensures.value, v1_entries-app, all_path_one-app, get_list_cases)
-            | Dict kvs ↦ grind (g0, g1, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
+            | Dict kvs ↦ grind (g0, g1, av, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
           known.has_key-2.ensures.value, known.not-then-has_key, known.has_key.ensures.value,
           known.dict_get-xs.ensures.value, known.v1_entries.ensures.value, get_list_cases) ] ]
-    | Some q ↦ grind (g0, g1, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
+    | Some q ↦ grind (g0, g1, av, known, known.if-has_key-3.is, known.has_key-3.ensures.value, known.if-has_key-2.is,
           known.has_key-2.ensures.value, known.not-then-has_key, known.has_key.ensures.value,
           known.dict_get-xs.ensures.value, known.v1_entries.ensures.value, get_list_cases) ]
 
@@ -886,11 +939,11 @@ has_empty_key-loop-i-preserved known =
   grind (known, known.loop-i.invariant, at, step, any_row-app, known.is_empty.ensures.value, known.len.ensures.value)
 
 pub props_rows_ok-returns-then-not-eq {𝓁} : props_rows_ok-returns-then-not-eq-goal {𝓁}
-unfolding props_only_two entries_of dict_of lookup FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
+unfolding props_only_two entries_of dict_of lookup FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of Value-Dict-pair-list-back Value-Dict-pair-list-view
 props_rows_ok-returns-then-not-eq known =
   elim (any_row (take known.loop-i.i known.in-Dict.field-0))
-    [ true ↦ grind (known, known.loop-i.invariant, known.as_slice-key.ensures.value, known.deref.ensures.value, get_list_cases)
-    | false ↦ grind (known, known.loop-i.invariant, known.as_slice-key.ensures.value, known.deref.ensures.value, get_list_cases) ]
+    [ true ↦ grind (known, known.loop-i.invariant, known.as_slice-key.ensures.value, known.deref.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
+    | false ↦ grind (known, known.loop-i.invariant, known.as_slice-key.ensures.value, known.deref.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0) ]
 
 pub child_ok-returns-then-has_empty_key {𝓁} : child_ok-returns-then-has_empty_key-goal {𝓁}
 unfolding tree_child_ok leaf_ok only_empty_row props_of first_empty_row has_empty_key any_row get_rows entries_of get get_nat get_int lookup nonneg nat_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of get_bytes get_list has_byte has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nilp np_files num_pieces_of opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
@@ -1328,28 +1381,28 @@ big_count-returns-then-length-ps known =
     files_meta_eqb-to-files_eqb)
 
 pub has_layer_root-returns-else-deref {𝓁} : has_layer_root-returns-else-deref-goal {𝓁}
-unfolding member_of byte_rows get_rows entries_of get the lookup dict_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
+unfolding member_of byte_rows get_rows entries_of get the lookup dict_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of Value-Dict-pair-list-back Value-Dict-pair-list-view rows_of
 has_layer_root-returns-else-deref known =
   let g0 : get known.args.whole.now k_piece_layers ≡ lookup (entries_of known.args.whole.now) k_piece_layers = get-lookup known.args.whole.now k_piece_layers in
   elim (lookup (entries_of known.args.whole.now) k_piece_layers)
-    [ None ↦ grind (g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list_cases)
+    [ None ↦ grind (g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
     | Some w ↦ elim w
-        [ Dict kvs ↦ grind (g0, known, known.loop-i.invariant, lookup-nil, lookup-cons, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list_cases)
-        | Bytes bs ↦ grind (g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list_cases)
-        | Int x ↦ grind (g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list_cases)
-        | VList xs ↦ grind (g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list-view, get_list_cases) ] ]
+        [ Dict kvs ↦ grind (g0, known, known.loop-i.invariant, lookup-nil, lookup-cons, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
+        | Bytes bs ↦ grind (g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
+        | Int x ↦ grind (g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
+        | VList xs ↦ grind (g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list-view, get_list_cases, dict-view-back known.in-Dict.field-0) ] ]
 
 pub layers_ok-returns-else-deref {𝓁} : layers_ok-returns-else-deref-goal {𝓁}
-unfolding layers_ok_whole layer_len_ok big_count entries_ok every_big layers_present member_keys byte_rows get_rows entries_of get the lookup dict_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entry_len every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_pairs leaf_file leaf_ok length_ok lens_go matches member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
+unfolding layers_ok_whole layer_len_ok big_count entries_ok every_big layers_present member_keys byte_rows get_rows entries_of get the lookup dict_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entry_len every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_pairs leaf_file leaf_ok length_ok lens_go matches member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of Value-Dict-pair-list-back Value-Dict-pair-list-view rows_of
 layers_ok-returns-else-deref known =
   let g0 : get known.args.whole.now k_piece_layers ≡ lookup (entries_of known.args.whole.now) k_piece_layers = get-lookup known.args.whole.now k_piece_layers in
   elim (lookup (entries_of known.args.whole.now) k_piece_layers)
-    [ None ↦ grind (g0, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list_cases)
+    [ None ↦ grind (g0, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
     | Some w ↦ elim w
-        [ Dict kvs ↦ grind (g0, known, known.loop-i.invariant, known.loop-j.invariant, every_big-cong, entries_ok-cong, big_count-cong, files_meta_eqb-to-files_eqb, lookup-nil, lookup-cons, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list_cases)
-        | Bytes bs ↦ grind (g0, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list_cases)
-        | Int x ↦ grind (g0, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list_cases)
-        | VList xs ↦ grind (g0, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list-view, get_list_cases) ] ]
+        [ Dict kvs ↦ grind (g0, known, known.loop-i.invariant, known.loop-j.invariant, every_big-cong, entries_ok-cong, big_count-cong, files_meta_eqb-to-files_eqb, lookup-nil, lookup-cons, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
+        | Bytes bs ↦ grind (g0, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
+        | Int x ↦ grind (g0, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
+        | VList xs ↦ grind (g0, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list-view, get_list_cases, dict-view-back known.in-Dict.field-0) ] ]
 
 pub paths_eq-returns-then-len-len {𝓁} : paths_eq-returns-then-len-len-goal {𝓁}
 unfolding paths_eqb
@@ -1494,21 +1547,26 @@ webseeds-loop-i-preserved known =
                              keep_bytes-other-single, append-nil-right) ]
 
 pub v1_body-returns-else-v1_table {𝓁} : v1_body-returns-else-v1_table-goal {𝓁}
-unfolding v1_body v1_table n_hashes get_bytes get get_list get_nat get_int lookup entries_of nonneg nat_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits nilp np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v2_body v2_piece_len valid_meta walk walk_child webseeds_of
+unfolding v1_body v1_table name_or name_of n_hashes get_bytes get get_list get_nat get_int lookup entries_of nonneg nat_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits nilp np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v2_body v2_piece_len valid_meta walk walk_child webseeds_of
 v1_body-returns-else-v1_table known =
-  -- This obligation *is* the arm in which `v1_table (info, name, false)` answered `None` -- the record's own
-  -- `in-None` says so -- so the fact to use is that call's contract, not a split of the spec's `get`s. An
-  -- `elim` on `lookup (entries_of info.now) k_length` splits that occurrence and hands no equation about it,
-  -- which is how `grind` ended up modelling `get info k_length = Some x3` inside the arm that was supposed to
-  -- say it was absent.
-  let eq : opt_files_eqb (v1_table known.args.info.now known.args.name.now false)
+  -- `v1_body` now reads `info`'s own `name` (src/lib.rt:1345-1360, which is what
+  -- src/core/ntx_torrent.c:366 does), so the name this `v1_table` call was made with is the callee record's
+  -- own argument rather than something I spell out. Three facts and two rewrites, no case split: `nm` says
+  -- the spec's `name_or info` *is* that argument, `un` is the callee's contract read at the arm's `in-None`,
+  -- `un2` carries it to the spec's `v1_files_of` through `v1_table-set`, and the goal's `elim` then reduces
+  -- by rewriting. An `elim` on `get info k_length` -- what this proof used to do -- splits that occurrence
+  -- and hands no equation about it, which is how `grind` ended up modelling `get info k_length = Some x3`
+  -- inside the arm whose point was that it was absent.
+  let nm : name_or known.args.info.now ≡ known.as_slice.result.now =
+    grind (known, name_or, name_of, get_bytes, get, lookup, entries_of) in
+  let eq : opt_files_eqb (v1_table known.args.info.now known.as_slice.result.now false)
       known.v1_table-fs.result ≡ true = known.v1_table-fs.ensures.value in
-  let un : v1_table known.args.info.now known.args.name.now false ≡ None =
-    opt_files_eqb-none-right (v1_table known.args.info.now known.args.name.now false)
-      (rw (sym known.in-None.is) eq) in
-  let un2 : v1_files_of known.args.info.now known.args.name.now ≡ None =
+  let un : v1_table known.args.info.now known.as_slice.result.now false ≡ None =
+    opt_files_eqb-none-right (v1_table known.args.info.now known.as_slice.result.now false)
+      (rw (sym known.in-None-v1_table.is) eq) in
+  let un2 : v1_files_of known.args.info.now known.as_slice.result.now ≡ None =
     rw (sym (v1_table-set _ _)) un in
-  grind (un2, un, known.in-None.is, known, v1_body, v1_all, cond, with_lists)
+  rw (nm) (rw (un2) (grind (un2, un, known.in-None-v1_table.is, known, v1_body, v1_all, cond, with_lists)))
 
 pub validate-returns-else-files_of-clause-none {𝓁} : validate-returns-else-files_of-clause-none-goal {𝓁}
 unfolding get lookup entries_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta webseeds_of
