@@ -1,5 +1,5 @@
 # Proof and run targets for the Rattle module. Every Bazel call goes through fex.sh.
-.PHONY: prove one dev run size katest test sabotage
+.PHONY: prove one dev run size katest test sabotage needs
 
 FEX := ./fex.sh
 CRATE ?= spike
@@ -45,3 +45,10 @@ test:
 sabotage:
 	@echo "sabotage CRATE=$(CRATE): apply the crate's recorded mutant, then make prove (must fail)"
 	@exit 2
+
+# Every name a crate imports from `...crate.needs` must have an inhabitant in its proofs/, or the checker
+# never checks that obligation and a contract that looks proved is not (Task 9 found two this way).
+# Deliberately not a prerequisite of `prove`: six names in four crates closed before the rule existed, and
+# until they are fixed, wiring it in would fail every build for defects the crate being built does not have.
+needs:
+	@python3 tools/needs_check.py

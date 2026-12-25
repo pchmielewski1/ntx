@@ -6,7 +6,8 @@ were imported from `crate.needs` with no declaration anywhere, and BOTH targets 
 the checker does not demand an inhabitant per needs name, so an undeclared obligation is simply
 never checked, and a contract that looks proved is not. This script is the check the checker omits.
 
-Run it as `python3 rattle/tools/needs_check.py [crates-dir]`; exit 1 on any missing inhabitant.
+Run it as `make -C rattle needs`, or `python3 rattle/tools/needs_check.py [crates-dir]` from anywhere
+(cwd does not matter: the default is this file's own `../crates`); exit 1 on any missing inhabitant.
 It is only trustworthy if it is falsifiable: `git archive <sha> rattle/crates | tar -x -C /tmp/x`
 and point it at the extracted tree to see it report a known-missing name.
 """
@@ -14,17 +15,23 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else "rattle/crates")
+# Resolved from this file, not the cwd: `make -C rattle needs` runs it from rattle/, a human from the repo root.
+ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "crates")
 
-NEEDS_START = re.compile(r"^\s*from\s+\S*crate\.needs\s+use\b(.*)$")
+# `pub` before `from` is legal AnTT and was invisible here -- a needs-block nobody parsed is exactly the
+# silence this gate exists to catch, so it is accepted rather than assumed absent.
+NEEDS_START = re.compile(r"^\s*(?:pub\s+)?from\s+\S*crate\.needs\s+use\b(.*)$")
 # A continuation line is only indentation, names and commas -- nothing else. Anything else (a
 # comment, a blank line, a declaration) ends the import block. Without this the parser swallowed
 # prose from the comments that follow and reported every English word as a missing inhabitant.
 CONTINUATION = re.compile(r"^\s+[\w.\-']+(?:\s*,\s*[\w.\-']+)*,?\s*$")
 NAME = re.compile(r"[\w.\-']+")
 DECL = re.compile(
-    r"^\s*(?:(?:pub|mutual|partial)\s+)*(?:abbrev|theorem|lemma|mod|inductive|structure|record|def)?\s*"
-    r"([A-Za-z_][\w.\-']*)\s*[:=({]"
+    # The keyword and its modifier, in either order: the crates write both `pub abbrev x :` and
+    # `abbrev pub x :` (proofs/Invariants/ForTests/Tests.antt:13), and a declaration this misses turns a
+    # proved obligation into a reported MISSING.
+    r"^\s*(?:(?:pub|mutual|partial)\s+)*(?:abbrev|theorem|lemma|mod|inductive|structure|record|def)?"
+    r"\s*(?:(?:pub|mutual|partial)\s+)*([A-Za-z_][\w.\-']*)\s*[:=({]"
 )
 
 
@@ -56,7 +63,9 @@ def needs_names(text: str) -> set[str]:
 def declared_names(crate: Path) -> set[str]:
     """Every name a proofs/ file gives a statement or definition to, plus record field labels."""
     names: set[str] = set()
-    for pf in sorted((crate / "proofs").glob("*.antt")):
+    # rglob, not glob: the ForTests convention puts statements in proofs/Invariants/ForTests.antt and
+    # proofs/Invariants/ForTests/Tests.antt, and a record down there is still an inhabitant.
+    for pf in sorted((crate / "proofs").rglob("*.antt")):
         for line in pf.read_text(encoding="utf-8").splitlines():
             line = strip_comment(line)
             m = DECL.match(line)
@@ -72,7 +81,8 @@ def main() -> int:
         if not (crate / "proofs").is_dir():
             continue
         declared = declared_names(crate)
-        for pf in sorted((crate / "proofs").glob("*.antt")):
+        # Same reason as in declared_names: a needs-import block can live in a nested ForTests file.
+        for pf in sorted((crate / "proofs").rglob("*.antt")):
             for name in sorted(needs_names(pf.read_text(encoding="utf-8"))):
                 checked += 1
                 # Naming conventions, checked exactly (no fuzzy prefix matching, which would turn
