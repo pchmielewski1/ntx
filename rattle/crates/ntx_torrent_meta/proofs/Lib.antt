@@ -1119,6 +1119,51 @@ num_pieces-loop-i-preserved known =
     take-step-FileMeta fs i (omega (known)) in
   grind (known, known.loop-i.invariant, at, step, has_root-app, file_metas_of-app)
 
+-- ---- `dir_ok`'s fuel, and the one thing its contract cannot say -------------------------------
+--
+-- `every_row_ok` is `every_child_ok` shifted by one fuel: the walk asks every child at the fuel it was
+-- handed, where `every_child_ok f` asks each child at `f - 1`. That is the direction the loop invariant
+-- of `dir_ok` uses, and these are the two facts that show the shift is real rather than cosmetic:
+-- `tree_child_ok` really does get stricter as the fuel falls, and `dir_ok`'s own clause falls by two.
+
+pub every_row_ok-every_child_ok : (fuel : ℕ) (xs : List (List ℕ × Value)) →
+    every_row_ok fuel xs ≡ every_child_ok (suc fuel) xs
+unfolding every_row_ok every_child_ok
+every_row_ok-every_child_ok fuel [] = refl
+every_row_ok-every_child_ok fuel ((k , v) ∷ rest) = grind (every_row_ok-every_child_ok fuel rest)
+
+-- A file's dictionary in the shape BEP 52 §length gives it: the one zero-length key, whose value is a
+-- properties dictionary holding §length = 0 and no `pieces root`, which is what §pieces root asks of a
+-- zero-length file. `leaf_ok` accepts it, so `tree_child_ok` accepts it at any non-zero fuel.
+abbrev leaf-of : Value
+leaf-of = Dict (dict_of [ ([] , Dict (dict_of [ (k_length , Int (pos zero)) ])) ])
+
+pub leaf-of-ok : leaf_ok leaf-of ≡ true
+leaf-of-ok = refl
+
+pub tree_child_ok-leaf-of-at-one : tree_child_ok (suc zero) leaf-of ≡ true
+tree_child_ok-leaf-of-at-one = refl
+
+pub tree_child_ok-leaf-of-at-none : tree_child_ok zero leaf-of ≡ false
+tree_child_ok-leaf-of-at-none = refl
+
+-- The row a directory of one file is: a name, and the file above. At fuel 2 the walk accepts it -- the key
+-- has no NUL and the child passes `child_ok 1`, which is `tree_child_ok 1` -- and `specs.dir_ok 2` refuses
+-- it, because `dir_ok (suc f)` asks `every_child_ok f`, which asks the child for `tree_child_ok (f - 1)`.
+-- The two are one fuel apart per level of nesting, which is `dir_ok`'s contract, not this proof's claim:
+-- see the report.
+
+pub dir_ok-two-refuses_a_one_file_tree :
+    dir_ok (suc (suc zero)) (Dict (dict_of [ ([ 1 ] , leaf-of) ])) ≡ false
+dir_ok-two-refuses_a_one_file_tree = refl
+
+pub every_row_ok-one-accepts_the_same_row : every_row_ok (suc zero) [ ([ 1 ] , leaf-of) ] ≡ true
+every_row_ok-one-accepts_the_same_row = refl
+
+pub every_child_ok-one-refuses_the_same_row :
+    every_child_ok (suc zero) [ ([ 1 ] , leaf-of) ] ≡ false
+every_child_ok-one-refuses_the_same_row = refl
+
 pub ruleset default_tactic =
   (auto, with_elements, with_lists, with_powers, take-zero, drop-length-nil, append-nil-right,
    take-step-ℕ, take-step-Value, take-step-Pair, take-step-FileMeta, more_digits-app, all_path_one-app,
