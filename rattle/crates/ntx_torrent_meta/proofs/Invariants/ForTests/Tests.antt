@@ -1,0 +1,28 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The two KAT loops. A counter that grows by one at most per row is bounded by the rows it has already
+-- passed: the rows still to come plus the rows counted never exceed the rows there were, and that is what
+-- keeps `labelled + 1` inside `i32` without quoting the row count.
+from RattleGenerated.Prelude use ThisTarget
+mod Tests {𝓁} ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use length, pos, ⊤, ℤ, ◌+ℤ◌, ◌≤◌, ◌≤ℤ◌
+from Prim.Native.Nat use zero
+use Rattle.ntx_torrent_meta.crate.given {𝓁} as goal
+
+abbrev pub tests-every_field_of_every_row : goal.tests-every_field_of_every_row-given {0}
+tests-every_field_of_every_row = record {
+  loop-kat = λ now. ⊤;
+  loop-w = λ now. ⊤;
+  loop-i = λ now. now.i ≤ length now.m.files;
+  loop-j = λ now. now.j ≤ length now.f.now.path × now.j ≤ length now.want.now.path.now
+}
+
+abbrev pub tests-the_c_divergences_are_the_labelled_rows :
+    goal.tests-the_c_divergences_are_the_labelled_rows-given {0}
+tests-the_c_divergences_are_the_labelled_rows = record {
+  loop-kat = λ now.
+      pos zero ≤ℤ now.labelled
+    × now.labelled +ℤ pos (length now.kat-iterator)
+        ≤ℤ pos (length now.kat-iterator-initial)
+}

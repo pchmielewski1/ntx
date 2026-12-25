@@ -17,7 +17,7 @@ from Rattle.ntx_torrent_meta.crate.given use
     copy_path-given, dir_ok-given, digits_ok-given, drop_padding-given, files_eq-given, has_byte-given,
     has_empty_key-given, has_layer_root-given, layers_ok-given, leaf_file-given, np_files-given,
     num_pieces-given, path_components-given, path_ok-given, paths_eq-given, props_rows_ok-given,
-    sum_lengths-given, tests-every_field_of_every_row-given, tests-the_c_divergences_are_the_labelled_rows-given,
+    sum_lengths-given,
     v1_entries-given, walk_child_into-given, walk_into-given, webseeds-given,
     child_ok-size-type, dir_ok-size-type, walk_child_into-size-type, walk_into-size-type
 
@@ -262,24 +262,4 @@ num_pieces = record {
       now.i ≤ length now.m.now.files
     × now.has_v2 ≡ has_root (file_metas_of (take now.i now.m.now.files));
   loop-i-measure = λ now. length now.m.files - now.i;
-}
-
--- The two KAT loops. A counter that grows by one at most per row is bounded by the rows it has already
--- passed: the rows still to come plus the rows counted never exceed the rows there were, and that is what
--- keeps `labelled + 1` inside `i32` without quoting the row count.
-abbrev pub tests-every_field_of_every_row {𝓁} : tests-every_field_of_every_row-given {𝓁, _}
-tests-every_field_of_every_row = record {
-  loop-kat = λ now. ⊤;
-  loop-w = λ now. ⊤;
-  loop-i = λ now. now.i ≤ length now.m.files;
-  loop-j = λ now. now.j ≤ length now.f.now.path × now.j ≤ length now.want.now.path.now
-}
-
-abbrev pub tests-the_c_divergences_are_the_labelled_rows {𝓁} :
-    tests-the_c_divergences_are_the_labelled_rows-given {𝓁, _}
-tests-the_c_divergences_are_the_labelled_rows = record {
-  loop-kat = λ now.
-      pos zero ≤ℤ now.labelled
-    × now.labelled +ℤ pos (length now.kat-iterator)
-        ≤ℤ pos (length now.kat-iterator-initial)
 }

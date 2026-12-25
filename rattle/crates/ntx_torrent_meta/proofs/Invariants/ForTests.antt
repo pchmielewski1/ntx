@@ -1,0 +1,14 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The KAT loops' invariants, which only the tests build can name.
+--
+-- `rattle_library` compiles `proofs/` twice, once with `--tests` and once without (bazel/proofs.bzl:247,
+-- :252), and a `tests-<name>-given` record exists only in the first. So the two records the KAT tests need
+-- live under `ForTests`, which the compiler reads only with `--tests`, and not in `Invariants.antt`: a
+-- plain `//crates/ntx_torrent_meta:ntx_torrent_meta` build names only what both builds can see.
+from RattleGenerated.Prelude use ThisTarget
+mod ForTests {𝓁} ⦃this_target : ThisTarget⦄ where
+pub mod Tests
+pub from Rattle.ntx_torrent_meta.crate.invariants.ForTests.Tests {𝓁} use
+    tests-every_field_of_every_row, tests-the_c_divergences_are_the_labelled_rows
