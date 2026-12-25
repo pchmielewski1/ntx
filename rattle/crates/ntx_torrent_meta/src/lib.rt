@@ -178,10 +178,16 @@ fn copy_bytes(b: &[u8]) -> Vec<u8>
 /// A copy of a path: the tree walk hands the same prefix to every child of a directory, and each child
 /// appends to its own copy. `copy_bytes` one level up.
 #[total]
-fn copy_path(xs: &[Vec<u8>]) -> Vec<Vec<u8>>
-    ensures { result ≡ xs.now }
+/// The prefix one child of a directory is walked at: its own sanitised key in front of the parent's path,
+/// which is the order `specs.rows_go` prepends it in (specs/Lib.antt:616) and the order `leaf_file` reads
+/// backwards -- it walks its prefix from the end (src/lib.rt:649-656), the way `ntx_torrent_v2_tree_walk`
+/// (src/core/ntx_torrent_v2.c:107-122) writes the components into the path buffer parent-first. Appending
+/// the key instead leaves every file below two directory levels with its components reversed.
+fn new_path(k: &[u8], xs: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.clean_key k.now ∷ xs.now }
 {
     let mut out: Vec<Vec<u8>> = Vec::new();
+    out.push(clean_key(k));
     let mut i = 0;
     while i < xs.len() {
         out.push(copy_bytes(xs[i].as_slice()));
@@ -189,6 +195,7 @@ fn copy_path(xs: &[Vec<u8>]) -> Vec<Vec<u8>>
     }
     out
 }
+
 
 /// `v`'s value under `key`, as a byte string, `None` when the key is absent or holds anything else. The C's
 /// `ntx_be_dict_get` followed by an `ntx_be_type(be) == NTX_BE_BYTES` test (src/core/ntx_torrent.c:177,
@@ -676,6 +683,7 @@ fn walk_child_into(
           ++ specs.spec_files (specs.walk_child fuel v.now prefix.now))
         out.new ≡ true)
       × (result ≡ false → specs.walk_child fuel v.now prefix.now ≡ None)
+      × (result ≡ true → specs.some (specs.walk_child fuel v.now prefix.now) ≡ true)
     }
 {
     if has_empty_key(v) {
@@ -707,6 +715,7 @@ fn walk_into(fuel: usize, v: &Value, prefix: &[Vec<u8>], out: &mut Vec<FileMeta>
           ++ specs.spec_files (specs.walk fuel (Some v.now) prefix.now))
         out.new ≡ true)
       × (result ≡ false → specs.walk fuel (Some v.now) prefix.now ≡ None)
+      × (result ≡ true → specs.some (specs.walk fuel (Some v.now) prefix.now) ≡ true)
     }
 {
     if fuel == 0 {
@@ -717,8 +726,7 @@ fn walk_into(fuel: usize, v: &Value, prefix: &[Vec<u8>], out: &mut Vec<FileMeta>
     };
     let mut i = 0;
     while i < rows.len() {
-        let mut here = copy_path(prefix);
-        here.push(clean_key(rows[i].0.as_slice()));
+        let here = new_path(rows[i].0.as_slice(), prefix);
         if !walk_child_into(fuel - 2, &rows[i].1, here.as_slice(), out) {
             return false;
         }

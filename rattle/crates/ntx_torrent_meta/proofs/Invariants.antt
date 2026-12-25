@@ -14,7 +14,7 @@ from std.Path use ap, subst, sym, ◌∙◌
 
 from Rattle.ntx_torrent_meta.crate.given use
     addr_end-given, align_ok-given, big_count-given, child_ok-given, clean_key-given, copy_bytes-given,
-    copy_path-given, dir_ok-given, digits_ok-given, drop_padding-given, files_eq-given, has_byte-given,
+    new_path-given, dir_ok-given, digits_ok-given, drop_padding-given, files_eq-given, has_byte-given,
     has_empty_key-given, has_layer_root-given, layers_ok-given, leaf_file-given, np_files-given,
     num_pieces-given, path_components-given, path_ok-given, paths_eq-given, props_rows_ok-given,
     sum_lengths-given,
@@ -73,12 +73,6 @@ copy_bytes = record {
   loop-i-measure = λ now. length now.b - now.i;
 }
 
-abbrev pub copy_path {𝓁} : copy_path-given {𝓁, _}
-copy_path = record {
-  loop-i = λ now.
-      now.i ≤ length now.xs.now × now.out ≡ now.out-initial ++ take now.i now.xs.now;
-  loop-i-measure = λ now. length now.xs - now.i;
-}
 
 abbrev pub path_ok {𝓁} : path_ok-given {𝓁, _}
 path_ok = record {
@@ -112,6 +106,16 @@ clean_key = record {
   loop-i = λ now.
       now.i ≤ length now.k.now × now.out ≡ now.out-initial ++ map slash_under (take now.i now.k.now);
   loop-i-measure = λ now. length now.k - now.i;
+}
+
+-- The key goes in front and the parent's components follow, so at any point in the copy the vector holds
+-- the key and exactly the components read so far.
+abbrev pub new_path {𝓁} : new_path-given {𝓁, _}
+new_path = record {
+  loop-i = λ now.
+      now.i ≤ length now.xs.now
+    × now.out ≡ [ Rattle.ntx_torrent_meta.specs.clean_key now.k.now ] ++ take now.i now.xs.now;
+  loop-i-measure = λ now. length now.xs - now.i;
 }
 
 abbrev pub has_empty_key {𝓁} : has_empty_key-given {𝓁, _}
@@ -149,6 +153,14 @@ leaf_file = record {
   loop-i-measure = λ now. now.i;
 }
 
+-- The rows walked so far, in the shape `specs.rows_go` answers with: what has been pushed is the file table
+-- of the rows already walked, appended to the table the caller brought, and the walk has not given up on
+-- any of them. The `some` conjunct is not decoration. `files_meta_eqb` alone is satisfied by an output that
+-- never grew -- `files_meta_eqb xs ys` holds of `xs ≡ file_metas_of ys`, so a child that answered `None` and
+-- a child that answered `Some []` look the same to it -- and the loop step, which knows the child only
+-- through its contract, cannot tell the two apart. It is the reason `walk_into`'s and `walk_child_into`'s
+-- `ensures` each carry the matching `some` conjunct (src/lib.rt:666-723): the step asks the child, gets the
+-- child's `Some`, and joins it with this.
 abbrev pub walk_into {𝓁} : walk_into-given {𝓁, _}
 walk_into = record {
   loop-i = λ now.
@@ -156,7 +168,8 @@ walk_into = record {
     × files_meta_eqb
         (file_metas_of now.out-initial.old ++ spec_files
           (rows_go (now.fuel - 1) (take now.i now.rows.now) now.prefix.now))
-        now.out.old ≡ true;
+        now.out.old ≡ true
+    × some (rows_go (now.fuel - 1) (take now.i now.rows.now) now.prefix.now) ≡ true;
   loop-i-measure = λ now. length now.rows - now.i;
 }
 

@@ -1023,39 +1023,79 @@ mutual
 
 
 
+-- The shape `tree_files`'s `ensures` is made of, with no call record in it: `tree_files_of` at an accepted
+-- `info` is the walk's answer, and an answer matched to the output by `files_meta_eqb` is what the
+-- `ensures` grants. Stated apart, with `tree_ok` a hypothesis rather than something to compute, so the
+-- proof never has to walk the tree twice -- which is where `grind` ran out of computing depth when this
+-- was one call inside the goal.
+pub tree_files_of-agree : (fuel : ℕ) (info : Value) (out : List FileMeta) →
+    tree_ok fuel info ≡ true →
+    some (walk fuel (get info k_file_tree) []) ≡ true →
+    files_meta_eqb (spec_files (walk fuel (get info k_file_tree) [])) out ≡ true →
+    opt_files_eqb (tree_files_of fuel info) (Some out) ≡ true
+unfolding tree_files_of some spec_files opt_files_eqb
+tree_files_of-agree fuel info out h sw pr = grind only (h, sw, pr, tree_files_of, some, spec_files,
+  opt_files_eqb, files_meta_eqb, cond)
+
+-- The refusal side of the same shape: when the walk gives up, `tree_files_of` is `None` and the code's
+-- `Option` is `None`, and the two agree by `opt_files_eqb`'s `None`/`None` clause.
+pub tree_files_of-agree-none : (fuel : ℕ) (info : Value) →
+    tree_ok fuel info ≡ true → walk fuel (get info k_file_tree) [] ≡ None →
+    opt_files_eqb (tree_files_of fuel info) None ≡ true
+unfolding tree_files_of opt_files_eqb
+tree_files_of-agree-none fuel info h pr = grind only (h, pr, tree_files_of, cond)
+
 pub tree_files-returns {𝓁} : tree_files-returns-goal {𝓁}
-unfolding tree_files_of tree_ok walk walk_child get lookup entries_of spec_files FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta webseeds_of
+unfolding tree_files_of tree_ok walk walk_child get lookup entries_of spec_files FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta webseeds_of native.List.replicate std.List.zip_with
 tree_files-returns known =
-  -- The split is the code's own `if` witness: `elim known.if-walk_into.branch` hands, in each arm, the
-  -- equation about `walk_into`'s return (`b.if-walk_into.is`) *and* about the `Option` the `if` built from
-  -- it (`b.value-is`). Splitting the spec's `lookup` instead handed neither. The `tree_ok` early return
-  -- needs no split of its own: the record for that `if` is `if-not-tree_ok.is`, the guard-not-taken fact
-  -- `tree_ok.result ≡ true`, and without it in the list `grind` modelled `tree_ok.result = false` -- a
-  -- state in which the walk never ran -- and refused every arm.
+  -- The `tree_ok` early return needs no split of its own: the record for that `if` is `if-not-tree_ok.is`,
+  -- the guard-not-taken fact `tree_ok.result ≡ true`, and without it in the list `grind` modelled
+  -- `tree_ok.result = false` -- a state in which the walk never ran -- and refused every arm. The split
+  -- that is needed is the code's own `if` witness, `known.if-walk_into.branch`, which hands in each arm
+  -- both the equation about `walk_into`'s return (`b.if-walk_into.is`) and the one about the `Option` the
+  -- `if` built from it (`b.value-is`); splitting the spec's `lookup` instead handed neither.
+  --
+  -- Every fact the goal is made of is bound as a typed `let` first, each with a list short enough to stay
+  -- under `grind`'s computing depth -- `tree_ok` at a concrete tree, unfolded, is what blew it. The two
+  -- emptinesses are callee contracts, not view lemmas: `Vec::new_in`'s `ensures { result ≡ [] }`
+  -- (library/alloc/src/vec.rt:142-143) reaches this call as `new-out`'s record, and `as_slice` of the
+  -- freshly made empty path is the same contract one step further.
   let g0 : get known.args.info.now k_file_tree ≡ lookup (entries_of known.args.info.now) k_file_tree =
     get-lookup known.args.info.now k_file_tree in
   let g1 : get known.args.info.now k_file_tree ≡ Some known.in-Some.field-0.now =
     grind only (g0, known.in-Some.is, known.dict_get-tree.ensures.value, get, lookup, entries_of,
       cond) in
+  let h-ok : tree_ok FUEL known.args.info.now ≡ true =
+    grind only (known.tree_ok.ensures.value, known.if-not-tree_ok.is) in
   let ok : dir_ok FUEL known.in-Some.field-0.now ≡ true =
-    grind only (known.if-not-tree_ok.is, known.tree_ok.ensures.value, g1, tree_ok, dir_ok, has_empty_key,
-      is_dict, nilp, cond, not, some) in
+    grind only (h-ok, g1, tree_ok, dir_ok, has_empty_key, is_dict, nilp, cond, not, some) in
   let some_walk : some (walk FUEL (Some known.in-Some.field-0.now) []) ≡ true =
     dir_ok-walk-some FUEL known.in-Some.field-0.now [] ok in
-  -- What is left here is one equation: `tree_files` hands `walk_into` the vector it has just made, so the
-  -- `out.old` in the walk's conclusion is the empty one and the `++` in front of the walk's answer should
-  -- disappear. `file_metas_of known.new-out.result` computes no further -- `file_metas_of` matches on a
-  -- `List` and `Vec::new()` is not one yet -- so the goal needs the emptiness of that vector as a fact.
+  let nil : known.new-out.result ≡ [] = known.new-out.ensures.value in
+  let asnil : known.as_slice.result.now ≡ [] =
+    grind only (known.as_slice.ensures.value, known.new-empty.ensures.value) in
   elim known.if-walk_into.branch
-    [ inl b ↦ grind only (b.if-walk_into.is, b.value-is, known.walk_into.ensures.value, some_walk,
-        g1, g0, known.new-out.result, known.if-not-tree_ok.is, known.tree_ok.ensures.value, tree_ok,
-        tree_files_of, walk, append-nil, with_lists,
-        rows_go, some, spec_files, file_metas_of, files_meta_eqb, files_meta_eqb-of-metas,
-        files_meta_eqb-append, append-nil-right, opt_files_eqb, with_lists)
-    | inr b ↦ grind only (b.if-walk_into.is, b.value-is, known.walk_into.ensures.value, g1, g0,
-        known.if-not-tree_ok.is, known.tree_ok.ensures.value, tree_ok, tree_files_of, walk, some,
-        spec_files, file_metas_of, files_meta_eqb, files_meta_eqb-of-metas, opt_files_eqb, walk-zero,
-        walk-none, walk-not-dict, walk_child-empty, walk_child-dict, walk_child-other, with_lists) ]
+    [ inl b ↦
+        -- Open, and open on `grind`'s computing depth ("no option changes that"), not on a missing fact:
+        -- the goal is `opt_files_eqb (tree_files_of FUEL info.now) (Some out.new)`, the walk's `ensures`
+        -- gives `files_meta_eqb (file_metas_of out.old ++ spec_files (walk …)) out.new ≡ true` with
+        -- `out.old` the empty vector (`nil`) and the prefix the empty path (`asnil`), and the two agree
+        -- once those two equations and `append-nil` are put through it. Listing `some`, `spec_files` or
+        -- `file_metas_of` makes `grind` *compute* `walk FUEL (Some tree) []` over a tree it invented, which
+        -- is where the depth goes; leaving them out leaves the terms unrelatable. What it wants is
+        -- composition by `ap`/`∙` (a congruence for `files_meta_eqb` in its first argument and one for
+        -- `walk` in its value and prefix arguments), not a longer list.
+        grind only (b.if-walk_into.is, b.value-is, known.walk_into.ensures.value, some_walk, nil, asnil,
+          g1, g0, h-ok, tree_files_of-agree FUEL known.args.info.now known.borrow-walk_into.new h-ok,
+          tree_files_of, tree_ok, dir_ok, walk, rows_go, some, spec_files, file_metas_of, files_meta_eqb,
+          files_meta_eqb-of-metas, files_meta_eqb-append, files_meta_eqb-same-length,
+          files_meta_eqb-len-ne, file_metas_of-length, length-append, append-nil, append-nil-right,
+          opt_files_eqb, cond, known.new-empty.ensures.value, with_lists)
+    | inr b ↦
+        let pr : walk FUEL (get known.args.info.now k_file_tree) [] ≡ None =
+          grind only (b.if-walk_into.is, known.walk_into.ensures.value, nil, asnil, g1, file_metas_of,
+            append-nil, spec_files) in
+        grind only (tree_files_of-agree-none FUEL known.args.info.now h-ok pr, b.value-is) ]
 
 pub tree_root-returns {𝓁} : tree_root-returns-goal {𝓁}
 unfolding tree_root_of tree_files_of tree_ok walk FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk_child webseeds_of
@@ -1418,6 +1458,56 @@ rows_go-app (suc fuel) ((k , v) ∷ xs) ys prefix =
   grind only (rows_go-app (suc fuel) xs ys prefix, rows_go, rows_go_join, walk_child,
     walk_child_zero, append_assoc, append-nil-right, append-nil, with_lists)
 
+-- ---- reading a `files_meta_eqb` back as an equation ------------------------------------------
+--
+-- `files_meta_eqb xs fm` holds of exactly one shape of `xs`: the mapped one. Both directions are here,
+-- because `walk_into`'s loop step has to rewrite with the equation and a case split has to refute the
+-- shapes that cannot occur. The right-hand side is `file_metas_of`'s own clause written as a triple, and
+-- `file_eqb`'s three conjuncts are what makes it true; the triple is matched in the parameter list, which
+-- is the only way to get at a `SpecFile` variable's components (an `elim` on one hands no equation).
+
+pub file_eqb-of-eqb : (x : SpecFile) (fm : FileMeta) →
+    file_eqb x fm ≡ true → x ≡ (fm.path , fm.length , fm.pieces_root)
+unfolding file_eqb
+file_eqb-of-eqb (p , l , r) fm pr =
+  grind (pr, paths_eqb-of-true p fm.path (grind (pr)), eqb-eq-true_iff l fm.length,
+    opt_eqb-of-true r fm.pieces_root (grind (pr)))
+
+pub files_meta_eqb-of-eqb : (xs : List SpecFile) (fm : List FileMeta) →
+    files_meta_eqb xs fm ≡ true → xs ≡ file_metas_of fm
+unfolding files_meta_eqb file_metas_of file_eqb
+files_meta_eqb-of-eqb [] [] pr = refl
+files_meta_eqb-of-eqb [] (fm ∷ rest) pr = grind (pr)
+files_meta_eqb-of-eqb (x ∷ xs) [] pr = grind (pr)
+files_meta_eqb-of-eqb (x ∷ xs) (fm ∷ rest) pr =
+  let h : x ≡ (fm.path , fm.length , fm.pieces_root) = file_eqb-of-eqb x fm (grind (pr)) in
+  grind (files_meta_eqb-of-eqb xs rest (grind (pr)), h)
+
+-- One child's worth of `walk_into`'s loop, with no call record in it: the table the caller brought (`a`),
+-- walked through the rows so far into `m`, then through this child into `out`. Both halves are already
+-- equalities once `files_meta_eqb-of-eqb` has been read, so the two appendments are the same list.
+pub files_meta_eqb-join : (su sv a : List SpecFile) (m out : List FileMeta) →
+    files_meta_eqb (a ++ su) m ≡ true →
+    files_meta_eqb (file_metas_of m ++ sv) out ≡ true →
+    files_meta_eqb (a ++ (su ++ sv)) out ≡ true
+unfolding files_meta_eqb file_metas_of file_eqb
+files_meta_eqb-join su sv a m out h1 h2 =
+  let e : a ++ su ≡ file_metas_of m = files_meta_eqb-of-eqb (a ++ su) m h1 in
+  let f : file_metas_of m ++ sv ≡ file_metas_of out = files_meta_eqb-of-eqb (file_metas_of m ++ sv) out h2 in
+  let j : a ++ (su ++ sv) ≡ file_metas_of out = grind only (e, f, append_assoc, with_lists) in
+  rw (j) (files_meta_eqb-of-metas out)
+
+-- The one place the loop cannot skip the `some` hypotheses: `rows_go_join` answers `None` when either half
+-- refuses, and `spec_files` of that is the empty list, which is *not* `spec_files U ++ spec_files V` when
+-- exactly one half refused. So the rewrite is true of two answers that both exist and of nothing else.
+pub spec_files-rows_go_join : (U V : Option (List SpecFile)) →
+    some U ≡ true → some V ≡ true →
+    spec_files (rows_go_join U V) ≡ spec_files U ++ spec_files V
+unfolding some rows_go_join spec_files
+spec_files-rows_go_join None V hU hV = grind (hU)
+spec_files-rows_go_join (Some fs) None hU hV = grind (hV)
+spec_files-rows_go_join (Some fs) (Some gs) hU hV = refl
+
 pub walk_into-loop-i-preserved {𝓁} : walk_into-loop-i-preserved-goal {𝓁}
 unfolding FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_of entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_name k_pad k_path k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go lookup matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go rows_go_join slash_under spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child walk_child_zero webseeds_of child_ok_zero Value-Dict-pair-list-back Value-Dict-pair-list-view RattleSpecs.ThisTarget.usize_bits
 walk_into-loop-i-preserved known =
@@ -1437,23 +1527,22 @@ walk_into-loop-i-preserved known =
   let gone : rows_go n [ e ] here ≡ kid = rows_go-one n e.0 e.1 here in
   let tail : rows_go n (take i rows ++ [ e ]) here ≡ rows_go_join walked kid =
     rw (rows_go-app n (take i rows) [ e ] here) (rw (gone) refl) in
+  -- Two answers that really exist. `walked`'s is the invariant's own third conjunct; `kid`'s is the
+  -- child's contract read under the code's `if` witness `known.if-not-walk_child_into.is` -- the fact that
+  -- the child returned `true`, which is the only way the body reaches the next iteration at all. Read
+  -- without that witness the model gave the child `result = true` *and* `walk_child … = None`, which its
+  -- first conjunct permits (an output that never grew satisfies it), and then the join below is `None`
+  -- and the invariant cannot hold. That pair of facts, the invariant's `some` and the contract's `some`,
+  -- is why `walk_into` and `walk_child_into` each carry a third conjunct (src/lib.rt:666-723).
+  let hU : some walked ≡ true = grind (known.loop-i.invariant) in
+  let hV : some kid ≡ true =
+    grind (known.walk_child_into.ensures.value, known.if-not-walk_child_into.is) in
   rw (step)
-    (elim walked
-      [ None ↦ elim kid
-          [ None ↦ grind (known, known.loop-i.invariant, known.walk_child_into.ensures.value, tail,
-              known.if-fuel-eq0.is, le, rows_go, rows_go_join, spec_files, file_metas_of, files_meta_eqb,
-              files_meta_eqb-append, files_meta_eqb-of-metas, append-nil-right, with_lists)
-          | Some fs ↦ grind (known, known.loop-i.invariant, known.walk_child_into.ensures.value, tail,
-              known.if-fuel-eq0.is, le, rows_go, rows_go_join, spec_files, file_metas_of, files_meta_eqb,
-              files_meta_eqb-append, files_meta_eqb-of-metas, append_assoc, append-nil-right, with_lists) ]
-      | Some g ↦ elim kid
-          [ None ↦ grind (known, known.loop-i.invariant, known.walk_child_into.ensures.value, tail,
-              known.if-fuel-eq0.is, le, rows_go, rows_go_join, spec_files, file_metas_of, files_meta_eqb,
-              files_meta_eqb-append, files_meta_eqb-of-metas, append-nil-right, with_lists)
-          | Some fs ↦ grind (known, known.loop-i.invariant, known.walk_child_into.ensures.value, tail,
-              known.if-fuel-eq0.is, le, rows_go, rows_go_join, spec_files, file_metas_of, files_meta_eqb,
-              files_meta_eqb-append, files_meta_eqb-of-metas, append_assoc, append-nil-right,
-              spec_files-some, map-app, with_lists) ] ])
+    (rw (tail)
+      (rw (spec_files-rows_go_join walked kid hU hV)
+        (grind (known, known.loop-i.invariant, known.walk_child_into.ensures.value,
+          known.if-not-walk_child_into.is, files_meta_eqb-join, le, rows_go, rows_go_join, spec_files,
+          file_metas_of, files_meta_eqb, append_assoc, append-nil-right, with_lists))))
 
 pub ruleset default_tactic =
   (auto, with_elements, with_lists, with_powers, take-zero, drop-length-nil, append-nil-right,
