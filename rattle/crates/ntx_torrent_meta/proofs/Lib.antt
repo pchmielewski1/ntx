@@ -937,11 +937,25 @@ dir_ok-loop-i-preserved known =
 pub leaf_file-returns-then-not-is_empty {𝓁} : leaf_file-returns-then-not-is_empty-goal {𝓁}
 unfolding leaf_file props_of first_empty_row drop_empty get_rows entries_of get get_nat get_int lookup nonneg nat_of root_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of get_bytes get_list has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nilp np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_ok props_only_two root_is_single root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
 leaf_file-returns-then-not-is_empty known =
-  elim (first_empty_row (get_rows known.args.node.now))
-    [ None ↦ grind (known, get_list_cases)
-    | Some props ↦ elim (lookup (entries_of props) k_length)
-        [ None ↦ grind (known, get_list_cases)
-        | Some q ↦ grind (known, get_list_cases) ] ]
+  let rows = get_rows known.args.node.now in
+  let oe = only_empty_row rows in
+  let fe = first_empty_row rows in
+  let lfeq : leaf_file known.args.node.now known.args.prefix.now
+      ≡ cond oe
+          (elim fe
+            [ None ↦ None
+            | Some props ↦ elim (get_nat props k_length)
+                [ None ↦ None
+                | Some len ↦ Some (drop_empty (reverse known.args.prefix.now) , len , root_of props) ] ])
+          None = refl in
+  rw (lfeq)
+    (elim oe
+      [ true ↦ elim fe
+          [ None ↦ grind (known, get_list_cases)
+          | Some props ↦ elim (lookup (entries_of props) k_length)
+              [ None ↦ grind (known, get_list_cases)
+              | Some q ↦ grind (known, get_list_cases) ] ]
+      | false ↦ grind (known, get_list_cases) ])
 
 pub walk_child_into-returns-then-has_empty_key {𝓁} : walk_child_into-returns-then-has_empty_key-goal {𝓁}
 unfolding walk_child leaf_file FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk webseeds_of
@@ -1318,10 +1332,20 @@ pub rows_go-app : (fuel : ℕ) (xs ys : List (List ℕ × Value)) (prefix : List
     rows_go fuel (xs ++ ys) prefix
       ≡ rows_go_join (rows_go fuel xs prefix) (rows_go fuel ys prefix)
 unfolding FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_of entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_name k_pad k_path k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go lookup matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go rows_go_join slash_under spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child walk_child_zero webseeds_of
-rows_go-app fuel [] ys prefix = grind
-rows_go-app fuel ((k , v) ∷ xs) ys prefix =
-  grind (rows_go-app fuel xs ys prefix, append_assoc, append-nil-right, append-nil, rows_go_join,
-    with_lists)
+-- The fuel is matched, not left a variable: `specs.rows_go` has one clause per fuel shape --
+-- `rows_go zero ((k , v) ∷ rest) prefix` reads the child through `walk_child_zero`,
+-- `rows_go (suc fuel) …` through `walk_child fuel` -- and `grind` will not split a variable fuel of its own
+-- accord, which is what left `rows_go fuel (xs ++ ys) prefix` an atom last time.
+rows_go-app zero [] ys prefix =
+  grind only (rows_go, rows_go_join, append-nil-right, with_lists)
+rows_go-app zero ((k , v) ∷ xs) ys prefix =
+  grind only (rows_go-app zero xs ys prefix, rows_go, rows_go_join, walk_child_zero,
+    append_assoc, append-nil-right, append-nil, with_lists)
+rows_go-app (suc fuel) [] ys prefix =
+  grind only (rows_go, rows_go_join, append-nil-right, with_lists)
+rows_go-app (suc fuel) ((k , v) ∷ xs) ys prefix =
+  grind only (rows_go-app (suc fuel) xs ys prefix, rows_go, rows_go_join, walk_child,
+    walk_child_zero, append_assoc, append-nil-right, append-nil, with_lists)
 
 pub walk_into-loop-i-preserved {𝓁} : walk_into-loop-i-preserved-goal {𝓁}
 unfolding FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_of entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_name k_pad k_path k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go lookup matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go rows_go_join slash_under spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child walk_child_zero webseeds_of child_ok_zero Value-Dict-pair-list-back Value-Dict-pair-list-view RattleSpecs.ThisTarget.usize_bits

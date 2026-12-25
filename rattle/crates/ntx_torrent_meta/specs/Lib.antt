@@ -560,11 +560,19 @@ abbrev pub root_of : Value → Option (List ℕ)
 root_of node = elim (get_nat node k_length)
   [ None ↦ None | Some len ↦ cond (eqb len zero) None (get_bytes node k_pieces_root) ]
 
+-- A leaf is a dictionary with exactly one entry, that entry's key empty: `walk_file`
+-- (src/core/ntx_torrent_v2.c:66) refuses `node->nd != 1` and takes `node->v[0]` as the properties, and
+-- the code (src/lib.rt:631) does the same. `first_empty_row` alone would answer for the *second* row of a
+-- two-row dictionary, giving this a file where the code has none, so the `only_empty_row` gate -- the same
+-- test `leaf_ok` uses -- is what makes the table builder and the acceptance predicate agree.
 abbrev pub leaf_file : Value → List (List ℕ) → Option SpecFile
-leaf_file node prefix = elim (props_of node)
-  [ None ↦ None
-  | Some props ↦ elim (get_nat props k_length)
-      [ None ↦ None | Some len ↦ Some (drop_empty (reverse prefix) , len , root_of props) ] ]
+leaf_file node prefix =
+  cond (only_empty_row (get_rows node))
+    (elim (props_of node)
+      [ None ↦ None
+      | Some props ↦ elim (get_nat props k_length)
+          [ None ↦ None | Some len ↦ Some (drop_empty (reverse prefix) , len , root_of props) ] ])
+    None
 
 abbrev pub slash_under : ℕ → ℕ
 slash_under c = cond (eqb c 0x2f) 0x5f c
