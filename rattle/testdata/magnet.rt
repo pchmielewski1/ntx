@@ -5,14 +5,12 @@
 // source: test/t_magnet.c
 // source: src/proto/ntx_magnet.c
 // source: BEP 9 (bittorrent.org/beps/bep_0009.html), section 'magnet URI format'
-// source: RFC 3986 §2.1 and §2.4, and RFC 4648 §6 Table 3
+// source: RFC 3986 §2.1 (pct-encoded) and §2.4 (%25 for a data percent sign); RFC 4648 §6 Table 3, with §3.2 and §3.3 for padding and non-alphabet characters
 // one row per URI: the verdict and all five fields of the Magnet the spec owes. Three sources
 // per row: ntx_magnet_parse compiled from src/proto/ntx_magnet.c, this tool's BEP 9 reader
 // (py_magnet), and its transcription of specs/Lib.antt's folds (py_magnet_fold); --check
 // re-derives every row with the fold and the C again.
-// BEP 9 gives xt, dn and tr. btmh and its 1220 prefix are in no BEP -- BEP 52, fetched, names
-// neither magnet nor btmh nor 1220 -- and are cited to docs/protocol.md and
-// src/proto/ntx_magnet.c:71-74.
+// BEP 9 gives xt in both topics, dn and tr: it defines btmh itself, as "the multihash formatted, hex encoded full infohash for torrents in the new metadata format". What is in no BEP is the 1220 spelling and ws=/as=: BEP 52, fetched, names neither magnet nor btmh nor 1220, and BEP 9 has no 1220, ws or as. They are cited to docs/protocol.md and src/proto/ntx_magnet.c:71-74, and src/proto/ntx_magnet.h:13-14, as the client's own rules.
 // refused rows carry accept: false and no fields at all.
 // A row whose c_divergence is not empty is one where the C differs from the spec and says why:
 // its pct_decode passes an undecodable escape through, and its name[512] and trackers[32][512]
@@ -274,7 +272,7 @@ pub const MAGNET_KATS: &[MagnetKat] = &[
         webseeds: &[],
         c_divergence: &[],
     },
-    // c-tracker-cap -- test/t_magnet.c:125-131 test_tracker_cap -- c ok -- the C's ntx_magnet.h:11 char trackers[32][512]: it stops at 32 announces (src/proto/ntx_magnet.c:130) and at 511 bytes each; this spec has no cap
+    // c-tracker-cap -- test/t_magnet.c:125-131 test_tracker_cap -- c ok -- the C's ntx_magnet.h:11 char trackers[32][512]: it stops at 32 announces (src/proto/ntx_magnet.c:132) and at 511 bytes each; this spec has no cap
     MagnetKat {
         name: &[0x63u8, 0x2du8, 0x74u8, 0x72u8, 0x61u8, 0x63u8, 0x6bu8, 0x65u8, 0x72u8, 0x2du8, 0x63u8, 0x61u8, 0x70u8],
         uri: &[
@@ -510,7 +508,7 @@ pub const MAGNET_KATS: &[MagnetKat] = &[
             0x69u8, 0x74u8, 0x20u8, 0x73u8, 0x74u8, 0x6fu8, 0x70u8, 0x73u8, 0x20u8, 0x61u8, 0x74u8, 0x20u8, 0x33u8, 0x32u8, 0x20u8, 0x61u8,
             0x6eu8, 0x6eu8, 0x6fu8, 0x75u8, 0x6eu8, 0x63u8, 0x65u8, 0x73u8, 0x20u8, 0x28u8, 0x73u8, 0x72u8, 0x63u8, 0x2fu8, 0x70u8, 0x72u8,
             0x6fu8, 0x74u8, 0x6fu8, 0x2fu8, 0x6eu8, 0x74u8, 0x78u8, 0x5fu8, 0x6du8, 0x61u8, 0x67u8, 0x6eu8, 0x65u8, 0x74u8, 0x2eu8, 0x63u8,
-            0x3au8, 0x31u8, 0x33u8, 0x30u8, 0x29u8, 0x20u8, 0x61u8, 0x6eu8, 0x64u8, 0x20u8, 0x61u8, 0x74u8, 0x20u8, 0x35u8, 0x31u8, 0x31u8,
+            0x3au8, 0x31u8, 0x33u8, 0x32u8, 0x29u8, 0x20u8, 0x61u8, 0x6eu8, 0x64u8, 0x20u8, 0x61u8, 0x74u8, 0x20u8, 0x35u8, 0x31u8, 0x31u8,
             0x20u8, 0x62u8, 0x79u8, 0x74u8, 0x65u8, 0x73u8, 0x20u8, 0x65u8, 0x61u8, 0x63u8, 0x68u8, 0x3bu8, 0x20u8, 0x74u8, 0x68u8, 0x69u8,
             0x73u8, 0x20u8, 0x73u8, 0x70u8, 0x65u8, 0x63u8, 0x20u8, 0x68u8, 0x61u8, 0x73u8, 0x20u8, 0x6eu8, 0x6fu8, 0x20u8, 0x63u8, 0x61u8,
             0x70u8,
@@ -840,7 +838,7 @@ pub const MAGNET_KATS: &[MagnetKat] = &[
         webseeds: &[],
         c_divergence: &[],
     },
-    // b-b32-padded -- brief: RFC 4648 §6 has no padding character, so a `=` is not one of its 32 symbols -- c reject
+    // b-b32-padded -- brief: 20 octets is whole 40-bit quanta, so per RFC 4648 §6 case (1) there is no "=" padding to add and a `=` is a character outside §6's 32 symbols -- c reject
     MagnetKat {
         name: &[0x62u8, 0x2du8, 0x62u8, 0x33u8, 0x32u8, 0x2du8, 0x70u8, 0x61u8, 0x64u8, 0x64u8, 0x65u8, 0x64u8],
         uri: &[
@@ -1771,7 +1769,7 @@ pub const MAGNET_KATS: &[MagnetKat] = &[
             0x75u8, 0x65u8,
         ],
     },
-    // b-long-tr -- brief: an announce longer than the C's buffer -- c ok -- the C's ntx_magnet.h:11 char trackers[32][512]: it stops at 32 announces (src/proto/ntx_magnet.c:130) and at 511 bytes each; this spec has no cap
+    // b-long-tr -- brief: an announce longer than the C's buffer -- c ok -- the C's ntx_magnet.h:11 char trackers[32][512]: it stops at 32 announces (src/proto/ntx_magnet.c:132) and at 511 bytes each; this spec has no cap
     MagnetKat {
         name: &[0x62u8, 0x2du8, 0x6cu8, 0x6fu8, 0x6eu8, 0x67u8, 0x2du8, 0x74u8, 0x72u8],
         uri: &[
@@ -1838,7 +1836,7 @@ pub const MAGNET_KATS: &[MagnetKat] = &[
             0x69u8, 0x74u8, 0x20u8, 0x73u8, 0x74u8, 0x6fu8, 0x70u8, 0x73u8, 0x20u8, 0x61u8, 0x74u8, 0x20u8, 0x33u8, 0x32u8, 0x20u8, 0x61u8,
             0x6eu8, 0x6eu8, 0x6fu8, 0x75u8, 0x6eu8, 0x63u8, 0x65u8, 0x73u8, 0x20u8, 0x28u8, 0x73u8, 0x72u8, 0x63u8, 0x2fu8, 0x70u8, 0x72u8,
             0x6fu8, 0x74u8, 0x6fu8, 0x2fu8, 0x6eu8, 0x74u8, 0x78u8, 0x5fu8, 0x6du8, 0x61u8, 0x67u8, 0x6eu8, 0x65u8, 0x74u8, 0x2eu8, 0x63u8,
-            0x3au8, 0x31u8, 0x33u8, 0x30u8, 0x29u8, 0x20u8, 0x61u8, 0x6eu8, 0x64u8, 0x20u8, 0x61u8, 0x74u8, 0x20u8, 0x35u8, 0x31u8, 0x31u8,
+            0x3au8, 0x31u8, 0x33u8, 0x32u8, 0x29u8, 0x20u8, 0x61u8, 0x6eu8, 0x64u8, 0x20u8, 0x61u8, 0x74u8, 0x20u8, 0x35u8, 0x31u8, 0x31u8,
             0x20u8, 0x62u8, 0x79u8, 0x74u8, 0x65u8, 0x73u8, 0x20u8, 0x65u8, 0x61u8, 0x63u8, 0x68u8, 0x3bu8, 0x20u8, 0x74u8, 0x68u8, 0x69u8,
             0x73u8, 0x20u8, 0x73u8, 0x70u8, 0x65u8, 0x63u8, 0x20u8, 0x68u8, 0x61u8, 0x73u8, 0x20u8, 0x6eu8, 0x6fu8, 0x20u8, 0x63u8, 0x61u8,
             0x70u8,

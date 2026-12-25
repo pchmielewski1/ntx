@@ -163,9 +163,12 @@ fn starts_ci(bs: &[u8], pre: &[u8]) -> bool
 /// `s` with every `%XX` turned into the byte it names and every `+` into a space, or `None` when a `%`
 /// is not followed by two hexadecimal digits with one more character to spare.
 ///
-/// The refusal is RFC 3986 §2.1's production read as §2.4 reads a non-match, and it is a divergence
-/// from the C: src/proto/ntx_magnet.c:25 takes an escape only when both digits are digits and otherwise
-/// falls through to :34, which copies the three characters through. `rattle/testdata/magnet.rt` labels
+/// RFC 3986 §2.1 gives one production for an escape, `pct-encoded = "%" HEXDIG HEXDIG`, and §2.4 says a
+/// percent sign used as data "must be percent-encoded as "%25"", so a `%` in front of a non-digit
+/// encodes nothing. RFC 3986 has no clause for a string that fails a production, so refusing it here is
+/// this crate's reading. It is a divergence from the C: src/proto/ntx_magnet.c:25 takes an escape only
+/// when both digits are digits and otherwise falls through to :34, which copies the three characters
+/// through. `rattle/testdata/magnet.rt` labels
 /// the rows where the two differ. The escape is taken on exactly the C's condition, `i + 2 < srclen`
 /// with both digits digits, so `%2B` is a literal `+` here as it is there.
 #[total]
@@ -234,7 +237,9 @@ fn hex_pairs(bs: &[u8]) -> Option<Vec<u8>>
         i += 2;
     }
     if i != bs.len() {
-        // One character left over: RFC 4648 §3.3's MUST-reject of a tail that is not a whole quantum.
+        // One character left over: §8 writes each octet as 2 encoded characters, so an odd length is not
+        // the encoding of any octet sequence. RFC 4648 never says what to read one as -- §3.3 speaks
+        // about characters outside the alphabet, not about lengths -- so refusing it is the crate's own.
         return None;
     }
     Some(out)
@@ -902,8 +907,12 @@ fn xt_first_v2(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> Option<Vec<u8>>
 ///
 /// The `Some` half is Step 2 of the task: every field is the answer of a fold over *all* the query's
 /// parameters, `specs.matches` says which decoded substring each one came from, and `piece_count` says
-/// the split produced one piece per `&`. The `None` half is the whole-input predicate `specs.parsable`,
-/// which is what the plan's Task 7 amendment asks for in place of a `¬ ∃` over `Magnet`s.
+/// the split produced one piece per `&`. The `None` half reads the other way, from the answer to the
+/// buffer: `result ≡ None → specs.parsable uri.now ≡ false`. That direction is the one that constrains
+/// a refusal -- an always-`None` `parse` satisfies `parsable ≡ false → result ≡ None` for free, and
+/// satisfies nothing here -- and it is the whole-input claim the plan's Task 7 amendment asks for in
+/// place of a `¬ ∃` over `Magnet`s (an `Option` is one answer or the other, so the two clauses together
+/// say `None` exactly when `specs.parsable` is `false`).
 ///
 /// The C reads the query once (src/proto/ntx_magnet.c:99-151); this reads the same parameter list once
 /// per field, which is the same function of the same list and lets each loop carry one equation instead
@@ -917,7 +926,7 @@ pub fn parse(uri: &[u8]) -> Option<Magnet>
         (m : types.Magnet) → result ≡ Some m →
           specs.parsable uri.now ≡ true × specs.matches uri.now m
     }
-    ensures none { specs.parsable uri.now ≡ false → result ≡ None }
+    ensures none { result ≡ None → specs.parsable uri.now ≡ false }
 {
     let query = match query_of(uri) {
         None => return None,

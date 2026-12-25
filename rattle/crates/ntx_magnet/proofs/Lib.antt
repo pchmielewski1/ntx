@@ -4,7 +4,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.ntx_magnet.specs use
     as_array_of, all, all_b32, all_hex, all_xt_ok, any_list, b32_digit, b32_value_of, base32_32_of,
     btmh_1220_of, count_amp, count_v1, count_v2, decodable, decodes_to, equals_index, first_decoded, first_raw,
-    group_acc, group_bytes, group_value, groups_bytes, groups_of, has_key, hex40_of, hex_digit, hp_from,
+    group_acc, group_bytes, group_value, groups_bytes, groups_of, has_key, hex40_of, hex_digit, hex_or_b32, hp_from,
     is_b32_digit, is_hex40, is_hex_digit, is_base32_32, is_btmh_1220, keep_once, magnet_scheme, param_is,
     param_of, params_fold, params_of, Param,
     parsable, pdp_from, percent_decode_of, pieces, plain_byte, question_index, raw_of, raws_of_key,
@@ -34,7 +34,8 @@ from Rattle.ntx_magnet.crate.needs use
     keep_once-returns-then-found-goal, param_is-loop-i-preserved-goal, param_is-returns-goal,
     param_is-returns-then-len-len-goal, param_of-overflow_add-result-goal,
     params_of-loop-i-preserved-goal, params_of-returns-goal, parse-returns-clause-none-goal,
-    parse-returns-clause-some-goal, percent_decode-loop-i-preserved-goal,
+    parse-returns-clause-some-goal, parse-returns-in-None-2-clause-none-goal,
+    percent_decode-loop-i-preserved-goal,
     percent_decode-returns-goal, percent_decode-returns-in-None-2-goal,
     percent_decode-returns-in-None-goal, percent_decode-returns-then-i-len-goal,
     query_of-overflow_add-result-goal, query_of-returns-goal,
@@ -747,6 +748,28 @@ pub parsable-of-query_of : (uri q : List ℕ) → query_of uri ≡ Some q → go
 unfolding parsable query_of
 parsable-of-query_of uri q is good = grind (auto, is, good, with_powers)
 
+-- The other direction, which is what the `None` half of `parse` needs: nothing was missed. The two
+-- scans are the only readers of `xt_values`, and a value the scans skip is a value that parses as
+-- neither form, so if both scans found nothing while every value is claimed to parse, there was no
+-- `xt` value at all -- `xt_values` is empty, and `good_query` refuses on `0 < length`.
+pub xt_values-nil : (ps : List Param) →
+    v1_first ps ≡ None → v2_first ps ≡ None → all xt_parses_value (xt_values ps) ≡ true →
+    xt_values ps ≡ []
+unfolding xt_values xt_value v1_first v2_first xt_parses_value xt_v1_of_value xt_v2_of_value value_is_btmh hex_or_b32 is_hex40
+xt_values-nil [] first1 first2 ok = grind (auto)
+xt_values-nil (p ∷ ps) first1 first2 ok =
+  let ih : v1_first ps ≡ None → v2_first ps ≡ None → all xt_parses_value (xt_values ps) ≡ true →
+      xt_values ps ≡ [] = xt_values-nil ps in
+  grind (auto, ih, first1, first2, ok) steps 12800000
+
+pub good_query-false : (ps : List Param) →
+    v1_first ps ≡ None → v2_first ps ≡ None → all xt_parses_value (xt_values ps) ≡ true →
+    good_query ps ≡ false
+unfolding good_query xt_is_good
+good_query-false ps first1 first2 ok =
+  let nil : xt_values ps ≡ [] = xt_values-nil ps first1 first2 ok in
+  grind (auto, nil, lengths, ltb-eq-false_iff) steps 12800000
+
 pub ruleset default_tactic =
   (auto, with_elements, with_powers, with_lists, append-nil, append_assoc, elements, lengths, at_take,
    take_next, drop_next, drop-take, take-step-ℕ, take-step-Param, take-step-LL, drop-step-ℕ,
@@ -765,6 +788,7 @@ pub ruleset default_tactic =
    upcase_from-step, question_index-some-lt, question_index-lt_of_some, take-of_length_le,
    take-min_length, list_eq-of_eq, list_eq-of-true, groups_of-suc, equals_index-lt_of_some, pdp-from-pct-short, group_acc-step,
    good_query-v1, good_query-v2, good_query-v1-of, good_query-v2-of, parsable-of-query_of,
+   xt_values-nil, good_query-false,
    v1_first-some-nonempty, matches-of, keep_once-member, tr_fold-any, tr_values-member,
    v2_first-some-nonempty,
    take-zero, drop-length-nil, take-suc-drop-append, question_index-nil, list_eq-nil, any_list-nil,
@@ -1562,3 +1586,31 @@ parse-returns-clause-none known eq =
   let pf : parsable uri ≡ good_query (params_of q) = parsable-eq-query_of uri q qe in
   let gf : good_query (params_of q) ≡ false = grind (auto, eq, pf) in
   grind (gf, gq2) steps 12800000
+
+-- The `None` half read in the direction that constrains something: `parse` answered `None`, so the
+-- buffer is not a magnet this spec accepts. Three refusals are the code's own branches (`query_of`
+-- found no `?`, `xt_all_parse` found a value that is neither form, one kind appeared twice) and are
+-- in the branch record; `parsable` unfolds to `good_query` of the same parameter list, so each is the
+-- same half of an `&&`. The fourth -- no `xt` at all, src/proto/ntx_magnet.c:152 -- is not a branch:
+-- the code sees it only as the two scans both coming back empty, which is what `good_query-false`
+-- turns into `xt_values ps ≡ []` and so into `0 < length (xt_values ps) ≡ false`.
+pub parse-returns-in-None-2-clause-none {𝓁} : parse-returns-in-None-2-clause-none-goal {𝓁}
+unfolding matches good_query parsable piece_count xt_is_good xt_values xt_value xt_ok all_xt_ok all any_list value_decoded decodable first_raw has_key param_is
+parse-returns-in-None-2-clause-none known =
+  let uri = known.args.uri.now in
+  let q : List ℕ = elim known.query_of.result [ None ↦ [] | Some v ↦ v ] in
+  let ps = known.params_of-ps.result in
+  let qe : query_of uri ≡ Some q =
+      grind (auto, known, known.query_of.ensures.value, known.query_of) steps 12800000 in
+  let pe : ps ≡ params_of q =
+      grind (auto, known.params_of-ps, known.params_of-ps.ensures.value, qe) steps 12800000 in
+  let xt : (all xt_parses_value (xt_values ps) && all_xt_ok ps) ≡ true =
+      grind (auto, known.xt_all_parse.ensures.value, known.if-not-xt_all_parse) in
+  let ok : all xt_parses_value (xt_values ps) ≡ true = grind (auto, xt) in
+  let f1 : v1_first ps ≡ None =
+      grind (auto, known.xt_first_v1.ensures.value, known.in-None-xt_first_v1, pe) in
+  let f2 : v2_first ps ≡ None =
+      grind (auto, known.xt_first_v2-v2_bytes.ensures.value, known.in-None-v2_bytes, pe) in
+  let gq : good_query ps ≡ false = good_query-false ps f1 f2 ok in
+  let pf : parsable uri ≡ good_query (params_of q) = parsable-eq-query_of uri q qe in
+  grind (auto, known, xt, gq, pe, qe, pf) steps 12800000

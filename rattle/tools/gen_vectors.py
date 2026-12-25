@@ -3551,10 +3551,12 @@ def py_b32_value(c: int) -> int | None:
 
 def py_percent_decode(raw: bytes) -> bytes | None:
     """RFC 3986 §2.1's pct-decoded triplets, plus `application/x-www-form-urlencoded`'s `+` for a
-    space (BEP 9's examples use it: `dn=The%20Matrix`, and `dn=C+-+T` for `C + T`). An escape is an
-    escape exactly when two hexadecimal digits follow the `%`; `%zz`, `%4` and a trailing `%` are
-    not an escape and this refuses them, which is RFC 3986 §2.4's "the URI must be considered
-    invalid". The C instead copies those three characters through (src/proto/ntx_magnet.c:25-34);
+    space (BEP 9's own example is `dn=The%20Matrix`, and test/t_magnet.c:82 reads
+    `dn=Test+Torrent%20File`). An escape is an escape exactly when two hexadecimal digits follow the
+    `%` -- §2.1's production is `pct-encoded = "%" HEXDIG HEXDIG`, and §2.4 requires a percent sign
+    that is data to be written `%25` -- so `%zz`, `%4` and a trailing `%` encode nothing. RFC 3986
+    says nothing about a string that fails a production, so refusing it here is this reader's own
+    choice. The C instead copies those three characters through (src/proto/ntx_magnet.c:25-34);
     the rows where that shows are labelled."""
     out = bytearray()
     i = 0
@@ -3599,9 +3601,11 @@ def py_btmh_1220_of(s: bytes) -> bytes | None:
 
 def py_base32_32_of(s: bytes) -> bytes | None:
     """BEP 9's "32 character base32 encoded info-hash": §6's alphabet, 32 characters, eight of them
-    to a 40-bit group and five octets out of each group, four groups left to right. §3.3's padding
-    rules are not in play: a `=` is not one of §6's 32 symbols, so a padded value is simply not 32
-    characters of the alphabet."""
+    to a 40-bit group and five octets out of each group, four groups left to right. §3.2's padding is
+    not in play: 20 octets is four whole 40-bit quanta, which is §6's case (1), "an integral multiple
+    of 8 characters with no \"=\" padding" -- §6's cases (2)-(5), the ones that do pad, are all shorter
+    than a quantum. A `=` is therefore not one of §6's 32 symbols but §3.3's character outside the
+    alphabet, which §3.3 says to reject."""
     if len(s) != 32:
         return None
     acc = 0
@@ -3916,7 +3920,7 @@ def cc_magnet(rows: list[MagnetRow]) -> list[str]:
 
 # The C's two buffer limits, quoted once because three rows name them.
 MAGNET_CAP_TRACKERS = ("the C's ntx_magnet.h:11 char trackers[32][512]: it stops at 32 announces"
-                       " (src/proto/ntx_magnet.c:130) and at 511 bytes each; this spec has no cap")
+                       " (src/proto/ntx_magnet.c:132) and at 511 bytes each; this spec has no cap")
 MAGNET_CAP_NAME = ("the C's ntx_magnet.h:10 char name[512]: pct_decode stops at 511 bytes"
                    " (src/proto/ntx_magnet.c:23); this spec keeps the whole value")
 MAGNET_PCT_LITERAL = ("the C's pct_decode copies an escape it cannot read straight through"
@@ -4028,7 +4032,8 @@ def magnet_rows(repo: Path) -> list[MagnetRow]:
     add("b-b32-31", b"magnet:?xt=urn:btih:" + b[:31], "brief: 32 base32, one character short")
     add("b-b32-33", b"magnet:?xt=urn:btih:" + b + b"A", "brief: 32 base32, one character too many")
     add("b-b32-padded", b"magnet:?xt=urn:btih:" + b[:31] + b"=",
-        "brief: RFC 4648 §6 has no padding character, so a `=` is not one of its 32 symbols")
+        "brief: 20 octets is whole 40-bit quanta, so per RFC 4648 §6 case (1) there is no \"=\" "
+        "padding to add and a `=` is a character outside §6's 32 symbols")
     add("b-nonhex", b"magnet:?xt=urn:btih:" + h[:19] + b"g" + h[20:],
         "brief: 40 characters, one of them not a hex digit")
     add("b-escape-xt", b"magnet:?xt=urn:btih:" + h[:37] + b"%zz",
@@ -4133,7 +4138,8 @@ MAGNET_SOURCES = [
     "test/t_magnet.c",
     "src/proto/ntx_magnet.c",
     "BEP 9 (bittorrent.org/beps/bep_0009.html), section 'magnet URI format'",
-    "RFC 3986 §2.1 and §2.4, and RFC 4648 §6 Table 3",
+    "RFC 3986 §2.1 (pct-encoded) and §2.4 (%25 for a data percent sign); "
+    "RFC 4648 §6 Table 3, with §3.2 and §3.3 for padding and non-alphabet characters",
 ]
 
 MAGNET_NOTES = [
@@ -4141,9 +4147,11 @@ MAGNET_NOTES = [
     "per row: ntx_magnet_parse compiled from src/proto/ntx_magnet.c, this tool's BEP 9 reader",
     "(py_magnet), and its transcription of specs/Lib.antt's folds (py_magnet_fold); --check",
     "re-derives every row with the fold and the C again.",
-    "BEP 9 gives xt, dn and tr. btmh and its 1220 prefix are in no BEP -- BEP 52, fetched, names",
-    "neither magnet nor btmh nor 1220 -- and are cited to docs/protocol.md and",
-    "src/proto/ntx_magnet.c:71-74.",
+    "BEP 9 gives xt in both topics, dn and tr: it defines btmh itself, as \"the multihash formatted, "
+    "hex encoded full infohash for torrents in the new metadata format\". What is in no BEP is the "
+    "1220 spelling and ws=/as=: BEP 52, fetched, names neither magnet nor btmh nor 1220, and BEP 9 "
+    "has no 1220, ws or as. They are cited to docs/protocol.md and src/proto/ntx_magnet.c:71-74, "
+    "and src/proto/ntx_magnet.h:13-14, as the client's own rules.",
     "refused rows carry accept: false and no fields at all.",
     "A row whose c_divergence is not empty is one where the C differs from the spec and says why:",
     "its pct_decode passes an undecodable escape through, and its name[512] and trackers[32][512]",

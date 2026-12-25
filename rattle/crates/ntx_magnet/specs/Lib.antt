@@ -18,10 +18,15 @@
 --   "``xt`` is the only mandatory parameter. ``dn`` is the display name ... ``tr`` is a tracker url,
 --    if there is one. If there are multiple trackers, multiple ``tr`` entries may be included."
 --
--- RFC 3986 §2.1 defines percent-encoding ("The general form for percent-encoding is the percent
--- character, followed by two hexadecimal digits") and §2.4 treats a string that does not match the
--- production as an error. RFC 4648 supplies both alphabets the `xt` value is written in: §8 for base
--- 16, §6 and its Table 3 for base 32.
+-- RFC 3986 §2.1 gives the only production an escape has: a percent-encoded octet "is encoded as a
+-- character triplet, consisting of the percent character "%" followed by the two hexadecimal digits
+-- representing that octet's numeric value", written `pct-encoded = "%" HEXDIG HEXDIG`. §2.4 -- the
+-- section §2.1 sends the reader to for when encoding and decoding are applied -- is "When to Encode or
+-- Decode": when an implementation produces a URI, and among other things that the percent character
+-- "must be percent-encoded as "%25" for that octet to be used as data within a URI". Nowhere does
+-- RFC 3986 say what to do with a string that fails a production, so refusing a bad escape below is
+-- this crate's reading, said so where it is taken, and not a quoted rule. RFC 4648 supplies both
+-- alphabets the `xt` value is written in: §8 for base 16, §6 and its Table 3 for base 32.
 --
 -- Four things this file deliberately does *not* cite, because no standard says them:
 --
@@ -42,11 +47,20 @@
 --     reads them (src/proto/ntx_magnet.c:34 `dst[o++] = (c == '+') ? ' ' : c;`) and how
 --     test/t_magnet.c:96 expects `Test+Torrent%20File` to read. It is applied because the producers
 --     use it, and named for what it is.
---   * RFC 4648 §3.3's padding rules are not applied to the base-32 form. No magnet standard states
---     them; both forms BEP 9 names are whole-quanta encodings of a fixed-length hash, so a correct
---     link never needs them, and the C accepts the padded spellings (src/proto/ntx_magnet.c:56-66
---     reads 32 characters and never looks at `=`). What is pinned is §6's Table 3 alphabet, §6's case
---     insensitivity, and BEP 9's 32-character length.
+--   * RFC 4648 §3.2's padding is not applied to the base-32 form, so a `=` is refused. §6 does have a
+--     padding character -- "A 33-character subset of US-ASCII is used ... (The extra 33rd character,
+--     "=", is used to signify a special processing function.)", Table 3 shows `(pad) =`, and §6's
+--     cases (2)-(5) tabulate six, four, three and one `=` -- so the claim is not that §6 lacks one.
+--     Every one of those cases is a final quantum *shorter* than 40 bits, and a 20-octet info hash is
+--     four whole 40-bit quanta: §6's case (1), "an integral multiple of 8 characters with no "="
+--     padding". A `=` in this position is therefore not padding of a 20-octet value but, as §3.3
+--     calls it, a character outside the base alphabet, which §3.3 tells implementations to reject;
+--     §3.2's MUST-pad binds a producer of encoded data, and BEP 9's "the 32 character base32
+--     encoded info-hash" is the "specification referring to this document [which] explicitly states
+--     otherwise" that §3.2 allows. The C reaches the same answer without a rule of its own: `b32val`
+--     (src/proto/ntx_magnet.c:13-18) has no `=` case, so src/proto/ntx_magnet.c:57-58 refuses one, and
+--     a padded spelling is not 32 characters anyway. What is pinned here is §6's Table 3 alphabet, §6's
+--     case insensitivity, and BEP 9's 32-character length.
 --
 -- Two readings of BEP 9 that are ours, because it leaves them open and a client needs one answer:
 --
@@ -57,9 +71,12 @@
 --   * a bad escape is a refused URI, not a literal. The C copies `%zz` through (its :25 takes the
 --     escape only when both digits are digits and falls through to :34 when they are not), which makes
 --     `%zz` and a literal `%zz` decode to the same thing while `%25zz` decodes to something else. RFC
---     3986 §2.1's production says a percent sign not followed by two hexadecimal digits is not a
---     percent-encoding, so the URI is refused. `rattle/testdata/magnet.rt` labels the rows where the
---     two disagree.
+--     3986 §2.1's production `pct-encoded = "%" HEXDIG HEXDIG` names nothing else an escape, and §2.4
+--     says a percent sign that is data "must be percent-encoded as "%25"", so a bare `%` in front of
+--     a non-digit is the encoding of nothing. RFC 3986 stops there -- it has no clause about a string
+--     that fails a production -- so refusing it is this crate's reading, taken because the alternative
+--     is the two-way collision the C has. `rattle/testdata/magnet.rt` labels the rows where the two
+--     disagree.
 --
 -- Everything else below is the C's behaviour, which is the oracle: a repeated `xt` of one kind is
 -- refused (src/proto/ntx_magnet.c:112 `if (has_btmh) return -1;`, :118 `if (has_btih) return -1;`,
@@ -176,7 +193,10 @@ is_btmh_1220 s =
     && all_hex (drop 4 s)
 
 -- Two characters as one octet, high nibble first: RFC 4648 §8's "These 8 bits are then treated as 2
--- concatenated 4-bit groups". `None` on an odd length or a non-digit is RFC 4648 §3.3's MUST-reject.
+-- concatenated 4-bit groups". A non-digit is RFC 4648 §3.3's MUST-reject of "characters outside the
+-- base alphabet"; an odd length is not something §3.3 speaks about (it is about characters, not
+-- lengths), but §8 writes each octet as 2 encoded characters, so no octet sequence has an odd-length
+-- encoding and refusing one is the crate's own.
 -- This is a whole-buffer scan -- every character of `s` is read, and either all of it decodes or none
 -- does -- which is the one case the plan's standing amendment (Task 7) keeps a literal `¬ ∃` for.
 abbrev pub hp_from : List ℕ → List ℕ → Option (List ℕ)
@@ -626,7 +646,10 @@ webseeds_of_query uri =
 
 -- The whole-input predicate `parse`'s `None` half is stated with: the URI is a `magnet:` URI with a `?`,
 -- every value in its query decodes, and it carries at least one `xt` that names a hash, of each kind at
--- most once. `parse` answers `None` exactly when this is `false`.
+-- most once. Both directions are contracted now: the `some` clause gives `result ≡ Some m → parsable
+-- uri ≡ true` and the `none` clause gives `result ≡ None → parsable uri ≡ false`, so `parse` answers
+-- `None` exactly when this is `false` -- the one or the other of those two is broken by a parser that
+-- refuses a magnet the spec accepts, or accepts one it does not.
 --
 -- The plan's standing amendment (Task 7,
 -- docs/superpowers/plans/2026-12-20-rattle-rewrite-phase1.md:32) is why the `None` half is this

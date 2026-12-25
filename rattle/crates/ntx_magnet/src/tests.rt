@@ -4,10 +4,12 @@ use testdata::magnet::MAGNET_KATS;
 /// The hashes the rows are built around, spelled the three ways BEP 9 and docs/protocol.md allow.
 ///
 /// `HEX40` is BEP 9's "hex encoded, for a total of 40 characters" and `B32_32` its "32 character
-/// base32 encoded info-hash" -- RFC 4648 §6's alphabet, unpadded, since §6 has no padding character.
+/// base32 encoded info-hash" -- RFC 4648 §6's alphabet with no `=` on the end, which is what §6's case
+/// (1) gives for a whole number of 40-bit quanta, and a 20-octet hash is four of them.
 /// `BTMH` is the multihash spelling docs/protocol.md gives (`12` for sha2-256, `20` for 32 octets,
-/// then 64 hex characters), which is in no BEP: BEP 52, fetched, names neither `magnet:` nor `btmh`
-/// nor `1220`. `B32_OF_HEX40` is the same 20 octets as `HEX40` in base 32, and `FROM_TRUNC20` the
+/// then 64 hex characters). BEP 9 does name the `btmh` topic -- "Is the multihash formatted, hex
+/// encoded full infohash for torrents in the new metadata format" -- but it does not fix the spelling;
+/// the `1220` prefix is in no BEP, and BEP 52, fetched, names neither `magnet:` nor `btmh` nor `1220`. `B32_OF_HEX40` is the same 20 octets as `HEX40` in base 32, and `FROM_TRUNC20` the
 /// first 20 of `BTMH`, which src/proto/ntx_magnet.c:153 copies into the announce id of a link that
 /// carries only a `btmh`.
 const HEX40: &[u8] = b"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
@@ -32,7 +34,7 @@ const FROM_TRUNC20: &[u8] = &[
 ];
 
 /// Every URI `rattle/tools/gen_vectors.py` wrote, checked against what the compiled
-/// `ntx_magnet_parse` answered for it and against what BEP 9, RFC 3986 §2.1/§2.4 and RFC 4648 §6 say:
+/// `ntx_magnet_parse` answered for it and against what BEP 9, RFC 3986 §2.1 and RFC 4648 §6 say:
 /// the verdict, then all five fields of the `Magnet` -- `info_hash_v1`, `info_hash_v2`, `display`,
 /// the one tier of announces, and the web seeds as `[ws] ++ [as]`.
 ///
@@ -183,10 +185,13 @@ fn both_xt_forms_and_both_at_once() {
 }
 
 /// The lengths. BEP 9's two spellings are exact -- "a total of 40 characters" and "the 32 character
-/// base32" -- so one character either way is not a hash, and RFC 4648 §3.3's padding is not either:
-/// §6 has no padding character, so a `=` is simply not one of the 32 symbols. A `btmh` value is 4 +
-/// 64 characters, the 64 hex of a sha2-256 with its `1220` prefix, so the wrong length refuses
-/// whatever the digits are (src/proto/ntx_magnet.c:73-77).
+/// base32" -- so one character either way is not a hash, and a `=` is not either. §6 does have a pad
+/// character (its Table 3 shows `(pad) =` and its cases (2)-(5) use it), but every one of those cases
+/// is a final quantum shorter than 40 bits, and 20 octets is four whole quanta: §6's case (1), "an
+/// integral multiple of 8 characters with no "=" padding". A `=` in this position is §3.3's character
+/// outside the base alphabet, not §3.2's padding of a 20-octet value. A `btmh` value is 4 + 64
+/// characters, the 64 hex of a sha2-256 with its `1220` prefix, so the wrong length refuses whatever
+/// the digits are (src/proto/ntx_magnet.c:73-77).
 #[test]
 fn a_hash_is_40_hex_or_32_base32_exactly() {
     assert!(parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f901234567").is_none());
@@ -226,8 +231,10 @@ fn a_character_outside_the_alphabet_refuses() {
 }
 
 /// RFC 3986 §2.1: an escape is a `%` and two hexadecimal digits, and nothing else is an escape.
-/// `%zz`, `%4` and a trailing `%` mean nothing, and §2.4 says the URI with one is invalid -- what
-/// this parser does with them. In an `xt` there is no value to read a hash out of, so the URI is
+/// `%zz`, `%4` and a trailing `%` encode nothing: §2.1's production is `pct-encoded = "%" HEXDIG
+/// HEXDIG` and §2.4 requires a percent sign that is data to be written `%25`. RFC 3986 does not say
+/// what to do with a string that fails a production, so refusing one is this parser's own choice.
+/// In an `xt` there is no value to read a hash out of, so the URI is
 /// refused; in a `dn`, `tr`, `ws` or `as` that parameter has no value, which is where the C differs
 /// (its `pct_decode` at src/proto/ntx_magnet.c:25-34 copies the three characters through) and why the
 /// three rows in `testdata/magnet.rt` are labelled.
