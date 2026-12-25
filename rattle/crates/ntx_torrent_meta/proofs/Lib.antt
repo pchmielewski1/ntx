@@ -44,7 +44,11 @@ from Rattle.ntx_torrent_meta.crate.needs use
 from Rattle.ntx_bencode.specs use dict_of, entries_of, lookup
 from Rattle.ntx_bencode.types use
     Bytes, Dict, Int, List as VList, Value, Value-list, Value-list-back, Value-list-view, Value-Dict-pair-list-view
-from Rattle.ntx_torrent_meta.contracts use FileMeta-impl-Clone-clone-ensures-as-written
+from Rattle.core.specs.Traits.Clone use
+    AreClones, Equal, IsEquality, Relation, all_equal, always, both, both_equal, given,
+    if_each, or_itself, same
+from Rattle.ntx_torrent_meta.contracts use
+    FileMeta-impl-Clone-clone-ensures-as-written, FileMeta-impl-Clone-clone-relation
 from Rattle.ntx_torrent_meta.types use FileMeta, TorrentMeta
 
 from Rattle.ntx_torrent_meta.specs use
@@ -73,6 +77,20 @@ from Rattle.ntx_torrent_meta.specs use
 -- definition; the code takes the quotient and the remainder, because `a + b - 1` leaves u64 for the
 -- INT64_MAX-length file `test/t_torrent_hostile.c:89` feeds the validator. `num_pieces` and `np_files`
 -- state their answers through `specs.ceil_div`, so this is the one arithmetic fact the crate owes.
+-- A relation that every value satisfies with itself is satisfied by every list with itself: the shape
+-- `AreClones`' two cons clauses ask for, which the library does not state. The clone facts below need it
+-- twice, once for `Vec<Vec<u8>>` and once inside it for the byte strings.
+pub are_clones-refl : {A : Type 0} (R : Relation A) → ((x : A) → R x x) → (xs : List A) →
+    AreClones R xs xs
+are_clones-refl _ each [] = tt
+are_clones-refl R each (x ∷ xs) = (each x, are_clones-refl R each xs)
+
+-- PROBE temporary
+pub FileMeta-relation-self {𝓁} : (f : FileMeta) → FileMeta-impl-Clone-clone-relation {𝓁} f f
+unfolding FileMeta-impl-Clone-clone-relation
+FileMeta-relation-self f =
+  grind (are_clones-refl, all_equal, same, or_itself, inl, refl, AreClones)
+
 pub get-lookup : (v : Value) (k : List ℕ) → get v k ≡ lookup (entries_of v) k
 unfolding get
 get-lookup v k = refl
@@ -1014,6 +1032,7 @@ files_eq-returns-then-len-len known =
 -- read, so the file the turn adds is named twice: `at-m` says the two are the same, and both arms then split
 -- `drop_padding` over the one-file suffix `take` has grown by.
 pub drop_padding-loop-i-preserved {𝓁} : drop_padding-loop-i-preserved-goal {𝓁}
+unfolding FileMeta-impl-Clone-clone-relation
 drop_padding-loop-i-preserved known =
   let i = known.loop-i.i in
   let fs = known.args.fs.now in
@@ -1031,23 +1050,24 @@ drop_padding-loop-i-preserved known =
       files_meta_eqb ys a ≡ true →
       files_meta_eqb (ys ++ [ (e.path , e.length , e.pieces_root) ]) (a ++ [ e ]) ≡ true =
     λ ys a h. files_meta_eqb-snoc ys a _ _ h (file_eqb-of-self e) in
-  elim (is_padding_path e.path)
-    [ true ↦ grind only (known, known.loop-i.invariant, at-m, step-m, snoc, spec-drop_padding-app,
-            drop_padding, file_metas_of-app, file_metas_of, is_padding_path, files_meta_eqb,
-            append-nil-right, known.specs_side_padding.ensures.value, known.as_slice.ensures.value)
-    -- Kept: the `if` took its then-arm, so the branch's witness names the clone that went in and the push
-    -- that grew `out`. Its own facts are what the step needs; the dropped arm needs only that `out` did not
-    -- move.
-    | false ↦ elim known.if-not-specs_side_padding.branch
-        [ inl b ↦ grind only (b, known, known.loop-i.invariant, at-m, step-m, snoc,
-                spec-drop_padding-app, drop_padding, file_metas_of-app, file_metas_of, is_padding_path,
-                files_meta_eqb, append-nil-right, known.specs_side_padding.ensures.value,
-                known.as_slice.ensures.value, files_meta_eqb-of-metas, file_eqb-of-self,
-                FileMeta-impl-Clone-clone-ensures-as-written)
-        | inr b ↦ grind only (b, known, known.loop-i.invariant, at-m, step-m, snoc,
-                spec-drop_padding-app, drop_padding, file_metas_of-app, file_metas_of, is_padding_path,
-                files_meta_eqb, append-nil-right, known.specs_side_padding.ensures.value,
-                known.as_slice.ensures.value) ] ]
+  -- The condition the loop's `if` asked about, restated over the spec's own predicate: `sp` is what turns
+  -- "the `if` took its then-arm" into "the row is not padding", and the other way round.
+  let sp : known.specs_side_padding.result ≡ is_padding_path e.path =
+    grind (known, known.specs_side_padding.ensures.value) in
+  -- The split is the code's own `if`, so each arm already says what became of `out`.
+  elim known.if-not-specs_side_padding.branch
+    [ inl b ↦
+      grind only (b, known, known.loop-i.invariant, at-m, step-m, snoc, sp,
+            spec-drop_padding-app, drop_padding, file_metas_of-app, file_metas_of, is_padding_path,
+            files_meta_eqb, append-nil-right, known.specs_side_padding.ensures.value,
+            known.as_slice.ensures.value, files_meta_eqb-of-metas, file_eqb-of-self,
+            FileMeta-impl-Clone-clone-ensures-as-written, FileMeta-impl-Clone-clone-relation,
+            b.clone.ensures.value, are_clones-refl, AreClones, all_equal, or_itself, same)
+    | inr b ↦
+      grind only (b, known, known.loop-i.invariant, at-m, step-m, snoc, sp,
+            spec-drop_padding-app, drop_padding, file_metas_of-app, file_metas_of, is_padding_path,
+            files_meta_eqb, append-nil-right, known.specs_side_padding.ensures.value,
+            known.as_slice.ensures.value) ]
 
 pub tables_agree-returns {𝓁} : tables_agree-returns-goal {𝓁}
 unfolding tables_agree files_eqb drop_padding v1_files_kept v1_entries v1_entry get get_list get_nat get_int lookup entries_of nonneg nat_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nilp np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
