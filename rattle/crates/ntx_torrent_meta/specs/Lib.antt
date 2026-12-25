@@ -576,25 +576,45 @@ clean_key c =
   cond (is_dot c) (0x5f ∷ [])
     (cond (is_dotdot c) (0x5f ∷ 0x5f ∷ []) (map slash_under c))
 
+-- What `walk_child` answers once the fuel is spent: the leaf question and nothing else, the way
+-- `child_ok_zero` is what `child_ok` answers. `walk_child_into`'s leaf arm pushes at any fuel
+-- (src/lib.rt:666-673), so a zero clause that refused the leaf would make its `ensures` false; and
+-- `rows_go` needs this as an abbrev of its own, because a `rows_go zero` clause is not allowed to call
+-- `walk_child zero` -- the fuel does not fall, and antt's termination check reads the text of the call.
+abbrev pub walk_child_zero : Value → List (List ℕ) → Option (List SpecFile)
+walk_child_zero v prefix =
+  cond (has_empty_key v)
+    (elim (leaf_file v prefix) [ None ↦ None | Some f ↦ Some (f ∷ []) ]) None
+
+-- Joining one row's answer with the walk of the rows after it: `None` if either half is `None`, and the two
+-- lists appended in the walk's own order. The same function as the nested `elim`s it replaces, spelled as
+-- patterns because the checker splits goals on pattern-matched arguments and not on `elim`'s arms, which are
+-- handed no equation about their scrutinee -- the difference that makes `rows_go-app` provable.
+abbrev pub rows_go_join : Option (List SpecFile) → Option (List SpecFile) → Option (List SpecFile)
+rows_go_join None _ = None
+rows_go_join _ None = None
+rows_go_join (Some a) (Some b) = Some (a ++ b)
+
 abbrev mutual
   pub walk : ℕ → Option Value → List (List ℕ) → Option (List SpecFile)
   walk zero _ _ = None
   walk (suc fuel) v prefix =
     elim v [ None ↦ None | Some w ↦ cond (is_dict w) (rows_go fuel (get_rows w) prefix) None ]
 
+  -- One directory's rows, in the dictionary's own order. The fuel is the *directory's*: every row is asked
+  -- at the same `walk_child (fuel - 1)`, the way `every_child_ok` asks every child at the same
+  -- `tree_child_ok (fuel - 1)`, because `walk_node` (src/core/ntx_torrent_v2.c:128-148) carries a prefix and
+  -- no row counter. A fuel that fell with the position in the list would refuse the tenth row of a wide
+  -- directory and accept its first, which is not what the C does at any depth.
   pub rows_go : ℕ → List (List ℕ × Value) → List (List ℕ) → Option (List SpecFile)
   rows_go _ [] _ = Some []
-  rows_go zero ((k , v) ∷ rest) prefix = None
+  rows_go zero ((k , v) ∷ rest) prefix =
+    rows_go_join (walk_child_zero v (clean_key k ∷ prefix)) (rows_go zero rest prefix)
   rows_go (suc fuel) ((k , v) ∷ rest) prefix =
-    elim (walk_child fuel v (clean_key k ∷ prefix))
-      [ None ↦ None
-      | Some here ↦
-          elim (rows_go fuel rest prefix) [ None ↦ None | Some later ↦ Some (here ++ later) ] ]
+    rows_go_join (walk_child fuel v (clean_key k ∷ prefix)) (rows_go (suc fuel) rest prefix)
 
   pub walk_child : ℕ → Value → List (List ℕ) → Option (List SpecFile)
-  walk_child zero v prefix =
-    cond (has_empty_key v)
-      (elim (leaf_file v prefix) [ None ↦ None | Some f ↦ Some (f ∷ []) ] ) None
+  walk_child zero v prefix = walk_child_zero v prefix
   walk_child (suc fuel) v prefix =
     cond (has_empty_key v)
       (elim (leaf_file v prefix) [ None ↦ None | Some f ↦ Some (f ∷ []) ] )

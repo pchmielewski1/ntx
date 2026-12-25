@@ -549,8 +549,13 @@ fn leaf_ok(node: &Value) -> bool
     props_ok(&rows[0].1)
 }
 
-/// A child of a directory: a file when it holds the zero-length key, a directory otherwise. The fuel falls
-/// at `dir_ok`, which is the only one of the two that recurses.
+/// A child of a directory: a file when it holds the zero-length key, a directory otherwise. Both halves
+/// of the pair spend fuel -- `child_ok` pays for `dir_ok` here, and `dir_ok` pays for the next `child_ok`
+/// when it asks about a row -- because that is what `specs.tree_child_ok` and `specs.every_child_ok` do:
+/// `tree_child_ok (suc h)` asks a dictionary of `dir_ok h`, which is one of the three a level costs (the
+/// other two are `dir_ok`'s own, below), and a leaf costs nothing at all. The C bounds nothing
+/// (`walk_node`, src/core/ntx_torrent_v2.c:107, has no depth argument), so the bound is ours to choose, and
+/// `specs.FUEL` is `specs.U64_MAX`: no input reaches it. `deep-dir-*` (proofs/Lib.antt) measures the three.
 #[total]
 fn child_ok(fuel: usize, v: &Value) -> bool
     ensures { result ≡ specs.tree_child_ok fuel v.now }
@@ -558,8 +563,11 @@ fn child_ok(fuel: usize, v: &Value) -> bool
     if has_empty_key(v) {
         return leaf_ok(v);
     }
+    if fuel == 0 {
+        return false;
+    }
     match v {
-        Value::Dict(_) => dir_ok(fuel, v),
+        Value::Dict(_) => dir_ok(fuel - 1, v),
         _ => false,
     }
 }
@@ -567,6 +575,13 @@ fn child_ok(fuel: usize, v: &Value) -> bool
 /// A directory: BEP 52 §File tree layout's "A tree of dictionaries", with at least one entry and every child
 /// a tree. An empty dictionary gives the walk nothing to append, so it cannot be a torrent at all
 /// (`v2-file-tree-empty`, `v2-dir-empty`).
+///
+/// The fuel is the spec's fuel and a dictionary level costs three of it -- one for the step over a row in
+/// `specs.every_child_ok`, one for the child's own question in `specs.tree_child_ok`, one for that
+/// predicate's call of `specs.dir_ok` -- so this loop asks about a child at `fuel - 2` (the third is
+/// `child_ok`'s `fuel - 1`) and keeps `specs.every_child_ok (fuel - 1)` of what it has checked so far. The
+/// boundary is measured, not assumed: `dir_ok 118` accepts forty levels of dictionary and `dir_ok 117`
+/// refuses them, which is `3 * 40 - 2` (`deep-dir-forty`, `deep-dir-forty-below`).
 #[total]
 fn dir_ok(fuel: usize, v: &Value) -> bool
     ensures { result ≡ specs.dir_ok fuel v.now }
@@ -582,7 +597,7 @@ fn dir_ok(fuel: usize, v: &Value) -> bool
     }
     let mut i = 0;
     while i < rows.len() {
-        if !key_ok(rows[i].0.as_slice()) || !child_ok(fuel - 1, &rows[i].1) {
+        if !key_ok(rows[i].0.as_slice()) || !child_ok(fuel - 2, &rows[i].1) {
             return false;
         }
         i += 1;
@@ -673,13 +688,16 @@ fn walk_child_into(
         };
     }
     match v {
-        Value::Dict(_) => walk_into(fuel, v, prefix, out),
+        Value::Dict(_) => walk_into(fuel - 1, v, prefix, out),
         _ => false,
     }
 }
 
 /// The walk over one directory's entries, in the dictionary's own order. Each child gets its own copy of the
-/// prefix, because each appends its own sanitised key to it.
+/// prefix, because each appends its own sanitised key to it. The fuel is the spec's, and a dictionary level
+/// costs three of it -- one for `specs.rows_go`'s step over a row, one for the child in `specs.walk_child`,
+/// one for that predicate's call of `specs.walk` -- so a child is asked about at `fuel - 2` (the third is
+/// `walk_child_into`'s `fuel - 1`), the way `child_ok` is asked about in `dir_ok`.
 #[total]
 fn walk_into(fuel: usize, v: &Value, prefix: &[Vec<u8>], out: &mut Vec<FileMeta>) -> bool
     ensures {
@@ -701,7 +719,7 @@ fn walk_into(fuel: usize, v: &Value, prefix: &[Vec<u8>], out: &mut Vec<FileMeta>
     while i < rows.len() {
         let mut here = copy_path(prefix);
         here.push(clean_key(rows[i].0.as_slice()));
-        if !walk_child_into(fuel - 1, &rows[i].1, here.as_slice(), out) {
+        if !walk_child_into(fuel - 2, &rows[i].1, here.as_slice(), out) {
             return false;
         }
         i += 1;

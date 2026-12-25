@@ -1,4 +1,4 @@
-use crate::{num_pieces, total_length, validate};
+use crate::{copy_bytes, num_pieces, total_length, validate};
 use ntx_bencode::{Value, decode, dict_get, dict_sorted};
 use testdata::torrent::TORRENT_KATS;
 
@@ -236,4 +236,66 @@ fn the_two_dictionaries_are_two_arguments() {
     // and an `info` that is not a dictionary at all.
     assert!(validate(&Value::Int(1), &wa).is_none());
     assert!(validate(&Value::Bytes(Vec::new()), &wa).is_none());
+}
+
+/// The fuel is a totality device and not a limit on what the client accepts: `walk_node`
+/// (src/core/ntx_torrent_v2.c:107) takes no depth argument at all, `specs.FUEL` is `specs.U64_MAX`, and a
+/// dictionary level costs three of the fuel -- `dir_ok`'s loop asks a child at `fuel - 2` (`specs.every_child_ok`'s
+/// step over the row and `specs.tree_child_ok`'s question about the child cost one each) and `child_ok`'s
+/// dictionary arm asks `dir_ok` at one under that. Forty levels is therefore 3 * 40 - 2 = 118 of a bound of
+/// 2^64 - 1, and `deep-dir-forty`/`deep-dir-forty-below` (proofs/Lib.antt) pin exactly that boundary. So this
+/// row is what anyone who lowers `FUEL`, or makes a loop spend more per level, has to answer: it says
+/// `validate` still accepts the torrent.
+///
+/// The tree is built here instead of decoded because the parser's own depth budget is a different bound and
+/// belongs to `ntx_bencode` -- the C stops a client at 32 (`ntx_be_parse`'s `max_depth`, and `WIDE_DEPTH`
+/// here), so forty levels is a value `validate` is handed, not one it is parsed into. The shape below is the
+/// file tree as it looks after a parse: forty single-entry dictionaries above BEP 52 §length's zero-length
+/// file, which is the shape `specs.leaf_ok` accepts (`leaf-of-ok`). The empty key marks the file and appears
+/// only at the bottom, so every level above it really is a directory. `deep-acceptable` (proofs/Lib.antt)
+/// checks the same row on the spec's side, which is what `validate`'s `ensures` is written against.
+#[test]
+fn forty_levels_of_directory_still_validate() {
+    // BEP 52 §length's zero-length file: the one `length` of nothing, and no §pieces root.
+    let mut props: Vec<(Vec<u8>, Value)> = Vec::new();
+    props.push((copy_bytes(b"length"), Value::Int(0)));
+    let mut leaf: Vec<(Vec<u8>, Value)> = Vec::new();
+    leaf.push((Vec::new(), Value::Dict(props)));
+
+    // Forty dictionaries of one entry each above it. None of them holds the zero-length key, so each one is
+    // a directory the walk has to descend, and the file's path comes out forty components long.
+    let mut tree = Value::Dict(leaf);
+    let mut level = 0;
+    while level < 40 {
+        let mut here: Vec<(Vec<u8>, Value)> = Vec::new();
+        here.push((copy_bytes(b"d"), tree));
+        tree = Value::Dict(here);
+        level += 1;
+    }
+
+    // BEP 52 §Metainfo file's `info`, with nothing but the tree: no `pieces`, so the hybrid's four
+    // comparisons are not reached, and no §pieces root anywhere, so `specs.files_have_roots` wants the file
+    // to carry none and `specs.root_is_single` is answered by the absent `file tree` root.
+    let mut pairs: Vec<(Vec<u8>, Value)> = Vec::new();
+    pairs.push((copy_bytes(b"file tree"), tree));
+    pairs.push((copy_bytes(b"meta version"), Value::Int(2)));
+    pairs.push((copy_bytes(b"name"), Value::Bytes(copy_bytes(b"deep"))));
+    pairs.push((copy_bytes(b"piece length"), Value::Int(16384)));
+    // `piece layers` has to be a dictionary for `layers_ok` to say anything at all
+    // (src/lib.rt:981, and `specs.layers_ok_whole` starts with `layers_present`); empty, because the one
+    // file is zero-length, so BEP 52 §piece layers names no layer: `specs.entries_ok []` and
+    // `specs.every_big []` are both `true`.
+    let mut layers: Vec<(Vec<u8>, Value)> = Vec::new();
+    layers.push((copy_bytes(b"piece layers"), Value::Dict(Vec::new())));
+    layers.push((copy_bytes(b"info"), Value::Dict(pairs)));
+    let mut outer: Vec<(Vec<u8>, Value)> = Vec::new();
+    let whole = Value::Dict(layers);
+    // `info` is the one dictionary inside `whole`, borrowed rather than copied: `Value` has no `Clone`.
+    let info = match dict_get(&whole, b"info") {
+        Some(v) => v,
+        None => &Value::Int(0),
+    };
+
+    // the depth is the only thing this row tests, and forty levels of it is accepted.
+    assert!(validate(info, &whole).is_some());
 }

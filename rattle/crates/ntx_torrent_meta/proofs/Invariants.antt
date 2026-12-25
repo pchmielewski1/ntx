@@ -28,10 +28,12 @@ from Rattle.ntx_torrent_meta.specs use
     addr_end as spec-addr_end, big_count as spec-big_count, drop_padding as spec-drop_padding,
     has_byte as spec-has_byte, np_files as spec-np_files, v1_entries as spec-v1_entries
 
--- The two cycles' sizes. `dir_ok` hands `child_ok` one less than the fuel it was given and `child_ok`
--- hands the same to `dir_ok`; `walk_into` and `walk_child_into` do the same. Each is therefore its own
--- fuel, which falls at every one of those calls -- the fuel itself is specs/Lib.antt's `FUEL`, and the
--- code passes `usize::MAX`.
+-- The two cycles' sizes. Each call in a cycle hands strictly less than it was given -- `dir_ok`'s loop asks
+-- a child at `fuel - 2` (one for `specs.every_child_ok`'s step over the row, one for the child itself in
+-- `specs.tree_child_ok`) and `child_ok` hands `fuel - 1` to `dir_ok`; `walk_into` and `walk_child_into` do
+-- the same against `specs.rows_go` and `specs.walk_child`. Each function is therefore its own measure, the
+-- fuel, which falls at every one of those calls -- the fuel itself is specs/Lib.antt's `FUEL`, and the code
+-- passes `usize::MAX`, so a directory would need more than 2^63 levels to feel it.
 
 abbrev pub dir_ok-size {𝓁} : dir_ok-size-type {𝓁}
 dir_ok-size fuel v = fuel
@@ -126,14 +128,16 @@ props_rows_ok = record {
   loop-i-measure = λ now. length now.rows - now.i;
 }
 
--- What a turn of the loop has is each row it has walked: its key acceptable, and its child a tree at the
--- fuel `child_ok` was handed, which is one under the loop's own. `every_child_ok` asks for one less again,
--- and calls a whole list unacceptable at zero fuel, so it says nothing about a prefix that is empty.
+-- What a turn of the loop has is each row it has walked, in the very shape `specs.dir_ok` asks for: the
+-- rows so far satisfy `specs.every_child_ok` at one under the directory's own fuel, which is the predicate
+-- the conclusion is made of. `child_ok` is handed `fuel - 2` because that chain spends two of the fuel
+-- before it reaches a child -- `every_child_ok (suc h)` asks `tree_child_ok h`, which asks `dir_ok h` -- so
+-- one turn of this loop is two steps of the spec, and the empty prefix is `every_child_ok _ [] = true`.
 abbrev pub dir_ok {𝓁} : dir_ok-given {𝓁, _}
 dir_ok = record {
   loop-i = λ now.
       1 ≤ now.fuel × now.i ≤ length now.rows.now
-    × every_row_ok (now.fuel - 1) (take now.i now.rows.now) ≡ true;
+    × every_child_ok (now.fuel - 1) (take now.i now.rows.now) ≡ true;
   loop-i-measure = λ now. length now.rows - now.i;
 }
 
