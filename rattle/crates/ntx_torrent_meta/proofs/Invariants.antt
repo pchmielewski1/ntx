@@ -1,0 +1,282 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌&&◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌,
+    ◌⊎◌
+from Prim.Native.Nat use pred, suc, zero
+from Rattle.core.specs.Traits.Cmp use list_eq
+from native.List use get_elem?, get_or, replicate
+from std.List use append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+from Rattle.ntx_torrent_meta.crate.given use
+    addr_end-given, align_ok-given, big_count-given, child_ok-given, clean_key-given, copy_bytes-given,
+    copy_path-given, dir_ok-given, digits_ok-given, drop_padding-given, files_eq-given, has_byte-given,
+    has_empty_key-given, has_layer_root-given, layers_ok-given, leaf_file-given, np_files-given,
+    num_pieces-given, path_components-given, path_ok-given, paths_eq-given, props_rows_ok-given,
+    sum_lengths-given, tests-every_field_of_every_row-given, tests-the_c_divergences_are_the_labelled_rows-given,
+    v1_entries-given, walk_child_into-given, walk_into-given, webseeds-given,
+    child_ok-size-type, dir_ok-size-type, walk_child_into-size-type, walk_into-size-type
+
+from Rattle.ntx_torrent_meta.specs use
+    align_go, all_path_one, any_row, byte_rows, paths_eqb, drop_empty, end_go, entries_ok, every_big, every_child_ok, file_metas_of,
+    files_eqb2, files_meta_eqb, has_root, keep_bytes, lens_go, member_keys, more_digits, pairs_under,
+    path_bytes, props_only_two, rows_go, slash_under, some, spec_files, sum_files, sum_go, v1_entries_kept,
+    addr_end as spec-addr_end, big_count as spec-big_count, drop_padding as spec-drop_padding,
+    has_byte as spec-has_byte, np_files as spec-np_files, v1_entries as spec-v1_entries
+
+-- The two cycles' sizes. `dir_ok` hands `child_ok` one less than the fuel it was given and `child_ok`
+-- hands the same to `dir_ok`; `walk_into` and `walk_child_into` do the same. Each is therefore its own
+-- fuel, which falls at every one of those calls -- the fuel itself is specs/Lib.antt's `FUEL`, and the
+-- code passes `usize::MAX`.
+
+abbrev pub dir_ok-size {𝓁} : dir_ok-size-type {𝓁}
+dir_ok-size fuel v = fuel
+
+abbrev pub child_ok-size {𝓁} : child_ok-size-type {𝓁}
+child_ok-size fuel v = fuel
+
+abbrev pub walk_into-size {𝓁} : walk_into-size-type {𝓁}
+walk_into-size fuel v prefix out = fuel
+
+abbrev pub walk_child_into-size {𝓁} : walk_child_into-size-type {𝓁}
+walk_child_into-size fuel v prefix out = fuel
+
+-- Every loop below walks an index over one list while keeping a running answer, or refuses on the first
+-- bad element. Each invariant therefore says the same two things: where the index is, and what the part
+-- already walked is worth in the vocabulary of the spec function of the same name. A borrowed argument is
+-- read with `.now`; a local vector carries the value it had when the loop began in `-initial`.
+
+abbrev pub has_byte {𝓁} : has_byte-given {𝓁, _}
+has_byte = record {
+  loop-i = λ now.
+      now.i ≤ length now.b.now
+    × spec-has_byte now.b.now now.x ≡ (now.hit || spec-has_byte (drop now.i now.b.now) now.x);
+  loop-i-measure = λ now. length now.b - now.i;
+}
+
+abbrev pub digits_ok {𝓁} : digits_ok-given {𝓁, _}
+digits_ok = record {
+  loop-i = λ now. now.i ≤ length now.b.now × now.ok ≡ more_digits (take now.i now.b.now);
+  loop-i-measure = λ now. length now.b - now.i;
+}
+
+abbrev pub copy_bytes {𝓁} : copy_bytes-given {𝓁, _}
+copy_bytes = record {
+  loop-i = λ now.
+      now.i ≤ length now.b.now × now.out ≡ now.out-initial ++ take now.i now.b.now;
+  loop-i-measure = λ now. length now.b - now.i;
+}
+
+abbrev pub copy_path {𝓁} : copy_path-given {𝓁, _}
+copy_path = record {
+  loop-i = λ now.
+      now.i ≤ length now.xs.now × now.out ≡ now.out-initial ++ take now.i now.xs.now;
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub path_ok {𝓁} : path_ok-given {𝓁, _}
+path_ok = record {
+  loop-i = λ now. now.i ≤ length now.xs.now × now.ok ≡ all_path_one (take now.i now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub path_components {𝓁} : path_components-given {𝓁, _}
+path_components = record {
+  loop-i = λ now.
+      now.i ≤ length now.xs.now
+    × now.out ≡ now.out-initial ++ path_bytes (take now.i now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+-- The accumulator is the list of files accepted so far. Nothing before the index refused -- the loop
+-- returned `None` the moment an entry did -- so the spec's own answer for that prefix is the accumulator,
+-- with BEP 47's padding files kept or set aside by the caller's flag.
+abbrev pub v1_entries {𝓁} : v1_entries-given {𝓁, _}
+v1_entries = record {
+  loop-i = λ now.
+      now.i ≤ length now.xs.now
+    × cond now.kept (v1_entries_kept (take now.i now.xs.now))
+        (spec-v1_entries (take now.i now.xs.now))
+      ≡ Some (file_metas_of now.out);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub clean_key {𝓁} : clean_key-given {𝓁, _}
+clean_key = record {
+  loop-i = λ now.
+      now.i ≤ length now.k.now × now.out ≡ now.out-initial ++ map slash_under (take now.i now.k.now);
+  loop-i-measure = λ now. length now.k - now.i;
+}
+
+abbrev pub has_empty_key {𝓁} : has_empty_key-given {𝓁, _}
+has_empty_key = record {
+  loop-i = λ now.
+      now.i ≤ length now.rows.now × now.hit ≡ any_row (take now.i now.rows.now);
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub props_rows_ok {𝓁} : props_rows_ok-given {𝓁, _}
+props_rows_ok = record {
+  loop-i = λ now.
+      now.i ≤ length now.rows.now × props_only_two (take now.i now.rows.now) ≡ true;
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub dir_ok {𝓁} : dir_ok-given {𝓁, _}
+dir_ok = record {
+  loop-i = λ now.
+      1 ≤ now.fuel × now.i ≤ length now.rows.now
+    × every_child_ok (now.fuel - 1) (take now.i now.rows.now) ≡ true;
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+-- The components go on in the opposite order to the walk's: the loop starts at the end of the prefix and
+-- walks back, so what has been pushed is the reverse, empty components dropped, of the part not yet read.
+abbrev pub leaf_file {𝓁} : leaf_file-given {𝓁, _}
+leaf_file = record {
+  loop-i = λ now. now.path ≡ drop_empty (reverse (drop now.i now.prefix.now));
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub walk_into {𝓁} : walk_into-given {𝓁, _}
+walk_into = record {
+  loop-i = λ now.
+      1 ≤ now.fuel × now.i ≤ length now.rows.now
+    × files_meta_eqb
+        (file_metas_of now.out-initial.old ++ spec_files
+          (rows_go (now.fuel - 1) (take now.i now.rows.now) now.prefix.now))
+        now.out.old ≡ true;
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub sum_lengths {𝓁} : sum_lengths-given {𝓁, _}
+sum_lengths = record {
+  loop-i = λ now.
+      now.i ≤ length now.fs.now
+    × sum_go (file_metas_of (take now.i now.fs.now)) zero ≡ Some now.acc
+    × sum_go (file_metas_of (drop now.i now.fs.now)) now.acc ≡ sum_files (file_metas_of now.fs.now);
+  loop-i-measure = λ now. length now.fs - now.i;
+}
+
+abbrev pub np_files {𝓁} : np_files-given {𝓁, _}
+np_files = record {
+  loop-i = λ now.
+      now.i ≤ length now.fs.now
+    × now.acc + spec-np_files (file_metas_of (drop now.i now.fs.now)) now.ps
+    ≡ spec-np_files (file_metas_of now.fs.now) now.ps;
+  loop-i-measure = λ now. length now.fs - now.i;
+}
+
+abbrev pub addr_end {𝓁} : addr_end-given {𝓁, _}
+addr_end = record {
+  loop-i = λ now.
+      now.i ≤ length now.fs.now × now.first ≡ spec-np_files (file_metas_of (take now.i now.fs.now)) now.ps
+    × end_go (file_metas_of (drop now.i now.fs.now)) now.ps now.first now.end
+    ≡ spec-addr_end (file_metas_of now.fs.now) now.ps;
+  loop-i-measure = λ now. length now.fs - now.i;
+}
+
+-- Nothing before the index is the file the key names, which is exactly what `big_count` answering `None`
+-- for that prefix says; the answer for the whole list is then still the answer for the rest.
+abbrev pub big_count {𝓁} : big_count-given {𝓁, _}
+big_count = record {
+  loop-i = λ now.
+      now.i ≤ length now.fs.now × spec-big_count now.root.now (file_metas_of (take now.i now.fs.now)) now.ps ≡ None;
+  loop-i-measure = λ now. length now.fs - now.i;
+}
+
+abbrev pub has_layer_root {𝓁} : has_layer_root-given {𝓁, _}
+has_layer_root = record {
+  loop-i = λ now.
+      now.i ≤ length now.rows.now × some (byte_rows (take now.i now.rows.now)) ≡ true
+    × now.hit ≡ member_keys (pairs_under (byte_rows (take now.i now.rows.now))) now.root.now;
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub layers_ok {𝓁} : layers_ok-given {𝓁, _}
+layers_ok = record {
+  loop-i = λ now.
+      now.i ≤ length now.rows.now × some (byte_rows (take now.i now.rows.now)) ≡ true
+    × entries_ok (pairs_under (byte_rows (take now.i now.rows.now)))
+        (file_metas_of now.fs.now) now.ps ≡ true;
+  loop-i-measure = λ now. length now.rows - now.i;
+  loop-j = λ now.
+      now.j ≤ length now.fs.now × some (byte_rows now.rows.now) ≡ true
+    × every_big (pairs_under (byte_rows now.rows.now))
+        (take now.j (file_metas_of now.fs.now)) now.ps ≡ true;
+  loop-j-measure = λ now. length now.fs - now.j;
+}
+
+abbrev pub paths_eq {𝓁} : paths_eq-given {𝓁, _}
+paths_eq = record {
+  loop-i = λ now.
+      now.i ≤ length now.a.now × now.i ≤ length now.b.now
+    × paths_eqb (take now.i now.a.now) (take now.i now.b.now) ≡ true;
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub files_eq {𝓁} : files_eq-given {𝓁, _}
+files_eq = record {
+  loop-i = λ now.
+      now.i ≤ length now.a.now × now.i ≤ length now.b.now
+    × files_eqb2 (take now.i now.a.now) (take now.i now.b.now) ≡ true;
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub drop_padding {𝓁} : drop_padding-given {𝓁, _}
+drop_padding = record {
+  loop-i = λ now.
+      now.i ≤ length now.fs.now
+    × files_meta_eqb
+        (file_metas_of now.out-initial
+          ++ spec-drop_padding (take now.i (file_metas_of now.fs.now)))
+        now.out ≡ true;
+  loop-i-measure = λ now. length now.fs - now.i;
+}
+
+abbrev pub align_ok {𝓁} : align_ok-given {𝓁, _}
+align_ok = record {
+  loop-i = λ now.
+      now.i ≤ length now.files.now × align_go (take now.i now.files.now) now.ps zero ≡ true
+    × now.off ≡ lens_go (take now.i now.files.now);
+  loop-i-measure = λ now. length now.files - now.i;
+}
+
+abbrev pub webseeds {𝓁} : webseeds-given {𝓁, _}
+webseeds = record {
+  loop-i = λ now.
+      now.i ≤ length now.xs.now × now.out ≡ now.out-initial ++ keep_bytes (take now.i now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub num_pieces {𝓁} : num_pieces-given {𝓁, _}
+num_pieces = record {
+  loop-i = λ now.
+      now.i ≤ length now.m.now.files
+    × now.has_v2 ≡ has_root (file_metas_of (take now.i now.m.now.files));
+  loop-i-measure = λ now. length now.m.files - now.i;
+}
+
+-- The two KAT loops. A counter that grows by one at most per row is bounded by the rows it has already
+-- passed: the rows still to come plus the rows counted never exceed the rows there were, and that is what
+-- keeps `labelled + 1` inside `i32` without quoting the row count.
+abbrev pub tests-every_field_of_every_row {𝓁} : tests-every_field_of_every_row-given {𝓁, _}
+tests-every_field_of_every_row = record {
+  loop-kat = λ now. ⊤;
+  loop-w = λ now. ⊤;
+  loop-i = λ now. now.i ≤ length now.m.files;
+  loop-j = λ now. now.j ≤ length now.f.now.path × now.j ≤ length now.want.now.path.now
+}
+
+abbrev pub tests-the_c_divergences_are_the_labelled_rows {𝓁} :
+    tests-the_c_divergences_are_the_labelled_rows-given {𝓁, _}
+tests-the_c_divergences_are_the_labelled_rows = record {
+  loop-kat = λ now.
+      pos zero ≤ℤ now.labelled
+    × now.labelled +ℤ pos (length now.kat-iterator)
+        ≤ℤ pos (length now.kat-iterator-initial)
+}

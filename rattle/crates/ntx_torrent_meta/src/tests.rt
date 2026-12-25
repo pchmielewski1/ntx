@@ -1,0 +1,239 @@
+use crate::{num_pieces, total_length, validate};
+use ntx_bencode::{Value, decode, dict_get, dict_sorted};
+use testdata::torrent::TORRENT_KATS;
+
+/// The budgets `rattle/tools/gen_vectors.py` decodes with, and the widest the rows are ever run at: a row
+/// refused at these two is refused by BEP 3, not by a limit of ours. `validate` has no recursion of its own
+/// beyond the tree walk's fuel, so the parse is the only place a budget enters.
+const WIDE_DEPTH: usize = 32;
+const WIDE_NODES: usize = 1048576;
+
+/// Every metainfo `rattle/tools/gen_vectors.py` wrote, checked against what the compiled
+/// `ntx_torrent_validate_metainfo` answered for it and against what BEP 3, BEP 27, BEP 47 and BEP 52 say:
+/// the verdict, then every field of the `TorrentMeta` -- `name`, `piece_length`, `v1_pieces`,
+/// `v2_file_tree_root`, the file table component by component, `private`, `announce`, `webseeds` -- and the
+/// two derived quantities, `total_length` and `num_pieces`.
+///
+/// The row is the whole claim: a refused row owes `None` and nothing else, and an accepted row owes every
+/// field. `has_pieces`, `has_root` and `has_announce` separate absent from present-and-empty, which `None`
+/// alone cannot say: an `announce` of zero bytes is a string and no `announce` at all is not.
+#[test]
+fn every_field_of_every_row() {
+    for kat in TORRENT_KATS {
+        let Some((whole, _)) = decode(kat.torrent, WIDE_DEPTH, WIDE_NODES) else {
+            assert!(false);
+            continue;
+        };
+        let info = match dict_get(&whole, b"info") {
+            Some(v) => v,
+            None => {
+                assert!(!kat.accept);
+                continue;
+            }
+        };
+        match validate(info, &whole) {
+            None => {
+                assert!(!kat.accept);
+            }
+            Some(m) => {
+                assert!(kat.accept);
+                assert!(&m.name[..] == kat.meta_name);
+                assert!(m.piece_length == kat.piece_length as u32);
+                assert!(m.private == kat.private);
+                match &m.v1_pieces {
+                    None => assert!(!kat.has_pieces),
+                    Some(p) => {
+                        assert!(kat.has_pieces);
+                        assert!(&p[..] == kat.pieces);
+                    }
+                }
+                match &m.v2_file_tree_root {
+                    None => assert!(!kat.has_root),
+                    Some(r) => {
+                        assert!(kat.has_root);
+                        assert!(&r[..] == kat.tree_root);
+                    }
+                }
+                match &m.announce {
+                    None => assert!(!kat.has_announce),
+                    Some(a) => {
+                        assert!(kat.has_announce);
+                        assert!(&a[..] == kat.announce);
+                    }
+                }
+                assert!(m.webseeds.len() == kat.webseeds.len());
+                let mut w = 0;
+                while w < kat.webseeds.len() {
+                    assert!(&m.webseeds[w][..] == kat.webseeds[w]);
+                    w += 1;
+                }
+                assert!(m.files.len() == kat.files.len());
+                let mut i = 0;
+                while i < kat.files.len() {
+                    let f = &m.files[i];
+                    let want = &kat.files[i];
+                    assert!(f.path.len() == want.path.len());
+                    let mut j = 0;
+                    while j < want.path.len() {
+                        assert!(&f.path[j][..] == want.path[j]);
+                        j += 1;
+                    }
+                    assert!(f.length == want.length as u64);
+                    match &f.pieces_root {
+                        None => assert!(!want.has_root),
+                        Some(r) => {
+                            assert!(want.has_root);
+                            assert!(&r[..] == want.root);
+                        }
+                    }
+                    i += 1;
+                }
+                match total_length(&m) {
+                    None => assert!(false),
+                    Some(t) => assert!(t == kat.total as u64),
+                }
+                match num_pieces(&m) {
+                    None => assert!(false),
+                    Some(n) => assert!(n == kat.np as u64),
+                }
+            }
+        }
+    }
+}
+
+/// The rows where the C differs from this spec, and only those. Three opinions wrote each row (the compiled
+/// C, this tool's BEP reader, and its transcription of `specs/Lib.antt`'s folds), and a row may carry a
+/// `c_divergence` only when the compiled C really does disagree: `gen_vectors.py --check` stops on a label
+/// that is missing and on one that has stopped being true. This pins the same fact from the other side --
+/// the seventeen rows named below are exactly the seventeen labelled rows -- so the loop above cannot be
+/// vacuous and a silent edit to `testdata/torrent.rt` cannot pass.
+#[test]
+fn the_c_divergences_are_the_labelled_rows() {
+    assert!(TORRENT_KATS.len() == 95);
+    let mut labelled = 0;
+    for kat in TORRENT_KATS {
+        if 0 < kat.c_divergence.len() {
+            labelled += 1;
+            assert!(is_labelled(kat.name));
+        } else {
+            assert!(!is_labelled(kat.name));
+        }
+    }
+    assert!(labelled == 17);
+}
+
+/// The seventeen labelled rows: eleven about the v1 `name` and `path` elements, whose four refusals this
+/// crate takes from `ntx_store.c:276-288`'s builder rather than from BEP 3 (the C's `tt_validate_v1` asks
+/// for neither), one about BEP 52 §length's sibling entries that `ntx_torrent_v2.c:69-77` lets through, two
+/// about `ntx_torrent_v2.h:9,:13`'s 64-file and 768-byte buffers, one about the mandatory
+/// `piece layers` the C takes as a nullable argument, one whose layer hashes are checked for shape but not
+/// re-derived (`ntx_merkle.c` is Task 10's crate), and one v2 torrent whose malformed `pieces` the C ignores
+/// at `ntx_torrent.c:496` while BEP 52 §Upgrade Path makes the claim binding.
+fn is_labelled(name: &[u8]) -> bool {
+    name == b"v1-empty-name"
+        || name == b"v1-name-absent"
+        || name == b"v1-name-not-bytes"
+        || name == b"v1-both-length-and-files"
+        || name == b"v1-path-empty-component"
+        || name == b"v1-path-dot"
+        || name == b"v1-path-dotdot"
+        || name == b"v1-path-slash"
+        || name == b"v1-path-empty-list"
+        || name == b"v1-path-not-bytes"
+        || name == b"v1-name-dot"
+        || name == b"v2-props-sibling-key"
+        || name == b"v2-many-files"
+        || name == b"v2-long-path"
+        || name == b"v2-layers-absent"
+        || name == b"v2-layers-unverified"
+        || name == b"v2-hybrid-pieces-21"
+}
+
+/// Unsorted dictionary keys are a canonical-encoding question and not a validity one: BEP 3 §Bencoding
+/// makes sorted keys how a metainfo is *encoded*, and nothing in BEP 3 §Metainfo file, BEP 27, BEP 47 or
+/// BEP 52 conditions a torrent's validity on it. So the row's bytes still decode, `dict_sorted` says no,
+/// and `validate` answers exactly what it answers for the same dictionary with the keys in order -- the two
+/// are not conflated anywhere in this crate.
+#[test]
+fn unsorted_keys_are_not_a_validity_rule() {
+    let mut want: Option<(&[u8], bool)> = None;
+    for kat in TORRENT_KATS {
+        if kat.name == b"v1-unsorted-keys" {
+            want = Some((kat.torrent, kat.accept));
+        }
+    }
+    let (bytes, accept) = match want {
+        None => {
+            assert!(false);
+            return;
+        }
+        Some(w) => w,
+    };
+    let (whole, _) = match decode(bytes, WIDE_DEPTH, WIDE_NODES) {
+        None => {
+            assert!(false);
+            return;
+        }
+        Some(v) => v,
+    };
+    // decoding is unaffected ...
+    assert!(!dict_sorted(&whole));
+    let info = match dict_get(&whole, b"info") {
+        Some(v) => v,
+        None => &Value::Int(0),
+    };
+    // ... and so is validity.
+    match validate(info, &whole) {
+        None => assert!(!accept),
+        Some(_) => assert!(accept),
+    }
+}
+
+/// `validate` reads two dictionaries and cannot tell whether they belong together: it takes `info` as given
+/// and looks for `announce`, `url-list` and `piece layers` in `whole`. So a caller that hands it the wrong
+/// pair gets an answer about the pair it passed. Two checks say the separation is real: an info dictionary
+/// whose layers are elsewhere is refused, and a non-dictionary `info` is refused whatever `whole` says.
+#[test]
+fn the_two_dictionaries_are_two_arguments() {
+    let mut with: Option<&[u8]> = None;
+    let mut without: Option<&[u8]> = None;
+    for kat in TORRENT_KATS {
+        if kat.name == b"v2-single-ok" {
+            with = Some(kat.torrent);
+        }
+        if kat.name == b"v2-layers-absent" {
+            without = Some(kat.torrent);
+        }
+    }
+    let (a, b) = match (with, without) {
+        (Some(x), Some(y)) => (x, y),
+        _ => {
+            assert!(false);
+            return;
+        }
+    };
+    let (wa, _) = match decode(a, WIDE_DEPTH, WIDE_NODES) {
+        None => {
+            assert!(false);
+            return;
+        }
+        Some(v) => v,
+    };
+    let (wb, _) = match decode(b, WIDE_DEPTH, WIDE_NODES) {
+        None => {
+            assert!(false);
+            return;
+        }
+        Some(v) => v,
+    };
+    let ia = match dict_get(&wa, b"info") {
+        Some(v) => v,
+        None => &Value::Int(0),
+    };
+    // the same info dictionary, with its own `piece layers` and without them.
+    assert!(validate(ia, &wa).is_some());
+    assert!(validate(ia, &wb).is_none());
+    // and an `info` that is not a dictionary at all.
+    assert!(validate(&Value::Int(1), &wa).is_none());
+    assert!(validate(&Value::Bytes(Vec::new()), &wa).is_none());
+}

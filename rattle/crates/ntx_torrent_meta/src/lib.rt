@@ -1,0 +1,1475 @@
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem?, get_or };
+
+ghost { from Rattle.core.specs.Traits.Cmp use list_eq };
+
+#[cfg(test)]
+mod tests;
+
+use ntx_bencode::{Value, dict_get};
+
+/// One file of a torrent: its path components, its length in bytes, and BEP 52's `pieces root` when it has
+/// bytes. The shape is src/core/ntx_torrent_v2.h:16-20's `ntx_v2_file` (`char path[768]`, `uint64_t length`,
+/// `unsigned char root[32]`) in the types total code can own; `Drop` is what lets this crate build and
+/// release one.
+///
+/// `path` is components and not a joined string because the two formats name a file differently (BEP 3's
+/// `path` list, BEP 52's nested keys) and a `/` inside one component means something different in each --
+/// specs/Lib.antt's `clean_key` and `v1_component_ok` are the two readings.
+#[derive(Drop, Clone)]
+pub struct FileMeta {
+    pub path: Vec<Vec<u8>>,
+    pub length: u64,
+    pub pieces_root: Option<[u8; 32]>,
+}
+
+/// A validated metainfo: what `validate` answers when it accepts. The fields are the ones
+/// src/core/ntx_torrent.h's `ntx_torrent` carries (`name`, `piece_len`, `files`, `nfiles`, `total_size`,
+/// `private`) plus the two the caller needs to fetch anything (`announce`, `webseeds`) and the two hash
+/// lists the two formats are named after.
+///
+/// There is no version field: `v1_pieces` and `pieces_root` say which format a file table came from, which
+/// is why `specs.valid_meta` dispatches structurally instead of reading a tag.
+#[derive(Drop)]
+pub struct TorrentMeta {
+    pub name: Vec<u8>,
+    pub piece_length: u32,
+    pub v1_pieces: Option<Vec<u8>>,
+    pub v2_file_tree_root: Option<[u8; 32]>,
+    pub files: Vec<FileMeta>,
+    pub private: bool,
+    pub announce: Option<Vec<u8>>,
+    pub webseeds: Vec<Vec<u8>>,
+}
+
+/// BEP 52's tree walk is a pair of cycles (`dir_ok` through `tree_child_ok`, `walk` through `walk_child`),
+/// so each carries a decreasing budget, and the caller passes the largest natural there is. No metainfo is
+/// 2^64 directories deep, so this refuses nothing the format allows; see specs/Lib.antt's `FUEL`.
+const FUEL: usize = usize::MAX;
+
+/// The metainfo and info keys, as BEP 3 §Metainfo file, §info dictionary, BEP 47 §attr and BEP 52 §info
+/// dictionary spell them.
+const K_NAME: &[u8] = b"name";
+const K_PIECE_LENGTH: &[u8] = b"piece length";
+const K_PIECES: &[u8] = b"pieces";
+const K_LENGTH: &[u8] = b"length";
+const K_FILES: &[u8] = b"files";
+const K_PATH: &[u8] = b"path";
+const K_PRIVATE: &[u8] = b"private";
+const K_ATTR: &[u8] = b"attr";
+const K_META_VERSION: &[u8] = b"meta version";
+const K_FILE_TREE: &[u8] = b"file tree";
+const K_PIECES_ROOT: &[u8] = b"pieces root";
+const K_PIECE_LAYERS: &[u8] = b"piece layers";
+const K_ANNOUNCE: &[u8] = b"announce";
+const K_URL_LIST: &[u8] = b"url-list";
+
+/// BEP 47 §Padding files: "The recommended path is ``.pad`` as the first component", and `attr`'s `p`.
+const PAD: &[u8] = b".pad";
+const PAD_ATTR: u8 = 0x70;
+const SLASH: u8 = 0x2f;
+const DOT: u8 = 0x2e;
+const UNDER: u8 = 0x5f;
+const ZERO_BYTE: u8 = 0x30;
+const NINE: u8 = 0x39;
+
+/// The two ceilings specs/Lib.antt cites to src/core/ntx_torrent.h:12 and src/core/ntx_store.c:265, and the
+/// two widths BEP 3 and BEP 52 give.
+const MAX_PIECE: u64 = 67108864;
+
+/// BEP 52 §info dictionary's "It must be a power of two and at least 16KiB", the 16 KiB of it; the power
+/// of two is the mask test. specs/Lib.antt calls this `MIN_PIECE`.
+const MIN_PIECE: u64 = 16384;
+
+/// BEP 3's "20 bytes each" hash, BEP 52's §pieces root and §piece layers hash, and BEP 52's newest version
+/// this client reads -- the three numbers specs/Lib.antt calls `HASH_LEN`, `ROOT_LEN` and `MAX_META_VERSION`.
+/// A body cannot name `specs`, so they are here too, and `ROOT_IS_32` below keeps the two spellings together.
+const HASH: usize = 20;
+const ROOT: usize = 32;
+const MAX_MV: u64 = 2;
+const U64_MAX: u64 = 18446744073709551615;
+
+/// Is `x` one of the bytes of `b`? The same linear scan as the C's `memchr` uses, and the body of every
+/// "does this name contain a `/` or a NUL" test below.
+#[total]
+fn has_byte(b: &[u8], x: u8) -> bool
+    ensures { result ≡ specs.has_byte b.now x }
+{
+    let mut i = 0;
+    let mut hit = false;
+    while i < b.len() {
+        if b[i] == x {
+            hit = true;
+        }
+        i += 1;
+    }
+    hit
+}
+
+/// Exactly `.`. specs/Lib.antt's `is_dot`.
+#[total]
+fn is_dot(b: &[u8]) -> bool
+    ensures { result ≡ specs.is_dot b.now }
+{
+    b.len() == 1 && b[0] == DOT
+}
+
+/// Exactly `..`. specs/Lib.antt's `is_dotdot`.
+#[total]
+fn is_dotdot(b: &[u8]) -> bool
+    ensures { result ≡ specs.is_dotdot b.now }
+{
+    b.len() == 2 && b[0] == DOT && b[1] == DOT
+}
+
+/// A name the v1 side will accept as one path component: not empty, not `.`, not `..`, no `/` and no NUL.
+/// BEP 3's only word is "(a zero length list is an error case)"; the four refusals are
+/// src/core/ntx_store.c:276-288's builder, which the v1 side has no sanitising step in front of.
+#[total]
+fn component_ok(b: &[u8]) -> bool
+    ensures { result ≡ specs.v1_component_ok b.now }
+{
+    if b.is_empty() {
+        return false;
+    }
+    if is_dot(b) || is_dotdot(b) {
+        return false;
+    }
+    !has_byte(b, SLASH) && !has_byte(b, 0)
+}
+
+/// A non-empty run of decimal digits, which is BEP 47's "The second path component, an integer ... MUST NOT
+/// be 0 or omitted" read as a string, since a v1 `path` element is a string and not an integer.
+#[total]
+fn digits_ok(b: &[u8]) -> bool
+    ensures { result ≡ specs.all_digits b.now }
+{
+    if b.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    let mut ok = true;
+    while i < b.len() {
+        ok = ok && ZERO_BYTE <= b[i] && b[i] <= NINE;
+        i += 1;
+    }
+    ok
+}
+
+// ---- reading the two dictionaries -------------------------------------------------------------
+
+/// A copy of `b`, the only way this crate turns a borrowed byte string into an owned one: `Vec`'s derived
+/// `Clone` is `total_if` its elements' is, and a loop whose answer is `b.now` says the same thing without
+/// borrowing an obligation from the allocator.
+#[total]
+fn copy_bytes(b: &[u8]) -> Vec<u8>
+    ensures { result ≡ b.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A copy of a path: the tree walk hands the same prefix to every child of a directory, and each child
+/// appends to its own copy. `copy_bytes` one level up.
+#[total]
+fn copy_path(xs: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures { result ≡ xs.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(copy_bytes(xs[i].as_slice()));
+        i += 1;
+    }
+    out
+}
+
+/// `v`'s value under `key`, as a byte string, `None` when the key is absent or holds anything else. The C's
+/// `ntx_be_dict_get` followed by an `ntx_be_type(be) == NTX_BE_BYTES` test (src/core/ntx_torrent.c:177,
+/// src/core/ntx_torrent_v2.c:69).
+#[total]
+fn dict_bytes(v: &Value, key: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.get_bytes v.now key.now }
+{
+    match dict_get(v, key) {
+        None => None,
+        Some(Value::Bytes(bs)) => Some(copy_bytes(bs.as_slice())),
+        Some(_) => None,
+    }
+}
+
+/// `v`'s value under `key`, as a non-negative integer, `None` when the key is absent, is not an integer, or
+/// is negative. bencode's integers are signed (src/proto/ntx_bencode.h's `int64_t i`), so every length, piece
+/// length and flag in a metainfo has to pass this gate; the C spells the same gate as `be->i < 0`
+/// (src/core/ntx_torrent_v2.c:70, src/core/ntx_torrent.c:188).
+#[total]
+fn dict_nat(v: &Value, key: &[u8]) -> Option<u64>
+    ensures { result ≡ specs.get_nat v.now key.now }
+{
+    match dict_get(v, key) {
+        None => None,
+        Some(Value::Int(x)) => {
+            if *x < 0 {
+                None
+            } else {
+                Some(*x as u64)
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+/// Is `key` one of `v`'s keys at all? Three refusals in specs/Lib.antt are "the key is there" tests rather
+/// than value tests -- BEP 3's `length`-xor-`files`, BEP 52's tree-versus-list dispatch and §piece layers'
+/// "A torrent is not valid if this field is absent" -- so the code asks this as well as reading a value.
+#[total]
+fn has_key(v: &Value, key: &[u8]) -> bool
+    ensures { result ≡ specs.some (specs.get v.now key.now) }
+{
+    match dict_get(v, key) {
+        None => false,
+        Some(_) => true,
+    }
+}
+
+// ---- BEP 47's padding files -------------------------------------------------------------------
+
+/// Is `fe` a padding file by BEP 47's second spelling, `attr` carrying a `p`? "If the file is marked as
+/// padding by either this attribute or its path beginning with ``.pad``". mirrors the `attr` half of
+/// tt_v1_is_padding (src/core/ntx_torrent.c:324-328).
+#[total]
+fn attr_is_padding(fe: &Value) -> bool
+    ensures { result ≡ specs.attr_p fe.now }
+{
+    match dict_bytes(fe, K_ATTR) {
+        None => false,
+        Some(a) => has_byte(a.as_slice(), PAD_ATTR),
+    }
+}
+
+/// Is `fe` a padding file by BEP 47's recommended spelling, `path` being `[".pad", "N"]` with `N` a
+/// non-empty run of digits? "The second path component, an integer, is the number of bytes of padding, and
+/// MUST NOT be 0 or omitted" -- a `0` is such a run, and the C's own padding test
+/// (src/core/ntx_torrent.c:330-341) accepts `".pad/0"` too, so refusing zero is the alignment arithmetic's
+/// job, not this test's. mirrors the `path` half of tt_v1_is_padding.
+#[total]
+fn path_is_padding(fe: &Value) -> bool
+    ensures { result ≡ specs.pad_path fe.now }
+{
+    let Some(Value::List(cs)) = dict_get(fe, K_PATH) else {
+        return false;
+    };
+    if cs.len() != 2 {
+        return false;
+    }
+    let Value::Bytes(first) = &cs[0] else {
+        return false;
+    };
+    let Value::Bytes(second) = &cs[1] else {
+        return false;
+    };
+    first.as_slice() == PAD && digits_ok(second.as_slice())
+}
+
+/// Either spelling of BEP 47's padding file. mirrors tt_v1_is_padding (src/core/ntx_torrent.c:324-342).
+#[total]
+fn is_padding(fe: &Value) -> bool
+    ensures { result ≡ specs.is_padding_entry fe.now }
+{
+    attr_is_padding(fe) || path_is_padding(fe)
+}
+
+// ---- the v1 file list (BEP 3, BEP 27, BEP 47) -------------------------------------------------
+
+/// Every element of a v1 `path` is an acceptable component, and there is at least one: BEP 3's "(a zero
+/// length list is an error case)" plus src/core/ntx_store.c:276-288's four refusals, component by component.
+#[total]
+fn path_ok(xs: &[Value]) -> bool
+    ensures { result ≡ specs.v1_path_ok xs.now }
+{
+    if xs.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    let mut ok = true;
+    while i < xs.len() {
+        let good = match &xs[i] {
+            Value::Bytes(bs) => component_ok(bs.as_slice()),
+            _ => false,
+        };
+        ok = ok && good;
+        i += 1;
+    }
+    ok
+}
+
+/// The same list as owned components, for the `FileMeta` the caller keeps. A non-byte element is the empty
+/// component here, and no caller reaches this without `path_ok` having said every element is a byte string.
+#[total]
+fn path_components(xs: &[Value]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.path_bytes xs.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        match &xs[i] {
+            Value::Bytes(bs) => out.push(copy_bytes(bs.as_slice())),
+            _ => out.push(Vec::new()),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// One `files` entry as a `FileMeta`: BEP 3's "length: The length of the file, in bytes" as a non-negative
+/// integer, and a `path` that is a non-empty list of acceptable components. The C reads the same two keys at
+/// src/core/ntx_torrent.c:212-231 and refuses a missing `length` there.
+#[total]
+fn v1_entry(fe: &Value) -> Option<FileMeta>
+    ensures { specs.opt_file_eqb (specs.v1_entry fe.now) result ≡ true }
+{
+    let Some(len) = dict_nat(fe, K_LENGTH) else {
+        return None;
+    };
+    let Some(Value::List(cs)) = dict_get(fe, K_PATH) else {
+        return None;
+    };
+    if !path_ok(cs.as_slice()) {
+        return None;
+    }
+    Some(FileMeta { path: path_components(cs.as_slice()), length: len, pieces_root: None })
+}
+
+/// The whole `files` list, in order, with `kept` saying whether BEP 47's padding files are set aside. Every
+/// entry has to be a file, so one `None` is the list's `None`; `kept` is the difference between BEP 3's own
+/// table, where a padding file carries bytes and counts towards the total, and BEP 52 §Upgrade Path's
+/// comparison, where the padding is the one thing the two tables are allowed to differ by.
+#[total]
+fn v1_entries(xs: &[Value], kept: bool) -> Option<Vec<FileMeta>>
+    ensures {
+        specs.opt_files_eqb
+          (cond kept (specs.v1_entries_kept xs.now) (specs.v1_entries xs.now)) result ≡ true
+    }
+{
+    let mut out: Vec<FileMeta> = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        if kept && is_padding(&xs[i]) {
+            i += 1;
+            continue;
+        }
+        match v1_entry(&xs[i]) {
+            None => return None,
+            Some(f) => out.push(f),
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The v1 file table: BEP 3's "There is also a key ``length`` or a key ``files``, but not both or neither".
+/// Both is a refusal and neither is a refusal, which is what the C's `ntx_store_size_of`
+/// (src/core/ntx_store.c:252-273) does not do -- it reads `length` and never notices the second key -- so
+/// `v1-both-length-and-files` carries the label. `name` is the single file's name, and BEP 3's "the suggested
+/// file name" has to be a component the store will build, which is the same `component_ok` the `path`
+/// elements pass.
+#[total]
+fn v1_table(info: &Value, name: &[u8], kept: bool) -> Option<Vec<FileMeta>>
+    ensures { specs.opt_files_eqb (specs.v1_table info.now name.now kept) result ≡ true }
+{
+    if has_key(info, K_LENGTH) && has_key(info, K_FILES) {
+        return None;
+    }
+    if has_key(info, K_LENGTH) {
+        let Some(len) = dict_nat(info, K_LENGTH) else {
+            return None;
+        };
+        if !component_ok(name) {
+            return None;
+        }
+        let mut one: Vec<Vec<u8>> = Vec::new();
+        one.push(copy_bytes(name));
+        let mut out: Vec<FileMeta> = Vec::new();
+        out.push(FileMeta { path: one, length: len, pieces_root: None });
+        return Some(out);
+    }
+    if has_key(info, K_FILES) {
+        let Some(Value::List(xs)) = dict_get(info, K_FILES) else {
+            return None;
+        };
+        return v1_entries(xs.as_slice(), kept);
+    }
+    None
+}
+
+// ---- the v2 file tree (BEP 52) ----------------------------------------------------------------
+
+/// Is `k` a tree key? A string with no NUL in it, which is src/core/ntx_torrent_v2.c:112's `be_key_has_nul`:
+/// a name with a NUL in it cannot name a file, since the C's `ntx_v2_file` holds `char path[768]` and a NUL
+/// would end it early.
+#[total]
+fn key_ok(k: &[u8]) -> bool
+    ensures { result ≡ specs.key_ok k.now }
+{
+    !has_byte(k, 0)
+}
+
+/// `.` becomes `_`, `..` becomes `__`, and a `/` inside a component becomes `_`. BEP 52 keeps the name as
+/// written; this is src/core/ntx_torrent_v2.c:33-44, which is what folds a key into a path. Sanitising
+/// rather than refusing here is the controller's ruling and what the C does.
+#[total]
+fn clean_key(k: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.clean_key k.now }
+{
+    if is_dot(k) {
+        let mut one: Vec<u8> = Vec::new();
+        one.push(UNDER);
+        return one;
+    }
+    if is_dotdot(k) {
+        let mut two: Vec<u8> = Vec::new();
+        two.push(UNDER);
+        two.push(UNDER);
+        return two;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < k.len() {
+        out.push(if k[i] == SLASH { UNDER } else { k[i] });
+        i += 1;
+    }
+    out
+}
+
+/// Does `v` hold the zero-length key? That is the C's `dict_has_empty_child`
+/// (src/core/ntx_torrent_v2.c:26-31), which is how it tells a file's dictionary from a directory's.
+#[total]
+fn has_empty_key(v: &Value) -> bool
+    ensures { result ≡ specs.has_empty_key v.now }
+{
+    let Value::Dict(rows) = v else {
+        return false;
+    };
+    let mut i = 0;
+    let mut hit = false;
+    while i < rows.len() {
+        if rows[i].0.is_empty() {
+            hit = true;
+        }
+        i += 1;
+    }
+    hit
+}
+
+/// Are `p`'s keys only the two BEP 52 §length and §pieces root name, with no zero-length key of its own?
+/// §length's "Presence of this field indicates that the dictionary describes a file, not a directory. Which
+/// means it must not have any sibling entries". The C reads the two keys and lets a third through
+/// (src/core/ntx_torrent_v2.c:69-77), so `v2-props-sibling-key` carries the label.
+#[total]
+fn props_rows_ok(p: &Value) -> bool
+    ensures { result ≡ specs.props_only_two (specs.get_rows p.now) }
+{
+    let Value::Dict(rows) = p else {
+        return true;
+    };
+    let mut i = 0;
+    while i < rows.len() {
+        let key = rows[i].0.as_slice();
+        if key.is_empty() || (key != K_LENGTH && key != K_PIECES_ROOT) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// §pieces root's value shape: absent, or a 32-byte string. "pieces root length must be at least 32 bytes"
+/// is the 32, and BEP 52 §infohash gives the width.
+#[total]
+fn root_shape(p: &Value) -> bool
+    ensures { result ≡ specs.root_ok p.now }
+{
+    match dict_get(p, K_PIECES_ROOT) {
+        None => true,
+        Some(Value::Bytes(bs)) => bs.len() == ROOT,
+        Some(_) => false,
+    }
+}
+
+/// §pieces root's "Presence of this field is determined by the length of the file": a positive length needs
+/// a root and a zero length must not carry one. The C's test is src/core/ntx_torrent_v2.c:73-77.
+#[total]
+fn root_matches_length(p: &Value) -> bool
+    ensures { result ≡ specs.root_shape p.now }
+{
+    let Some(len) = dict_nat(p, K_LENGTH) else {
+        return false;
+    };
+    if len == 0 {
+        return !has_key(p, K_PIECES_ROOT);
+    }
+    match dict_get(p, K_PIECES_ROOT) {
+        None => false,
+        Some(Value::Bytes(bs)) => bs.len() == ROOT,
+        Some(_) => false,
+    }
+}
+
+/// The properties dictionary BEP 52 §File tree layout's zero-length key introduces: "Entries with
+/// zero-length keys describe the properties of the composed path at that point". Its §length is a
+/// non-negative integer, its §pieces root obeys the length, and nothing else sits there.
+#[total]
+fn props_ok(p: &Value) -> bool
+    ensures { result ≡ specs.props_ok p.now }
+{
+    props_rows_ok(p)
+        && match dict_nat(p, K_LENGTH) { None => false, Some(_) => true }
+        && root_shape(p)
+        && root_matches_length(p)
+}
+
+/// A file's dictionary: `{ "": properties }` and nothing else. §length's "it must not have any sibling
+/// entries", and src/core/ntx_torrent_v2.c:66 requires the one child.
+#[total]
+fn leaf_ok(node: &Value) -> bool
+    ensures { result ≡ specs.leaf_ok node.now }
+{
+    let Value::Dict(rows) = node else {
+        return false;
+    };
+    if rows.len() != 1 || !rows[0].0.is_empty() {
+        return false;
+    }
+    props_ok(&rows[0].1)
+}
+
+/// A child of a directory: a file when it holds the zero-length key, a directory otherwise. The fuel falls
+/// at `dir_ok`, which is the only one of the two that recurses.
+#[total]
+fn child_ok(fuel: usize, v: &Value) -> bool
+    ensures { result ≡ specs.tree_child_ok fuel v.now }
+{
+    if has_empty_key(v) {
+        return leaf_ok(v);
+    }
+    match v {
+        Value::Dict(_) => dir_ok(fuel, v),
+        _ => false,
+    }
+}
+
+/// A directory: BEP 52 §File tree layout's "A tree of dictionaries", with at least one entry and every child
+/// a tree. An empty dictionary gives the walk nothing to append, so it cannot be a torrent at all
+/// (`v2-file-tree-empty`, `v2-dir-empty`).
+#[total]
+fn dir_ok(fuel: usize, v: &Value) -> bool
+    ensures { result ≡ specs.dir_ok fuel v.now }
+{
+    if fuel == 0 {
+        return false;
+    }
+    let Value::Dict(rows) = v else {
+        return false;
+    };
+    if rows.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < rows.len() {
+        if !key_ok(rows[i].0.as_slice()) || !child_ok(fuel - 1, &rows[i].1) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The whole tree, as `validate` needs it: BEP 52 §file tree's `file tree` key, a dictionary of names, with
+/// no zero-length key at the top -- src/core/ntx_torrent_v2.c:133 refuses one, and it is the shape that
+/// cannot be mistaken for a file's properties entry.
+#[total]
+fn tree_ok(info: &Value) -> bool
+    ensures { result ≡ specs.tree_ok types.FUEL info.now }
+{
+    match dict_get(info, K_FILE_TREE) {
+        Some(t @ Value::Dict(_)) => !has_empty_key(t) && dir_ok(FUEL, t),
+        _ => false,
+    }
+}
+
+/// A leaf as a `FileMeta`: the components it was reached by, reversed and with the empty ones dropped
+/// (src/core/ntx_torrent_v2.c:117-122 joins an empty component into nothing), its §length, and its §pieces
+/// root only when it has bytes -- BEP 52's "Presence of this field is determined by the length of the file".
+#[total]
+fn leaf_file(node: &Value, prefix: &[Vec<u8>]) -> Option<FileMeta>
+    ensures { specs.opt_file_eqb (specs.leaf_file node.now prefix.now) result ≡ true }
+{
+    let Value::Dict(rows) = node else {
+        return None;
+    };
+    if rows.len() != 1 || !rows[0].0.is_empty() {
+        return None;
+    }
+    let props = &rows[0].1;
+    let Some(len) = dict_nat(props, K_LENGTH) else {
+        return None;
+    };
+    let root = if len == 0 {
+        None
+    } else {
+        match dict_bytes(props, K_PIECES_ROOT) {
+            None => None,
+            Some(bs) => match bs.as_array::<32>() {
+                None => None,
+                Some(a) => Some(*a),
+            },
+        }
+    };
+    let mut path: Vec<Vec<u8>> = Vec::new();
+    let mut i = prefix.len();
+    while i > 0 {
+        let c = prefix[i - 1].as_slice();
+        if !c.is_empty() {
+            path.push(copy_bytes(c));
+        }
+        i -= 1;
+    }
+    Some(FileMeta { path, length: len, pieces_root: root })
+}
+
+/// A child of a directory in the collecting walk: a leaf's one file, or a subdirectory's whole list spliced
+/// in where its name sits, which is the order ntx_torrent_v2_tree_walk
+/// (src/core/ntx_torrent_v2.c:128-148) appends them in. The files go into the caller's `out`, in order, and
+/// nothing is appended when the answer is `false` -- a refusal is the tree's, not a partial read.
+#[total]
+fn walk_child_into(
+    fuel: usize,
+    v: &Value,
+    prefix: &[Vec<u8>],
+    out: &mut Vec<FileMeta>,
+) -> bool
+    ensures {
+        (result ≡ true →
+      specs.files_meta_eqb
+        (specs.file_metas_of out.old
+          ++ specs.spec_files (specs.walk_child fuel v.now prefix.now))
+        out.new ≡ true)
+      × (result ≡ false → specs.walk_child fuel v.now prefix.now ≡ None)
+    }
+{
+    if has_empty_key(v) {
+        return match leaf_file(v, prefix) {
+            None => false,
+            Some(f) => {
+                out.push(f);
+                true
+            }
+        };
+    }
+    match v {
+        Value::Dict(_) => walk_into(fuel, v, prefix, out),
+        _ => false,
+    }
+}
+
+/// The walk over one directory's entries, in the dictionary's own order. Each child gets its own copy of the
+/// prefix, because each appends its own sanitised key to it.
+#[total]
+fn walk_into(fuel: usize, v: &Value, prefix: &[Vec<u8>], out: &mut Vec<FileMeta>) -> bool
+    ensures {
+        (result ≡ true →
+      specs.files_meta_eqb
+        (specs.file_metas_of out.old
+          ++ specs.spec_files (specs.walk fuel (Some v.now) prefix.now))
+        out.new ≡ true)
+      × (result ≡ false → specs.walk fuel (Some v.now) prefix.now ≡ None)
+    }
+{
+    if fuel == 0 {
+        return false;
+    }
+    let Value::Dict(rows) = v else {
+        return false;
+    };
+    let mut i = 0;
+    while i < rows.len() {
+        let mut here = copy_path(prefix);
+        here.push(clean_key(rows[i].0.as_slice()));
+        if !walk_child_into(fuel - 1, &rows[i].1, here.as_slice(), out) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The tree's file table, in walk order: BEP 52's tree when `tree_ok` accepts it, and `None` when it does
+/// not, which is what makes `validate`'s `None` a refusal of the torrent rather than an empty list of files.
+#[total]
+fn tree_files(info: &Value) -> Option<Vec<FileMeta>>
+    ensures { specs.opt_files_eqb (specs.tree_files_of types.FUEL info.now) result ≡ true }
+{
+    if !tree_ok(info) {
+        return None;
+    }
+    let Some(tree @ Value::Dict(_)) = dict_get(info, K_FILE_TREE) else {
+        return None;
+    };
+    let empty: Vec<Vec<u8>> = Vec::new();
+    let mut out: Vec<FileMeta> = Vec::new();
+    if walk_into(FUEL, tree, empty.as_slice(), &mut out) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// BEP 52 defines no aggregate over the file tree, only the per-file §pieces root, so the pinned field
+/// carries the one case where the tree has exactly one root: a single-file torrent, whose root is the whole
+/// torrent's content. No function in src/ answers it, so `v2-root-is-file` and `v2-tree-root-multi` carry
+/// the label.
+#[total]
+fn tree_root(info: &Value) -> Option<[u8; 32]>
+    ensures { specs.opt_eqb (specs.tree_root_of info.now) result ≡ true }
+{
+    match tree_files(info) {
+        None => None,
+        Some(fs) => {
+            if fs.len() != 1 {
+                return None;
+            }
+            fs[0].pieces_root
+        }
+    }
+}
+
+// ---- the arithmetic over a file table ---------------------------------------------------------
+
+/// ⌈a / b⌉, with the answer `0` for `b = 0` so the function is total without a hypothesis. The div-rem
+/// spelling rather than the spec's `(a + b - 1) / b`, because the latter can overflow a `u64` for the
+/// INT64_MAX-length file `test/t_torrent_hostile.c:89` feeds it; `ceil_div-alt` in `proofs/Lib.antt` says
+/// the two agree.
+#[total]
+fn ceil_div(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.ceil_div a b }
+{
+    if b == 0 {
+        return 0;
+    }
+    let q = a / b;
+    if a % b == 0 {
+        q
+    } else {
+        q + 1
+    }
+}
+
+/// Σ of the lengths, `None` when it would leave u64 -- src/core/ntx_store.c:265's check, spelled on the
+/// way in rather than as an assert, and the reason `total_length` is an `Option`. The C accumulates into
+/// `uint64_t total` and tests `total > UINT64_MAX - len` at the same step.
+#[total]
+pub fn sum_lengths(fs: &[FileMeta]) -> Option<u64>
+    ensures { result ≡ specs.sum_files (specs.file_metas_of fs.now) }
+{
+    let mut acc: u64 = 0;
+    let mut i = 0;
+    while i < fs.len() {
+        let len = fs[i].length;
+        if acc > U64_MAX - len {
+            return None;
+        }
+        acc += len;
+        i += 1;
+    }
+    Some(acc)
+}
+
+/// The piece count BEP 52's layout gives: each file is aligned to a piece boundary and "The last piece of
+/// each file may be shorter than the specified piece length, resulting in an alignment gap", so each file
+/// owes its own ceiling. mirrors `first_piece += ceil_div(len, piece_len)`
+/// (src/core/ntx_torrent_v2.c:92).
+#[total]
+fn np_files(fs: &[FileMeta], ps: u64) -> Option<u64>
+    ensures { result ≡ specs.np_files_some (specs.file_metas_of fs.now) ps }
+{
+    let mut acc: u64 = 0;
+    let mut i = 0;
+    while i < fs.len() {
+        let c = ceil_div(fs[i].length, ps);
+        if c > U64_MAX - acc {
+            return None;
+        }
+        acc += c;
+        i += 1;
+    }
+    Some(acc)
+}
+
+/// The end of the v2 address space, the C's own arithmetic (src/core/ntx_torrent_v2.c:94
+/// `addr_end = first_piece * piece_len + len` for the last non-empty file), which is the number BEP 52
+/// §Upgrade Path's identical-alignment check compares the v1 total against.
+#[total]
+fn addr_end(fs: &[FileMeta], ps: u64) -> Option<u64>
+    ensures { result ≡ specs.addr_end_some (specs.file_metas_of fs.now) ps }
+{
+    let mut first: u64 = 0;
+    let mut end: u64 = 0;
+    let mut i = 0;
+    while i < fs.len() {
+        let len = fs[i].length;
+        // `first * ps` is the C's `first_piece * piece_len`; a `ps` of zero makes the product zero, so the
+        // division that bounds it is only reached once `ps` is known to be one.
+        if ps != 0 && first > U64_MAX / ps {
+            return None;
+        }
+        let base = first * ps;
+        if len > 0 {
+            if len > U64_MAX - base {
+                return None;
+            }
+            end = base + len;
+        }
+        let c = ceil_div(len, ps);
+        if c > U64_MAX - first {
+            return None;
+        }
+        first += c;
+        i += 1;
+    }
+    Some(end)
+}
+
+/// §info dictionary's "It must be a power of two and at least 16KiB". The mask test is
+/// src/core/ntx_torrent_v2_layers.c:44's, and zero is refused by both halves.
+#[total]
+fn v2_piece_len_ok(ps: u64) -> bool
+    ensures { result ≡ specs.v2_piece_len ps }
+{
+    ps >= MIN_PIECE && ps & (ps - 1) == 0
+}
+
+/// The number of hashes in a v1 `pieces` string, or zero when there is no usable one: BEP 3's "The piece
+/// hashes are concatenated ... 20 bytes each", which is src/core/ntx_torrent.c:192's empty check and :199's
+/// `% NTX_SHA1_LEN` check, and the count :204 compares against the layout's.
+#[total]
+fn n_hashes(info: &Value) -> u64
+    ensures { result ≡ specs.n_hashes info.now }
+{
+    match dict_bytes(info, K_PIECES) {
+        None => 0,
+        Some(bs) => {
+            if bs.is_empty() || bs.len() % HASH != 0 {
+                0
+            } else {
+                (bs.len() / HASH) as u64
+            }
+        }
+    }
+}
+
+// ---- BEP 52's `piece layers` ------------------------------------------------------------------
+
+/// Is `whole`'s `piece layers` there and a dictionary? "A torrent is not valid if this field is absent",
+/// and §piece layers calls the value "A dictionary of strings"
+/// (src/core/ntx_torrent.c:676 refuses one that is not).
+#[total]
+fn layers_present(whole: &Value) -> bool
+    ensures { result ≡ specs.layers_present whole.now }
+{
+    match dict_get(whole, K_PIECE_LAYERS) {
+        None => false,
+        Some(Value::Dict(_)) => true,
+        Some(_) => false,
+    }
+}
+
+/// The number of hashes a key's file owes, `None` when no file larger than a piece carries that root --
+/// which is src/core/ntx_torrent_v2_layers.c:40's "extra key" refusal. The count is the file's own, so two
+/// files with the same §pieces root (§pieces root's "identical files always result in the same root hash")
+/// share one entry.
+#[total]
+fn big_count(root: &[u8], fs: &[FileMeta], ps: u64) -> Option<u64>
+    ensures { result ≡ specs.big_count root.now (specs.file_metas_of fs.now) ps }
+{
+    let mut i = 0;
+    while i < fs.len() {
+        let same = match fs[i].pieces_root {
+            None => false,
+            Some(r) => r.as_slice() == root,
+        };
+        // A file carrying the root that is not larger than a piece does not settle the search: specs'
+        // `big_count` keeps walking, and a second file with the same §pieces root (§pieces root's
+        // "identical files always result in the same root hash") may well be the large one.
+        if same && fs[i].length > ps {
+            return Some(ceil_div(fs[i].length, ps));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// One entry: a 32-byte key, a value that is a whole number of 32-byte hashes, and that many hashes for the
+/// file the key names. "The keys are the merkle roots while the values consist of concatenated hashes of one
+/// layer within that merkle tree ... All hashes are stored in their binary format", the count being
+/// src/core/ntx_torrent_v2_layers.c:52's `n_hashes = ceil_div(len, piece_len)`.
+#[total]
+fn layer_row_ok(root: &[u8], layer: &[u8], fs: &[FileMeta], ps: u64) -> bool
+    ensures { result ≡ specs.row_ok root.now layer.now (specs.file_metas_of fs.now) ps }
+{
+    if root.len() != ROOT || layer.len() % ROOT != 0 {
+        return false;
+    }
+    match big_count(root, fs, ps) {
+        // The quotient test rather than `layer.len() == n * 32`: `n` comes from a `u64` length, and the
+        // product could overflow before the comparison could say no. The two are the same test now that
+        // `layer.len() % 32 == 0` has been asked above.
+        None => false,
+        Some(n) => layer.len() / ROOT == n as usize,
+    }
+}
+
+/// Is `root` one of the `piece layers` keys? The other half of "For each file in the file tree that is
+/// larger than the piece size it contains one string value": such a file's root has to be a key
+/// (src/core/ntx_torrent_v2_layers.c:49-67). A layers value that is not a dictionary answers `false` here
+/// too, which is the same refusal `layers_present` makes.
+#[total]
+fn has_layer_root(whole: &Value, root: &[u8]) -> bool
+    ensures { result ≡ specs.member_of whole.now root.now }
+{
+    let Some(Value::Dict(rows)) = dict_get(whole, K_PIECE_LAYERS) else {
+        return false;
+    };
+    let mut hit = false;
+    let mut i = 0;
+    while i < rows.len() {
+        let Value::Bytes(v) = &rows[i].1 else {
+            return false;
+        };
+        if rows[i].0.as_slice() == root {
+            hit = true;
+        }
+        i += 1;
+    }
+    hit
+}
+
+/// The whole `piece layers` check over the metainfo: the key is there and a dictionary, every entry is a
+/// root and the right number of hashes, and every file larger than a piece has its root among the keys.
+#[total]
+fn layers_ok(whole: &Value, fs: &[FileMeta], ps: u64) -> bool
+    ensures { result ≡ specs.layers_ok_whole whole.now (specs.file_metas_of fs.now) ps }
+{
+    if !layers_present(whole) {
+        return false;
+    }
+    let Some(Value::Dict(rows)) = dict_get(whole, K_PIECE_LAYERS) else {
+        return false;
+    };
+    let mut i = 0;
+    while i < rows.len() {
+        let Value::Bytes(v) = &rows[i].1 else {
+            return false;
+        };
+        if !layer_row_ok(rows[i].0.as_slice(), v.as_slice(), fs, ps) {
+            return false;
+        }
+        i += 1;
+    }
+    let mut j = 0;
+    while j < fs.len() {
+        if fs[j].length > ps {
+            match fs[j].pieces_root {
+                None => return false,
+                Some(r) => {
+                    if !has_layer_root(whole, r.as_slice()) {
+                        return false;
+                    }
+                }
+            }
+        }
+        j += 1;
+    }
+    true
+}
+
+// ---- BEP 52's upgrade path --------------------------------------------------------------------
+
+/// Two path component lists, element by element. The comparison BEP 52 §Upgrade Path's "they must validate
+/// that the content (file names, order, piece alignment) is identical" turns into once each side has been
+/// turned into components.
+#[total]
+fn paths_eq(a: &[Vec<u8>], b: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.paths_eqb a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i].as_slice() != b[i].as_slice() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Two files, component by component, length and §pieces root included. A root the two disagree about is a
+/// different file, whatever the lengths say.
+#[total]
+fn file_eq(a: &FileMeta, b: &FileMeta) -> bool
+    ensures { result ≡ specs.file_eqb2 a.now b.now }
+{
+    paths_eq(a.path.as_slice(), b.path.as_slice())
+        && a.length == b.length
+        && match (a.pieces_root, b.pieces_root) {
+            (None, None) => true,
+            (Some(x), Some(y)) => x.as_slice() == y.as_slice(),
+            _ => false,
+        }
+}
+
+/// Two file tables, in order. Order is part of the claim: §Upgrade Path says "the same data in the same
+/// order", and the tree walk and the v1 list both answer in their own document's order.
+#[total]
+fn files_eq(a: &[FileMeta], b: &[FileMeta]) -> bool
+    ensures { result ≡ specs.files_eqb2 a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if !file_eq(&a[i], &b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The tree's table with BEP 47's padding files set aside, which is what §Upgrade Path compares: "a
+/// multifile torrent must use BEP 47 padding files to achieve identical alignment", so the padding is the
+/// one thing the two tables are allowed to differ by. mirrors the `ntx_torrent.c:380` skip, widened to the
+/// tree's side as well.
+#[total]
+fn drop_padding(fs: &[FileMeta]) -> Vec<FileMeta>
+    ensures {
+    specs.files_meta_eqb (specs.drop_padding (specs.file_metas_of fs.now)) result ≡ true
+  }
+{
+    let mut out: Vec<FileMeta> = Vec::new();
+    let mut i = 0;
+    while i < fs.len() {
+        if !specs_side_padding(fs[i].path.as_slice()) {
+            out.push(fs[i].clone());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Is a component list a BEP 47 padding path -- `[".pad", "N"]` with `N` a non-empty run of digits? The
+/// `FileMeta`'s own components, so the tree's padding files are recognised the same way the v1 ones are;
+/// the C skips them only on the v1 side (src/core/ntx_torrent.c:380) and so refuses the conformant torrent
+/// whose tree carries the padding §Upgrade Path requires.
+#[total]
+fn specs_side_padding(cs: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.is_padding_path cs.now }
+{
+    if cs.len() != 2 || cs[0].as_slice() != PAD {
+        return false;
+    }
+    digits_ok(cs[1].as_slice())
+}
+
+/// The two tables agreeing, BEP 47's padding aside. mirrors the first half of tt_hybrid_layout_ok
+/// (src/core/ntx_torrent.c:362-434).
+#[total]
+fn tables_agree(info: &Value, name: &[u8], fs: &[FileMeta]) -> bool
+    ensures { result ≡ specs.tables_agree info.now name.now (specs.file_metas_of fs.now) }
+{
+    match v1_table(info, name, true) {
+        None => false,
+        Some(a) => files_eq(a.as_slice(), drop_padding(fs).as_slice()),
+    }
+}
+
+/// BEP 47's "For all files except the first file the following must hold: If (sum of the length of all files
+/// preceeding this file % piece length) != 0 then ... padding must be inserted", said of the v1 table, whose
+/// padding files are the ones §Upgrade Path requires. mirrors the alignment half of tt_hybrid_layout_ok.
+#[total]
+fn align_ok(files: &[Value], ps: u64) -> bool
+    requires { 0 < ps }
+    ensures { result ≡ specs.align_go files.now ps 0 }
+{
+    let mut off: u64 = 0;
+    let mut i = 0;
+    while i < files.len() {
+        if off != 0 && off % ps != 0 {
+            return false;
+        }
+        off += entry_length(&files[i]);
+        i += 1;
+    }
+    true
+}
+
+/// One `files` entry's length, or zero when it has none -- the offset walk only ever runs over a list
+/// `v1_table` has already said every entry of, so the zero is never the answer to anything.
+#[total]
+fn entry_length(fe: &Value) -> u64
+    ensures { result ≡ specs.entry_len fe.now }
+{
+    match dict_nat(fe, K_LENGTH) {
+        None => 0,
+        Some(len) => len,
+    }
+}
+
+/// The v1 table's byte total, as `hybrid_ok` wants it: zero for a table there is not, which the caller has
+/// already ruled out. mirrors `ntx_store_size_of` (src/core/ntx_store.c:252-273) over the same list.
+#[total]
+fn v1_total(info: &Value, name: &[u8]) -> u64
+    ensures { result ≡ specs.total_of info.now (specs.v1_all info.now name.now) }
+{
+    match v1_table(info, name, false) {
+        None => 0,
+        Some(fs) => match sum_lengths(fs.as_slice()) {
+            None => 0,
+            Some(t) => t,
+        },
+    }
+}
+
+/// BEP 52 §Upgrade Path, whole: "the 'pieces' field and 'files' or 'length' in the info dictionary must be
+/// generated to describe the same data in the same order", "they must validate that the content (file names,
+/// order, piece alignment) is identical", and the padding that makes the alignment identical. So the two
+/// tables agree once BEP 47's padding is set aside, the v1 hash list covers the tree's piece count, the two
+/// byte totals agree, and every v1 file after the first starts on a piece boundary. mirrors
+/// tt_hybrid_layout_ok (src/core/ntx_torrent.c:362-434).
+#[total]
+fn hybrid_ok(info: &Value, name: &[u8], fs: &[FileMeta], ps: u64, n: u64) -> bool
+    requires { 0 < ps }
+    ensures { result ≡ specs.hybrid_ok info.now name.now (specs.file_metas_of fs.now) ps n }
+{
+    if !tables_agree(info, name, fs) {
+        return false;
+    }
+    let Some(np) = np_files(fs, ps) else {
+        return false;
+    };
+    if n != np {
+        return false;
+    }
+    let Some(last) = addr_end(fs, ps) else {
+        return false;
+    };
+    if v1_total(info, name) != last {
+        return false;
+    }
+    // `align_go` over no entries is `true`, which is what the spec's `get_list` answers for an info
+    // dictionary with no `files` key at all -- and `tables_agree` has already required one.
+    match dict_get(info, K_FILES) {
+        Some(Value::List(xs)) => align_ok(xs.as_slice(), ps),
+        _ => true,
+    }
+}
+
+// ---- the fields that do not depend on the format ----------------------------------------------
+
+/// BEP 52 §meta version: "Implementations must check this field first and indicate that the torrent is of a
+/// newer version than they can handle before performing other validations." Absent is BEP 3's format, and
+/// 0 and 1 are that too -- "Version 1 is not assigned to avoid confusion with BEP3" -- which is the C's
+/// `mv = 0` default (src/core/ntx_torrent_meta.c:21-33). `None` is the refusal of a version this client
+/// cannot read or of a `meta version` that is not an integer (:24 and :28).
+#[total]
+fn meta_version(info: &Value) -> Option<u64>
+    ensures { result ≡ specs.meta_version_of info.now }
+{
+    if !has_key(info, K_META_VERSION) {
+        return Some(0);
+    }
+    match dict_nat(info, K_META_VERSION) {
+        None => None,
+        Some(n) => {
+            if n > MAX_MV {
+                return None;
+            }
+            if n == 2 {
+                Some(2)
+            } else {
+                Some(0)
+            }
+        }
+    }
+}
+
+/// BEP 3's "piece length: The number of bytes in each piece the file is split into", at least one and at
+/// most 64 MiB -- the ceiling is src/core/ntx_torrent.h:12's `NTX_TORRENT_MAX_PIECE_LEN`, used at
+/// src/core/ntx_torrent.c:188 and :490, and it is also what keeps the count inside the pinned `u32`.
+#[total]
+fn piece_length(info: &Value) -> Option<u64>
+    ensures { result ≡ specs.piece_length_of info.now }
+{
+    match dict_nat(info, K_PIECE_LENGTH) {
+        None => None,
+        Some(ps) => {
+            if ps == 0 || ps > MAX_PIECE {
+                None
+            } else {
+                Some(ps)
+            }
+        }
+    }
+}
+
+/// BEP 27 §Specification's "the key-value pair \"private=1\"": any non-zero integer. Absent, or not an
+/// integer, means public -- src/core/ntx_torrent.c:167-170.
+#[total]
+fn private_flag(info: &Value) -> bool
+    ensures { result ≡ specs.private_of info.now }
+{
+    match dict_nat(info, K_PRIVATE) {
+        None => false,
+        Some(n) => n != 0,
+    }
+}
+
+/// BEP 19 §Metadata Extension's `url-list`, in both shapes the BEP shows: one URL as a bare string, several
+/// as a list, non-strings skipped. Nothing in src/ reads this key, so the rows that carry it are labelled.
+#[total]
+fn webseeds(whole: &Value) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.webseeds_of whole.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    match dict_get(whole, K_URL_LIST) {
+        Some(Value::Bytes(bs)) => out.push(copy_bytes(bs.as_slice())),
+        Some(Value::List(xs)) => {
+            let mut i = 0;
+            while i < xs.len() {
+                match &xs[i] {
+                    Value::Bytes(bs) => out.push(copy_bytes(bs.as_slice())),
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The file table, whichever format the torrent is in: BEP 52's tree when the info dictionary carries
+/// `file tree`, BEP 3's list when it does not. The dispatch is the C's too -- src/core/ntx_torrent.c:442
+/// looks for the tree and falls back to `tt_validate_v1`.
+#[total]
+fn files_of(info: &Value, name: &[u8]) -> Option<Vec<FileMeta>>
+    ensures { specs.opt_files_eqb (specs.files_of info.now name.now) result ≡ true }
+{
+    if has_key(info, K_FILE_TREE) {
+        tree_files(info)
+    } else {
+        v1_table(info, name, false)
+    }
+}
+
+// ---- the one decision -------------------------------------------------------------------------
+
+/// The two bodies, in the order BEP 52 §meta version says to check them: version, then name, then piece
+/// length, then the format's own rules. Every `false` here is a rule; specs/Lib.antt carries the sentence it
+/// comes from above the clause that reads it.
+#[total]
+fn acceptable(info: &Value, whole: &Value) -> bool
+    ensures { result ≡ specs.acceptable info.now whole.now }
+{
+    match info {
+        Value::Dict(_) => {}
+        _ => return false,
+    }
+    let Some(mv) = meta_version(info) else {
+        return false;
+    };
+    let Some(name) = dict_bytes(info, K_NAME) else {
+        return false;
+    };
+    let Some(ps) = piece_length(info) else {
+        return false;
+    };
+    if mv == 2 && !v2_piece_len_ok(ps) {
+        return false;
+    }
+    if has_key(info, K_FILE_TREE) {
+        return v2_body(info, whole, name.as_slice(), ps);
+    }
+    v1_body(info, name.as_slice(), ps)
+}
+
+/// BEP 3 §info dictionary's `pieces`: a non-empty string whose length is a multiple of 20 ("The piece hashes
+/// are concatenated ... 20 bytes each"), and the number of hashes is the number of pieces the layout gives --
+/// src/core/ntx_torrent.c:204's `hashes != expected`. A torrent with no bytes has no piece and no hash, so a
+/// total of nothing is refused, which src/core/ntx_store.c:268 also refuses.
+#[total]
+fn v1_body(info: &Value, name: &[u8], ps: u64) -> bool
+    ensures { result ≡ specs.v1_body info.now ps }
+{
+    let Some(fs) = v1_table(info, name, false) else {
+        return false;
+    };
+    if fs.is_empty() {
+        return false;
+    }
+    let Some(total) = sum_lengths(fs.as_slice()) else {
+        return false;
+    };
+    if n_hashes(info) != ceil_div(total, ps) {
+        return false;
+    }
+    total != 0
+}
+
+/// The v2 half: BEP 52's tree, then the mandatory `piece layers`, then -- only when the torrent also carries
+/// `pieces` -- §Upgrade Path. A `pieces` that is present and malformed is refused rather than ignored: the
+/// torrent is claiming the hybrid format, so BEP 3's rule binds, while src/core/ntx_torrent.c:496 ignores a
+/// `pieces` it does not like and reads the torrent as pure v2.
+#[total]
+fn v2_body(info: &Value, whole: &Value, name: &[u8], ps: u64) -> bool
+    requires { 0 < ps }
+    ensures { result ≡ specs.v2_body info.now whole.now name.now ps }
+{
+    let Some(fs) = tree_files(info) else {
+        return false;
+    };
+    if fs.is_empty() {
+        return false;
+    }
+    match sum_lengths(fs.as_slice()) {
+        None => return false,
+        Some(_) => {}
+    }
+    if !layers_ok(whole, fs.as_slice(), ps) {
+        return false;
+    }
+    if !has_key(info, K_PIECES) {
+        return true;
+    }
+    hybrid_half(info, name, fs.as_slice(), ps)
+}
+
+/// The hybrid's own half of §Upgrade Path: the `pieces` the torrent claims is BEP 3's shape and there is a
+/// v1 table to compare it with, and then the four comparisons of §Upgrade Path.
+#[total]
+fn hybrid_half(info: &Value, name: &[u8], fs: &[FileMeta], ps: u64) -> bool
+    requires { 0 < ps }
+    ensures { result ≡ specs.hybrid_half info.now name.now (specs.file_metas_of fs.now) ps }
+{
+    let Some(bs) = dict_bytes(info, K_PIECES) else {
+        return false;
+    };
+    if bs.is_empty() || bs.len() % HASH != 0 {
+        return false;
+    }
+    match v1_table(info, name, false) {
+        None => false,
+        Some(_) => hybrid_ok(info, name, fs, ps, (bs.len() / HASH) as u64),
+    }
+}
+
+// ---- the entry point --------------------------------------------------------------------------
+
+/// Does this `info` dictionary describe a torrent this client will transfer, and what does it describe?
+///
+/// `Some` is BEP 3's metainfo shape, BEP 27's `private`, BEP 47's padding and BEP 52's tree all having
+/// passed: the returned struct's every field is what the two dictionaries say (specs/Lib.antt's `matches`)
+/// and it describes a transferable torrent (`valid_meta`). `None` is the refusal of the pair, and
+/// specs/Lib.antt's `acceptable` is the whole-input predicate that says so -- the honest form of the plan's
+/// `¬ ∃ m`, which cannot be stated literally here because a torrent refused for its `piece layers` has a
+/// perfectly valid file table, so a `TorrentMeta` satisfying `valid_meta` and the field equations does exist
+/// for it (`v2-layers-missing-entry`).
+///
+/// `info` is the dictionary to validate and `whole` the metainfo it came from: BEP 3's `announce` and BEP
+/// 19's `url-list` live outside the info dictionary, and BEP 52's `piece layers` lives beside it. Whether
+/// `info` really is `whole`'s `info` -- whether its sha256 or sha1 is the hash the caller is fetching --
+/// this crate cannot say, having no hasher; `v2-info-not-checked` says so.
+///
+/// mirrors `ntx_torrent_validate_metainfo` (src/core/ntx_torrent.c:560), which the same three-way agreement
+/// in rattle/tools/gen_vectors.py grades row by row.
+#[total]
+pub fn validate(info: &Value, whole: &Value) -> Option<TorrentMeta>
+    ensures some {
+        (m : types.TorrentMeta) → result ≡ Some m →
+          specs.matches info.now whole.now m × specs.valid_meta m
+    }
+    ensures none { result ≡ None → specs.acceptable info.now whole.now ≡ false }
+{
+    if !acceptable(info, whole) {
+        return None;
+    }
+    // Every one of these is already known to answer `Some`, `acceptable` having said so; the `return None`
+    // arms are the shape of a total function that reads six keys, not a second opinion.
+    let Some(name) = dict_bytes(info, K_NAME) else {
+        return None;
+    };
+    let Some(ps) = piece_length(info) else {
+        return None;
+    };
+    let Some(files) = files_of(info, name.as_slice()) else {
+        return None;
+    };
+    Some(TorrentMeta {
+        name,
+        piece_length: ps as u32,
+        v1_pieces: dict_bytes(info, K_PIECES),
+        v2_file_tree_root: tree_root(info),
+        files,
+        private: private_flag(info),
+        announce: dict_bytes(whole, K_ANNOUNCE),
+        webseeds: webseeds(whole),
+    })
+}
+
+/// Σ of the file lengths, or `None` when they would leave u64 -- the check src/core/ntx_store.c:265 makes
+/// while it builds, made here instead so a caller never sees a wrapped total (Review Focus 2).
+#[total]
+pub fn total_length(m: &TorrentMeta) -> Option<u64>
+    ensures { result ≡ specs.sum_files (specs.meta_files m.now) }
+{
+    sum_lengths(m.files.as_slice())
+}
+
+/// How many pieces the torrent is split into, or `None` for a piece length of zero and for a file table whose
+/// total would leave u64. BEP 3 splits the concatenated data, so one ceiling of one total, while BEP 52
+/// aligns each file to a piece boundary ("The last piece of each file may be shorter than the specified piece
+/// length, resulting in an alignment gap"), so each file owes its own ceiling; a file carrying a §pieces root
+/// is the sign of the second. The ceiling itself is `ceil_div`, whose lemma is `ceil_div-alt`.
+#[total]
+pub fn num_pieces(m: &TorrentMeta) -> Option<u64>
+    ensures { result ≡ specs.num_pieces_of m.now }
+{
+    if m.piece_length == 0 {
+        return None;
+    }
+    let Some(total) = total_length(m) else {
+        return None;
+    };
+    let mut has_v2 = false;
+    let mut i = 0;
+    while i < m.files.len() {
+        match m.files[i].pieces_root {
+            None => {}
+            Some(_) => has_v2 = true,
+        }
+        i += 1;
+    }
+    if has_v2 {
+        np_files(m.files.as_slice(), m.piece_length as u64)
+    } else {
+        Some(ceil_div(total, m.piece_length as u64))
+    }
+}

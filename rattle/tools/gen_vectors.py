@@ -4284,6 +4284,1912 @@ def check_magnet(repo: Path, rt: Path) -> int:
     print(f"{len(read)} rows, {fails} failure(s)")
     return 1 if fails else 0
 
+# ==============================================================================
+# torrent -- Task 9: `ntx_torrent_meta`, the v1/v2/hybrid info-dict validator.
+#
+# One row is a whole bencoded metainfo and the TorrentMeta its info dict describes. Three opinions
+# per row, exactly as the magnet family has them:
+#
+#   1. the compiled C, built by including the read-only sources the same way the tree's own drivers
+#      do (test/t_bep52_meta.c:9-16) and asking its validators: ntx_torrent_metainfo_version,
+#      ntx_torrent_metainfo_hash, ntx_torrent_validate_metainfo, ntx_torrent_v2_tree_walk,
+#      ntx_torrent_v2_layers, ntx_store_size_of and ntx_store_file_rel. Nothing in the probe decides
+#      anything itself: every printed field is a function's answer.
+#   2. py_torrent, a validator written from the fetched BEP 3 (bittorrent.org/beps/bep_0003.html),
+#      BEP 27, BEP 47 and BEP 52, with the standard's sentence above each rule.
+#   3. py_torrent_fold, the same rules as folds over the tree plus the `specs.valid_meta` gate the
+#      Rattle crate states, transcribed here so the shape the prover has to prove is the shape these
+#      rows were graded against.
+#
+# Where the C genuinely has no leg -- the mandatory `piece layers` half (the C's validate accepts the
+# info without them, src/core/ntx_torrent.c:505-518, because ut_metadata never carries them), the
+# 64-file and 768-byte ceilings (src/core/ntx_torrent_v2.h:9,13 are buffers), the piece-layer bytes
+# nobody re-derives here (ntx_merkle_root_from_layer is Task 10's crate), `url-list` (src/ never
+# reads it), `v2_file_tree_root` (no function in src/ answers it) -- the row carries the reason in
+# `c_divergence` and agree_torrent refuses a row that differs without one, or that carries one and
+# turns out to agree.
+
+TORRENT_PIECE_MIN = 16384          # BEP 52 §info dictionary: "at least 16KiB"
+TORRENT_PIECE_MAX = 64 * 1024 * 1024   # src/core/ntx_torrent.h:12 NTX_TORRENT_MAX_PIECE_LEN
+TORRENT_LEAF = 16384               # src/core/ntx_merkle.h:21 NTX_MERKLE_LEAF
+TORRENT_DEPTH = 32                 # the parse depth every C caller passes (ntx_torrent.c:178)
+TORRENT_NODES = 1 << 20            # and its node/size budget
+TORRENT_MAX_FILES_C = 64           # src/core/ntx_torrent_v2.h:9
+TORRENT_PATH_CAP_C = 768           # src/core/ntx_torrent_v2.h:13
+TORRENT_U32_MAX = 2 ** 32 - 1
+TORRENT_U64_MAX = 2 ** 64 - 1
+
+TORRENT_ROW_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct TorrentFile { pub path: &'static [&'static [u8]], pub length: usize,"
+    " pub has_root: bool, pub root: &'static [u8] }\n"
+    "\n"
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct TorrentKat { pub name: &'static [u8], pub torrent: &'static [u8],"
+    " pub accept: bool, pub meta_name: &'static [u8], pub piece_length: usize,"
+    " pub has_pieces: bool, pub pieces: &'static [u8], pub has_root: bool,"
+    " pub tree_root: &'static [u8], pub files: &'static [TorrentFile], pub private: bool,"
+    " pub has_announce: bool, pub announce: &'static [u8],"
+    " pub webseeds: &'static [&'static [u8]], pub total: usize, pub np: usize,"
+    " pub c_divergence: &'static [u8] }"
+)
+
+
+@dataclass(frozen=True)
+class TFile:
+    """One file of a validated torrent: sanitized components, length, and the 32-byte
+    `pieces root` a v2 file carries (BEP 52 §File tree layout)."""
+
+    path: tuple
+    length: int
+    root: bytes | None = None
+    pad: bool = False
+
+
+@dataclass(frozen=True)
+class TMeta:
+    """The TorrentMeta the pinned API owes, as the two Python legs compute it."""
+
+    meta_version: int
+    name: bytes
+    piece_length: int
+    pieces: bytes | None
+    tree_root: bytes | None
+    files: tuple
+    private: bool
+    announce: bytes | None
+    webseeds: tuple
+
+
+@dataclass(frozen=True)
+class TorrentRow:
+    """One row: the whole metainfo's bytes, where they came from, the agreed answer, and the label
+    explaining any C divergence."""
+
+    name: str
+    origin: str
+    data: bytes
+    value: TMeta | None
+    c_line: str = ""
+    c_divergence: str = ""
+
+
+# --- bencode, from BEP 3 §Bencoding (fetched) ---------------------------------
+
+# Tagged values, because `b""` and `[]` must not be confused: ("i", int) | ("b", bytes)
+# | ("l", tuple) | ("d", tuple of (key, value) pairs, stored order kept -- the file tree's
+# order and the info dict's order are both observable through `files`).
+def bi(n: int) -> tuple:
+    return ("i", n)
+
+
+def bb(s: bytes) -> tuple:
+    return ("b", s)
+
+
+def bl(*xs) -> tuple:
+    return ("l", tuple(xs))
+
+
+def bd(*kvs) -> tuple:
+    return ("d", tuple(kvs))
+
+
+def v_int(v):
+    return v is not None and v[0] == "i"
+
+
+def v_bytes(v):
+    return v is not None and v[0] == "b"
+
+
+def v_list(v):
+    return v is not None and v[0] == "l"
+
+
+def v_dict(v):
+    return v is not None and v[0] == "d"
+
+
+class _BadBencode(Exception):
+    pass
+
+
+def _be_val(b: bytes, at: int, depth: int, budget: list) -> tuple:
+    """One value at `at`, per BEP 3 §Bencoding: `i<digits>e` with no `-0` and no leading zero but
+    `i0e`; `<len>:<bytes>` with the count exact and no leading zero; `l..e`; `d..e` with string
+    keys. Depth and node budget are the ones every C caller passes (ntx_torrent.c:178, :470)."""
+    if depth > TORRENT_DEPTH:
+        raise _BadBencode("depth")
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise _BadBencode("nodes")
+    if at >= len(b):
+        raise _BadBencode("eof")
+    c = b[at]
+    if c == 0x69:  # 'i'
+        end = b.index(0x65, at + 1) if 0x65 in b[at + 1:] else -1
+        if end < 0:
+            raise _BadBencode("int-terminator")
+        digits = b[at + 1:end]
+        if not digits or any(d < 0x30 or d > 0x39 for d in digits if d != 0x2d):
+            raise _BadBencode("int-digits")
+        if digits[:1] == b"-" and any(d < 0x30 or d > 0x39 for d in digits[1:]):
+            raise _BadBencode("int-sign")
+        if digits[:1] != b"-" and any(d < 0x30 or d > 0x39 for d in digits):
+            raise _BadBencode("int-digits")
+        if digits == b"-0":
+            raise _BadBencode("int-negative-zero")   # BEP 3: "i-0e is invalid"
+        if (digits[:1] == b"0" and len(digits) > 1) or (digits[:2] == b"-0" and len(digits) > 2):
+            raise _BadBencode("int-leading-zero")
+        try:
+            n = int(digits)
+        except ValueError:
+            raise _BadBencode("int-range")
+        if not -(2 ** 63) <= n <= 2 ** 63 - 1:
+            raise _BadBencode("int-range")
+        return ("i", n), end + 1
+    if 0x30 <= c <= 0x39:
+        colon = b.find(0x3a, at)
+        if colon < 0:
+            raise _BadBencode("string-colon")
+        digits = b[at:colon]
+        if not digits or any(d < 0x30 or d > 0x39 for d in digits):
+            raise _BadBencode("string-count")
+        if digits[:1] == b"0" and len(digits) > 1:
+            raise _BadBencode("string-leading-zero")
+        n = int(digits)
+        if at + colon - at + n > len(b):
+            raise _BadBencode("string-truncated")
+        start = colon + 1
+        if start + n > len(b):
+            raise _BadBencode("string-truncated")
+        return ("b", b[start:start + n]), start + n
+    if c == 0x6c:  # 'l'
+        at += 1
+        out = []
+        while at < len(b) and b[at] != 0x65:
+            v, at = _be_val(b, at, depth + 1, budget)
+            out.append(v)
+        if at >= len(b):
+            raise _BadBencode("list-terminator")
+        return ("l", tuple(out)), at + 1
+    if c == 0x64:  # 'd'
+        at += 1
+        out = []
+        while at < len(b) and b[at] != 0x65:
+            k, at = _be_val(b, at, depth + 1, budget)
+            if not v_bytes(k):
+                raise _BadBencode("dict-key-type")   # BEP 3: "Keys must be strings"
+            v, at = _be_val(b, at, depth + 1, budget)
+            out.append((k[1], v))
+        if at >= len(b):
+            raise _BadBencode("dict-terminator")
+        return ("d", tuple(out)), at + 1
+    raise _BadBencode("tag")
+
+
+def be_decode(b: bytes):
+    """The whole buffer as exactly one bencoded value, or None. The buffer must be fully consumed,
+    which is what `decode`'s caller in the C does too (t_torrent_validate.c:175 with the parsed tree
+    covering the file)."""
+    try:
+        v, at = _be_val(b, 0, 0, [TORRENT_NODES])
+    except (_BadBencode, ValueError):
+        return None
+    return v if at == len(b) else None
+
+
+def be_encode(v) -> bytes:
+    """The canonical bencoding of a tagged value; dict keys in BEP 3's sorted raw-string order.
+    `be_encode_unsorted` keeps the given order, which the row that pins Review Focus 7 needs."""
+    return _be_enc(v, True)
+
+
+def be_encode_unsorted(v) -> bytes:
+    return _be_enc(v, False)
+
+
+def _be_enc(v, sort_keys: bool) -> bytes:
+    t = v[0]
+    if t == "i":
+        return b"i" + str(v[1]).encode() + b"e"
+    if t == "b":
+        return str(len(v[1])).encode() + b":" + v[1]
+    if t == "l":
+        return b"l" + b"".join(_be_enc(x, sort_keys) for x in v[1]) + b"e"
+    items = v[1]
+    if sort_keys:
+        items = tuple(sorted(items, key=lambda kv: kv[0]))
+    return (b"d" + b"".join(str(len(k)).encode() + b":" + k + _be_enc(x, sort_keys)
+                            for k, x in items) + b"e")
+
+
+def dget(v, key: bytes):
+    """First match wins, the rule ntx_be_dict_get uses (src/proto/ntx_bencode.c:276)."""
+    if not v_dict(v):
+        return None
+    for k, x in v[1]:
+        if k == key:
+            return x
+    return None
+
+
+def dkeys(v) -> tuple:
+    return tuple(k for k, _ in v[1]) if v_dict(v) else ()
+
+
+# --- the rules, each one cited -------------------------------------------------
+
+def ceil_div(n: int, d: int) -> int:
+    return (n + d - 1) // d
+
+
+def is_pow2(n: int) -> bool:
+    return n != 0 and (n & (n - 1)) == 0
+
+
+def sanitize_component(c: bytes) -> bytes:
+    """BEP 52 §file tree: "On most platforms path components exactly matching '.' and '..' must be
+    sanitized since they could lead to directory traversal attacks and conflicting path
+    descriptions." The replacement is the C's -- "." to "_", ".." to "__", an embedded "/" to "_" --
+    so an accepted torrent's path is the one src/core/ntx_torrent_v2.c:33-47 puts on disk."""
+    if c == b".":
+        return b"_"
+    if c == b"..":
+        return b"__"
+    return c.replace(b"/", b"_")
+
+
+def sanitize_path(comps) -> tuple:
+    """The whole list, with the empty component dropped: an empty key is the properties entry
+    (BEP 52: "Entries with zero-length keys describe the properties of the composed path at that
+    point"), and as a directory name it contributes nothing -- which is how the C's prefix join
+    treats it too (src/core/ntx_torrent_v2.c:117-122, where joining an empty component leaves the
+    prefix unchanged)."""
+    return tuple(c for c in (sanitize_component(x) for x in comps) if c)
+
+
+def v1_component_ok(c: bytes) -> bool:
+    """The v1 side refuses rather than sanitizes: BEP 3 §info dictionary calls a `path` element a
+    "subdirectory name" and its own "(a zero length list is an error case)" is the standard's only
+    word on the shape, and the C's own path builder refuses empty, ".", "..", "/" and NUL
+    (src/core/ntx_store.c:276-288). Sanitizing on the v1 side would silently move a file, which is
+    why this validator agrees with the builder instead."""
+    return bool(c) and c not in (b".", b"..") and b"/" not in c and b"\0" not in c
+
+
+def is_padding_path(comps) -> bool:
+    """BEP 47 §Padding files: "The recommended path is ``[".pad", "N"]`` where N is the length of
+    the padding file in base10." Digits and non-empty, as src/core/ntx_torrent.c:330-341 checks."""
+    if len(comps) != 2 or comps[0] != b".pad":
+        return False
+    n = comps[1]
+    return bool(n) and all(0x30 <= c <= 0x39 for c in n)
+
+
+def is_padding_entry(fe) -> bool:
+    """A v1 `files` entry is padding by BEP 47's two forms: "attr" carrying the `p` character
+    ("p = padding file"), or the recommended path. mirrors tt_v1_is_padding
+    (src/core/ntx_torrent.c:324-342)."""
+    attr = dget(fe, b"attr")
+    if v_bytes(attr) and b"p" in attr[1]:
+        return True
+    pa = dget(fe, b"path")
+    if not v_list(pa):
+        return False
+    comps = tuple(x[1] for x in pa[1] if v_bytes(x))
+    return len(comps) == len(pa[1]) and is_padding_path(comps)
+
+
+def url_list(whole) -> tuple:
+    """BEP 19 §Metadata Extension: "will be a new key, \"url-list\". This key will refer to a one or
+    more URLs" -- the BEP's own example spells one URL as a bare string and clients carry lists, so
+    both shapes are read and non-strings are skipped, which is how the C's tracker reader treats a
+    list of anything else (src/core/ntx_session.c:243-254). No function in src/ reads `url-list` at
+    all, so the rows that carry it are labelled."""
+    ul = dget(whole, b"url-list")
+    if v_bytes(ul):
+        return (ul[1],)
+    if v_list(ul):
+        return tuple(x[1] for x in ul[1] if v_bytes(x))
+    return ()
+
+
+def torrent_meta_version(info):
+    """BEP 52 §meta version: "Future revisions will only increment this value ... Implementations
+    must check this field first and indicate that a torrent is of a newer version than they can
+    handle before performing other validations". Absent means BEP 3's format, which is the C's
+    `mv = 0` default (src/core/ntx_torrent_meta.c:21). mirrors ntx_torrent_metainfo_version
+    (src/core/ntx_torrent_meta.c:13)."""
+    mv = dget(info, b"meta version")
+    if mv is None:
+        return 0
+    if not v_int(mv):
+        return None                              # src/core/ntx_torrent_meta.c:24-27
+    if mv[1] > 2:
+        return None                              # src/core/ntx_torrent_meta.c:28-31
+    return 2 if mv[1] == 2 else 0
+
+
+def walk_v2_tree(tree):
+    """BEP 52 §file tree / §File tree layout, in stored key order. mirrors ntx_torrent_v2_tree_walk
+    (src/core/ntx_torrent_v2.c:128-148) and its two helpers."""
+    if not v_dict(tree) or not tree[1]:
+        return None
+    if any(k == b"" for k, _ in tree[1]):
+        return None          # §file tree: the root "must not contain a zero-length key with a
+        #                    # dictionary containing a length key"; the C refuses any empty key here
+        #                    # (src/core/ntx_torrent_v2.c:133), which is the shape that cannot be
+        #                    # mistaken for a file.
+    return _walk_node(tree, ())
+
+
+def _walk_node(node, prefix):
+    out = []
+    for k, v in node[1]:
+        if b"\0" in k:
+            return None      # src/core/ntx_torrent_v2.c:112: a NUL cannot name a component
+        if v_dict(v) and any(k2 == b"" for k2, _ in v[1]):
+            f = _walk_file(v, prefix + (k,))
+            if f is None:
+                return None
+            out.append(f)
+        else:
+            if not v_dict(v):
+                return None  # §file tree: "A tree of dictionaries"
+            if k == b"":
+                sub = _walk_node(v, prefix)       # the empty directory name vanishes, as in the C
+            else:
+                sub = _walk_node(v, prefix + (k,))
+            if sub is None:
+                return None
+            out.extend(sub)
+    return out
+
+
+def _walk_file(node, prefix):
+    """`{name: {"": {length, pieces root}}}`. The node holds exactly the one properties entry
+    (src/core/ntx_torrent_v2.c:66), the properties dict holds exactly BEP 52's two keys, and the
+    root is there exactly when the file is not empty (src/core/ntx_torrent_v2.c:73-77)."""
+    if len(node[1]) != 1:
+        return None
+    props = node[1][0][1]
+    if not v_dict(props):
+        return None
+    if any(k not in (b"length", b"pieces root") for k, _ in props[1]):
+        # BEP 52 §length: "Presence of this field indicates that the dictionary describes a file,
+        # not a directory. Which means it must not have any sibling entries." The C reads only the
+        # two keys and lets a third through (src/core/ntx_torrent_v2.c:69-77).
+        return None
+    lv = dget(props, b"length")
+    if not v_int(lv) or lv[1] < 0:
+        return None
+    rv = dget(props, b"pieces root")
+    if lv[1] > 0:
+        if not v_bytes(rv) or len(rv[1]) != 32:
+            return None
+    elif rv is not None:
+        return None
+    return TFile(sanitize_path(prefix), lv[1], rv[1] if lv[1] > 0 else None,
+                 pad=is_padding_path(sanitize_path(prefix)))
+
+
+def read_v1_files(info, name: bytes):
+    """BEP 3 §info dictionary: "There is also a key ``length`` or a key ``files``, but not both or
+    neither", `length` "The length of the file, in bytes", `files` a list of dictionaries with
+    `length` and a `path` list whose last element is "the actual file name (a zero length list is an
+    error case)". The path list is the file's own rel path: the torrent's `name` directory is the
+    store's business, not the metadata's (src/core/ntx_torrent.c:345-357 builds the same string)."""
+    length = dget(info, b"length")
+    files = dget(info, b"files")
+    if length is not None and files is not None:
+        return None
+    if length is not None:
+        if not v_int(length) or length[1] < 0:
+            return None
+        if not v1_component_ok(name):
+            return None
+        return (TFile((name,), length[1], None, pad=False),)
+    if files is None:
+        return None
+    if not v_list(files) or not files[1]:
+        return None
+    out = []
+    for fe in files[1]:
+        if not v_dict(fe):
+            return None
+        le = dget(fe, b"length")
+        if not v_int(le) or le[1] < 0:
+            return None
+        pa = dget(fe, b"path")
+        if not v_list(pa) or not pa[1]:
+            return None
+        comps = []
+        for c in pa[1]:
+            if not v_bytes(c) or not v1_component_ok(c[1]):
+                return None
+            comps.append(c[1])
+        out.append(TFile(tuple(comps), le[1], None, pad=is_padding_entry(fe)))
+    return tuple(out)
+
+
+def sum_lengths(files):
+    """Σ lengths, or None when it would leave u64 -- the check src/core/ntx_store.c:265 makes, and
+    the reason `total_length` is an Option."""
+    total = 0
+    for f in files:
+        if f.length > TORRENT_U64_MAX - total:
+            return None
+        total += f.length
+    return total
+
+
+def np_total(files, ps: int) -> int:
+    """The piece count: every non-empty file is aligned to a piece boundary and the last piece may
+    be short (BEP 52 §info dictionary: "The last piece of each file may be shorter than the
+    specified piece length, resulting in an alignment gap"), so each file owes ceil(len/ps)."""
+    return sum(ceil_div(f.length, ps) for f in files)
+
+
+def addr_end(files, ps: int) -> int:
+    """End of the piece address space, the C's own arithmetic
+    (src/core/ntx_torrent_v2.c:92: `addr_end = first_piece * ps + len` for the last non-empty file)."""
+    first, end = 0, 0
+    for f in files:
+        if f.length > 0:
+            end = first * ps + f.length
+        first += ceil_div(f.length, ps)
+    return end
+
+
+def layers_ok(layers, files, ps: int) -> bool:
+    """BEP 52 §piece layers: "For each file in the file tree that is larger than the piece size it
+    contains one string value. The keys are the merkle roots while the values consist of concatenated
+    hashes of one layer within that merkle tree ... All hashes are stored in their binary format."
+    The 1:1 correspondence and the value length are BEP 52's; whether those hashes really build the
+    key's merkle tree is not checked here, because ntx_merkle_root_from_layer is Task 10's crate.
+    mirrors ntx_torrent_v2_layers (src/core/ntx_torrent_v2_layers.c:29-67) minus that re-derivation."""
+    big = [(f.root, ceil_div(f.length, ps)) for f in files if f.length > ps]
+    for k, v in layers[1]:
+        if not isinstance(k, bytes) or len(k) != 32:
+            return False
+        if not v_bytes(v) or len(v[1]) % 32:
+            return False
+        hit = [n for root, n in big if root == k]
+        if not hit or len(v[1]) != hit[0] * 32:
+            return False
+    keys = tuple(k for k, _ in layers[1] if isinstance(k, bytes))
+    return all(any(k == root for k in keys) for root, _ in big)
+
+
+def hybrid_matches(v1files, treefiles, ps: int, pieces_len: int) -> bool:
+    """BEP 52 §Upgrade Path: "the 'pieces' field and 'files' or 'length' in the info dictionary must
+    be generated to describe the same data in the same order", "they must validate that the content
+    (file names, order, piece alignment) is identical", and "Since the old format did not align files
+    to piece boundaries a multifile torrent must use BEP 47 padding files to achieve identical
+    alignment." So: the two tables agree component-for-component once BEP 47 padding is set aside, the
+    v1 hash list covers the tree's piece count, the two byte totals agree, and every v1 file after the
+    first starts on a piece boundary. mirrors tt_hybrid_layout_ok (src/core/ntx_torrent.c:362-434),
+    with padding recognised on both sides -- the C skips it only on the v1 side, so it refuses the
+    conformant torrent whose tree carries the padding files BEP 52 requires."""
+    a = [f for f in v1files if not f.pad]
+    b = [f for f in treefiles if not f.pad]
+    if len(a) != len(b):
+        return False
+    if any(x.path != y.path or x.length != y.length for x, y in zip(a, b)):
+        return False
+    if pieces_len // 20 != np_total(treefiles, ps):
+        return False
+    v1_total = sum_lengths(v1files)
+    if v1_total is None or v1_total != addr_end(treefiles, ps):
+        return False
+    off = 0
+    for k, f in enumerate(v1files):
+        if k and off % ps:
+            return False
+        off += f.length
+    return True
+
+
+def _common_fields(whole, info):
+    """`name`, `piece length`, `private`, `announce`, `webseeds`: the four answers that do not depend
+    on which format the torrent is, plus the refusal each rule gives."""
+    name = dget(info, b"name")
+    if not v_bytes(name):
+        # BEP 3 §info dictionary and BEP 52 §info dictionary both list `name` among the info dict's
+        # keys, and the pinned TorrentMeta has a Vec, not an Option: no name, no torrent. The C never
+        # asks (tt_validate_v1 copies it if present, src/core/ntx_torrent.c:226-232, and the v2 path
+        # derives t->name from files[0].path instead, :572-578).
+        return None
+    pl = dget(info, b"piece length")
+    if not v_int(pl) or pl[1] < 1 or pl[1] > TORRENT_PIECE_MAX:
+        # The lower bound is this client's, not BEP 3's: §info dictionary only says "the number of
+        # bytes in each piece the file is split into". src/core/ntx_torrent.c:188 refuses < 1 and
+        # > NTX_TORRENT_MAX_PIECE_LEN, and the same ceiling keeps a value that would truncate into
+        # the u32 out (test/t_torrent_hostile.c:85).
+        return None
+    pv = dget(info, b"private")
+    private = v_int(pv) and pv[1] != 0   # BEP 27: "the key-value pair \"private=1\""; any non-zero
+    #                                      # integer, and a non-integer is public, as
+    #                                      # tt_info_is_private says (src/core/ntx_torrent.c:167-170).
+    ann = dget(whole, b"announce")        # BEP 3 §Metainfo files: "announce  The URL of the tracker."
+    return name[1], pl[1], private, ann[1] if v_bytes(ann) else None, url_list(whole)
+
+
+def py_torrent(data: bytes):
+    """The validator, rule by rule."""
+    whole = be_decode(data)
+    if not v_dict(whole):
+        return None
+    info = dget(whole, b"info")
+    if not v_dict(info):
+        return None
+    mv = torrent_meta_version(info)
+    if mv is None:
+        return None
+    v2 = mv == 2
+    common = _common_fields(whole, info)
+    if common is None:
+        return None
+    name, ps, private, announce, webseeds = common
+    if v2 and (ps < TORRENT_PIECE_MIN or not is_pow2(ps)):
+        # BEP 52 §info dictionary: "It must be a power of two and at least 16KiB."
+        # mirrors src/core/ntx_torrent.c:474-477.
+        return None
+    pieces = dget(info, b"pieces")
+    if v2:
+        files = walk_v2_tree(dget(info, b"file tree"))
+        if files is None or not files:
+            return None
+        if sum_lengths(files) is None:
+            return None
+        layers = dget(whole, b"piece layers")
+        if not v_dict(layers):
+            # BEP 52 §piece layers: "A torrent is not valid if this field is absent, the contained
+            # hashes do not match the merkle roots or are not from the correct layer." The C's
+            # validate takes them as a nullable argument and accepts their absence, because
+            # ut_metadata never carries them (src/core/ntx_torrent.c:505-518).
+            return None
+        if not layers_ok(layers, files, ps):
+            return None
+        pbytes = None
+        if pieces is not None:
+            if not v_bytes(pieces) or not pieces[1] or len(pieces[1]) % 20:
+                # BEP 3 §info dictionary: "``pieces`` maps to a string whose length is a multiple of
+                # 20". A torrent carrying `pieces` is claiming the hybrid format, so BEP 3's rule binds;
+                # the C ignores a `pieces` it does not like (src/core/ntx_torrent.c:496) and reads it
+                # as a pure-v2 torrent instead.
+                return None
+            pbytes = pieces[1]
+            v1files = read_v1_files(info, name)
+            if v1files is None or not hybrid_matches(v1files, files, ps, len(pbytes)):
+                return None
+        # `v2_file_tree_root`: BEP 52 defines no aggregate over the tree, only the per-file
+        # `pieces root`, so the pinned field carries the one case where the tree has exactly one
+        # root -- §Interpreting paths' "a single-file torrent" -- whose root is the whole torrent's
+        # content (§pieces root's "identical files always result in the same root hash").
+        root = files[0].root if len(files) == 1 else None
+        n = np_total(files, ps)
+    else:
+        if not v_bytes(pieces) or not pieces[1] or len(pieces[1]) % 20:
+            return None
+        pbytes = pieces[1]
+        files = read_v1_files(info, name)
+        if files is None:
+            return None
+        total = sum_lengths(files)
+        if total is None or total == 0:
+            # src/core/ntx_store.c:268 refuses a total of nothing, and a torrent with no bytes to
+            # transfer has no piece hashes either.
+            return None
+        n = len(pbytes) // 20
+        if n != ceil_div(total, ps):
+            # BEP 3 §info dictionary: each 20 bytes is "the SHA1 hash of the piece at the
+            # corresponding index", and files are "split into fixed-size pieces". The hash list and
+            # the layout must describe the same number of pieces -- src/core/ntx_torrent.c:204.
+            return None
+        root = None
+    return TMeta(mv, name, ps, pbytes, root, files, private, announce, webseeds)
+
+
+# --- the second leg: the same answer as folds, behind the spec's own gate ------
+
+def valid_meta(m: TMeta) -> bool:
+    """`specs.valid_meta`, transcribed. The gate `py_torrent_fold` must pass and the Rattle crate
+    must prove: the piece length is BEP 52's, a v1 hash list is a whole number of 20-byte hashes and
+    covers the data, every v2 file that has bytes has its root, every path component is a name --
+    non-empty, no "/", not "." and not "..", because validate sanitized -- and the piece count and
+    total are the ones the layout gives."""
+    if m.piece_length < 1 or m.piece_length > TORRENT_PIECE_MAX:
+        return False
+    if m.meta_version == 2:
+        if m.piece_length < TORRENT_PIECE_MIN or not is_pow2(m.piece_length):
+            return False
+    if not m.files:
+        return False
+    for f in m.files:
+        if f.length > TORRENT_U64_MAX:
+            return False
+        if not f.path:
+            return False
+        for c in f.path:
+            if not c or c == b"." or c == b".." or b"/" in c or b"\0" in c:
+                return False
+        if m.meta_version == 2 and f.length > 0 and (f.root is None or len(f.root) != 32):
+            return False
+        if m.meta_version == 2 and f.length == 0 and f.root is not None:
+            return False
+    if m.meta_version != 2:
+        if m.pieces is None or not m.pieces or len(m.pieces) % 20:
+            return False
+        total = sum_lengths(m.files)
+        if total is None or total == 0:
+            return False
+        if len(m.pieces) // 20 != ceil_div(total, m.piece_length):
+            return False
+    if m.meta_version == 2 and m.tree_root is not None:
+        if len(m.files) != 1 or m.files[0].root != m.tree_root:
+            return False
+    return True
+
+
+def py_torrent_fold(data: bytes):
+    """The rules again, built the other way round: an explicit stack for the tree, folds for the
+    lists, and `valid_meta` as the last gate rather than folded into the walk. Two implementations
+    of one standard; `agree_torrent` stops if they ever disagree."""
+    whole = be_decode(data)
+    if not v_dict(whole):
+        return None
+    info = dget(whole, b"info")
+    if not v_dict(info):
+        return None
+    mv = torrent_meta_version(info)
+    if mv is None:
+        return None
+    common = _common_fields(whole, info)
+    if common is None:
+        return None
+    name, ps, private, announce, webseeds = common
+    if mv == 2 and (ps < TORRENT_PIECE_MIN or not is_pow2(ps)):
+        return None
+    pieces = dget(info, b"pieces")
+    pbytes = pieces[1] if v_bytes(pieces) else None
+    if mv == 2:
+        tree = dget(info, b"file tree")
+        if not v_dict(tree) or not tree[1] or any(k == b"" for k, _ in tree[1]):
+            return None
+        files, stack, bad = [], [(tree, ())], False
+        while stack and not bad:
+            node, prefix = stack.pop(0)
+            acc = []
+            for k, v in node[1]:
+                if b"\0" in k:
+                    bad = True
+                    break
+                if v_dict(v) and any(k2 == b"" for k2, _ in v[1]):
+                    acc.append((k, v, prefix + (k,)))
+                elif v_dict(v):
+                    stack.insert(len(acc) if k != b"" else 0,
+                                 (v, prefix if k == b"" else prefix + (k,)))
+                else:
+                    bad = True
+                    break
+            for k, v, pfx in acc:
+                f = _walk_file(v, pfx)
+                if f is None:
+                    bad = True
+                    break
+                files.append(f)
+        if bad or not files:
+            return None
+        if sum_lengths(files) is None or np_total(files, ps) > TORRENT_U64_MAX:
+            return None
+        layers = dget(whole, b"piece layers")
+        if not v_dict(layers) or not layers_ok(layers, files, ps):
+            return None
+        if pieces is not None:
+            if pbytes is None or not pbytes or len(pbytes) % 20:
+                return None
+            v1files = read_v1_files(info, name)
+            if v1files is None or not hybrid_matches(v1files, files, ps, len(pbytes)):
+                return None
+        root = files[0].root if len(files) == 1 else None
+    else:
+        if pbytes is None or not pbytes or len(pbytes) % 20:
+            return None
+        files = read_v1_files(info, name)
+        if files is None or sum_lengths(files) is None:
+            return None
+        root = None
+    m = TMeta(mv, name, ps, pbytes, root, files, private, announce, webseeds)
+    return m if valid_meta(m) else None
+
+
+# --- the projection, in the C's own field order --------------------------------
+
+def py_torrent_projection(m: TMeta, data: bytes) -> str | None:
+    """The tab-separated line the probe prints for an accepted row, rebuilt from the Python's answer.
+    The field order and encodings are `run()`'s in TORRENT_DRIVER_C: `mv`, `ps`, `np`, `size`, `priv`,
+    the name as hex, the piece hashes as hex, `announce=` as hex, `files=` as
+    `path:len:root` with the path '/'-joined (a sanitized component never holds a '/'), and
+    `layers=` as the C's own verdict word. `tree_root` and `webseeds` are absent because no function
+    in src/ answers either."""
+    if m is None:
+        return None
+    whole = be_decode(data)
+    info = dget(whole, b"info")
+    if m.meta_version == 2:
+        n = np_total(m.files, m.piece_length)
+        size = sum_lengths(m.files)
+    else:
+        n = len(m.pieces) // 20
+        size = sum_lengths(m.files)
+    if size is None:
+        return None
+    files = ",".join(
+        b"/".join(f.path).hex() + ":" + str(f.length) + ":" + (f.root.hex() if f.root else "-")
+        for f in m.files)
+    layers = dget(whole, b"piece layers")
+    if m.meta_version != 2:
+        verdict = "-"
+    elif layers is None:
+        verdict = "absent"
+    elif not v_dict(layers):
+        verdict = "notdict"
+    else:
+        big = [ceil_div(f.length, m.piece_length) for f in m.files if f.length > m.piece_length]
+        verdict = "ok:" + str(sum(x * 32 for x in big)) if layers_ok(layers, m.files,
+                                                                      m.piece_length) else "bad:0"
+    return ("\t".join([
+        f"mv={m.meta_version}", f"ps={m.piece_length}", f"np={n}", f"size={size}",
+        f"priv={1 if m.private else 0}", m.name.hex(),
+        m.pieces.hex() if m.pieces else "-",
+        "announce=" + (m.announce.hex() if m.announce else "-"),
+        "files=" + files, "layers=" + verdict]))
+
+
+# --- the compiled C, asked ----------------------------------------------------
+
+TORRENT_DRIVER_C = r"""
+/* Written by gen_vectors.py into a throwaway file; src/ is read-only.
+ *
+ * One row per stdin line: a whole bencoded metainfo as hex. Every printed field is a function's
+ * answer, never this file's: ntx_be_parse for the whole dict and the offsets of its `info` and
+ * `piece layers` substrings, ntx_torrent_metainfo_version and ntx_torrent_metainfo_hash
+ * (src/core/ntx_torrent_meta.c:13, :38) for the version dispatch, ntx_torrent_validate_metainfo
+ * (src/core/ntx_torrent.c:667) for the verdict, ntx_torrent_v2_tree_walk and ntx_torrent_v2_layers
+ * (src/core/ntx_torrent_v2.c:128, src/core/ntx_torrent_v2_layers.c:7) for the v2 table and the
+ * piece-layers check, and ntx_store_size_of and ntx_store_file_rel (src/core/ntx_store.c:252, :290)
+ * for the v1 total and one v1 `path` list.
+ *
+ * The hash gate is satisfied first, so the verdict is the structural validation's alone: info_hash
+ * is sha1(info) and, at meta version 2, info_hash_v2 is sha256(info) -- the recipe
+ * test/t_torrent_validate.c:148-156 uses for its own fixture.
+ *
+ * `tree_root` and `webseeds` are not printed: no function in src/ answers either. `announce` is
+ * printed as the dict lookup, because a dict lookup is all the C ever does with it
+ * (src/core/ntx_session.c:242). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#include "__ROOT__/src/core/ntx_torrent.c"
+#include "__ROOT__/src/core/ntx_torrent_meta.c"
+#include "__ROOT__/src/core/ntx_torrent_v2.c"
+#include "__ROOT__/src/core/ntx_torrent_v2_layers.c"
+#include "__ROOT__/src/core/ntx_merkle.c"
+#include "__ROOT__/src/core/ntx_store.c"
+#include "__ROOT__/src/proto/ntx_bencode.c"
+#include "__ROOT__/src/crypto/ntx_sha1.c"
+#include "__ROOT__/src/crypto/ntx_sha256.c"
+#include "__ROOT__/src/ui/ntx_diag.c"
+
+static void put_hex(const unsigned char *p, size_t n) {
+    for (size_t i = 0; i < n; i++) printf("%02x", p[i]);
+}
+
+static size_t unhex(const char *s, unsigned char *out, size_t cap) {
+    size_t n = 0;
+    for (size_t i = 0; s[i] && s[i + 1]; i += 2) {
+        if (n >= cap) break;
+        unsigned v;
+        if (sscanf(s + i, "%2x", &v) != 1) return (size_t)-1;
+        out[n++] = (unsigned char)v;
+    }
+    return n;
+}
+
+static const char *g_stage = "?";
+
+static void reject(void) {
+    printf("reject\t%s\n", g_stage);
+}
+
+static void put_file(const char *path, uint64_t len, const unsigned char *root) {
+    for (const char *p = path; *p; p++) printf("%02x", (unsigned char)*p);
+    printf(":%llu:", (unsigned long long)len);
+    if (root) put_hex(root, 32); else putchar('-');
+}
+
+static void run(const unsigned char *buf, size_t n) {
+    ntx_be root;
+    size_t consumed = 0;
+    if (n == 0) { g_stage = "empty"; reject(); return; }
+    if (ntx_be_parse(buf, n, &root, &consumed, 32, (size_t)1u << 20) != 0) {
+        g_stage = "parse"; reject(); return;
+    }
+    if (root.t != NTX_BE_DICT || consumed != n) {
+        g_stage = "whole"; reject(); ntx_be_free(&root); return;
+    }
+    const ntx_be *info = ntx_be_dict_get(&root, "info");
+    if (!info || info->t != NTX_BE_DICT) { g_stage = "info"; reject(); ntx_be_free(&root); return; }
+    const unsigned char *ig = buf + info->start;
+    size_t ign = info->end - info->start;
+
+    int mv = ntx_torrent_metainfo_version(ig, ign);
+    if (mv < 0) { g_stage = "meta-version"; reject(); ntx_be_free(&root); return; }
+
+    uint8_t h20[20], h32[32];
+    if (ntx_torrent_metainfo_hash(ig, ign, h20, h32) != mv) {
+        g_stage = "meta-hash"; reject(); ntx_be_free(&root); return;
+    }
+
+    const ntx_be *layers = ntx_be_dict_get(&root, "piece layers");
+    const unsigned char *lg = layers ? buf + layers->start : NULL;
+    size_t lgn = layers ? layers->end - layers->start : 0;
+
+    ntx_torrent t;
+    ntx_torrent_init_meta(&t, h20);
+    ntx_sha1(ig, ign, t.info_hash);
+    if (mv == 2) memcpy(t.info_hash_v2, h32, 32);
+
+    int rc = ntx_torrent_validate_metainfo(&t, ig, ign, lg, lgn);
+    if (rc != 0) { g_stage = "validate"; reject(); tt_free(&t); ntx_be_free(&root); return; }
+
+    const ntx_be *pl = ntx_be_dict_get(info, "piece length");
+    const ntx_be *namebe = ntx_be_dict_get(info, "name");
+    (void)pl;
+
+    printf("ok\tmv=%d\tps=%llu\tnp=%llu\tsize=%llu\tpriv=%d\t",
+           mv, (unsigned long long)t.ps, (unsigned long long)t.np,
+           (unsigned long long)t.size, (int)t.priv);
+    if (namebe && namebe->t == NTX_BE_STR) put_hex(namebe->sp, namebe->sn); else putchar('-');
+    printf("\t");
+    if (t.phash) put_hex(t.phash, (size_t)t.np * 20); else putchar('-');
+
+    printf("\tannounce=");
+    const ntx_be *ann = ntx_be_dict_get(&root, "announce");
+    if (ann && ann->t == NTX_BE_STR) put_hex(ann->sp, ann->sn); else putchar('-');
+
+    printf("\tfiles=");
+    if (mv == 2) {
+        const ntx_be *tree = ntx_be_dict_get(info, "file tree");
+        ntx_v2_file files[NTX_TORRENT_MAX_FILES_V2];
+        uint32_t nfiles = 0;
+        uint64_t data_size = 0, addr_end = 0;
+        if (!tree || tree->t != NTX_BE_DICT ||
+            ntx_torrent_v2_tree_walk(tree, t.ps, files, NTX_TORRENT_MAX_FILES_V2, &nfiles,
+                                     &data_size, &addr_end) != 0) {
+            putchar('-');
+        } else {
+            for (uint32_t i = 0; i < nfiles; i++) {
+                if (i) putchar(',');
+                put_file(files[i].path, files[i].len, files[i].len > 0 ? files[i].root : NULL);
+            }
+        }
+    } else {
+        const ntx_be *files = ntx_be_dict_get(info, "files");
+        const ntx_be *lenbe = ntx_be_dict_get(info, "length");
+        uint64_t size = 0;
+        if (ntx_store_size_of(info, &size) != 0 || size != t.size) {
+            putchar('-');
+        } else if (files && files->t == NTX_BE_LIST) {
+            for (size_t i = 0; i < files->ne; i++) {
+                const ntx_be *fe = files->el[i];
+                const ntx_be *flen = fe && fe->t == NTX_BE_DICT ? ntx_be_dict_get(fe, "length") : NULL;
+                const ntx_be *fpath = fe && fe->t == NTX_BE_DICT ? ntx_be_dict_get(fe, "path") : NULL;
+                char rel[768];
+                if (i) putchar(',');
+                if (!flen || flen->t != NTX_BE_INT || flen->i < 0 ||
+                    ntx_store_file_rel(rel, sizeof rel, NULL, fpath) != 0) {
+                    putchar('-');
+                    continue;
+                }
+                put_file(rel, (uint64_t)flen->i, NULL);
+            }
+        } else if (lenbe && lenbe->t == NTX_BE_INT) {
+            char rel[768];
+            if (ntx_store_file_rel(rel, sizeof rel, namebe, NULL) != 0) putchar('-');
+            else put_file(rel, (uint64_t)lenbe->i, NULL);
+        } else {
+            putchar('-');
+        }
+    }
+
+    printf("\tlayers=");
+    if (mv != 2) {
+        putchar('-');
+    } else if (!layers) {
+        printf("absent");
+    } else if (layers->t != NTX_BE_DICT) {
+        printf("notdict");
+    } else {
+        const ntx_be *tree = ntx_be_dict_get(info, "file tree");
+        ntx_v2_file files[NTX_TORRENT_MAX_FILES_V2];
+        uint32_t nfiles = 0;
+        uint64_t data_size = 0, addr_end = 0;
+        static uint8_t out[1 << 16];
+        size_t outn = 0;
+        if (!tree || tree->t != NTX_BE_DICT ||
+            ntx_torrent_v2_tree_walk(tree, t.ps, files, NTX_TORRENT_MAX_FILES_V2, &nfiles,
+                                     &data_size, &addr_end) != 0) {
+            printf("walk");
+        } else {
+            int lrc = ntx_torrent_v2_layers(layers, files, nfiles, t.ps, out, sizeof out, &outn);
+            printf("%s:%zu", lrc == 0 ? "ok" : "bad", outn);
+        }
+    }
+    putchar('\n');
+    tt_free(&t);
+    ntx_be_free(&root);
+}
+
+int main(void) {
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t len;
+    while ((len = getline(&line, &cap, stdin)) != -1) {
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        if (len == 0) { g_stage = "empty"; reject(); continue; }
+        size_t want = (size_t)len / 2;
+        unsigned char *buf = (unsigned char *)malloc(2 * want + 2);
+        if (!buf) { g_stage = "oom"; reject(); continue; }
+        size_t n = unhex(line, buf, want);
+        if (n == (size_t)-1) { free(buf); g_stage = "hex"; reject(); continue; }
+        buf[n] = 0;
+        run(buf, n);
+        free(buf);
+    }
+    free(line);
+    return 0;
+}
+"""
+
+
+def cc_torrent(rows: list[TorrentRow]) -> list[str]:
+    """Compile the probe against the read-only sources and ask it every row, one answer per row in
+    order. The units and their include list are the ones test/t_bep52_meta.c:9-16 already builds."""
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if not cc:
+        sys.exit("error: no C compiler found for the torrent probe")
+    scratch = Path(tempfile.mkdtemp(prefix=".fex-kat-", dir=REPO_ROOT / "rattle"))
+    try:
+        src = scratch / "driver.c"
+        src.write_text(TORRENT_DRIVER_C.replace("__ROOT__", str(REPO_ROOT)), encoding="utf-8")
+        exe = scratch / "driver"
+        cmd = [cc, "-O1", "-std=gnu11",
+               "-I", str(REPO_ROOT / "src" / "crypto"), "-I", str(REPO_ROOT / "src" / "core"),
+               str(src), "-o", str(exe)]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            sys.exit(f"error: torrent probe compile failed:\n{proc.stdout}{proc.stderr}")
+        run = subprocess.run([str(exe)], input="".join(r.data.hex() + "\n" for r in rows),
+                             capture_output=True, text=True)
+        if run.returncode != 0:
+            sys.exit(f"error: torrent probe failed: {run.stderr}")
+        lines = run.stdout.splitlines()
+        if len(lines) != len(rows):
+            sys.exit(f"error: the probe answered {len(lines)} rows for {len(rows)}")
+        return lines
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def agree_torrent(row: TorrentRow, c_line: str) -> None:
+    """The three opinions on one metainfo, or the tool stops with its bytes and every verdict.
+    A row the C answers differently has to carry the reason, and a row that carries a reason the C
+    no longer supports is an error too -- a stale label is as misleading as a missing one."""
+    descent = py_torrent_projection(py_torrent(row.data), row.data)
+    fold = py_torrent_projection(py_torrent_fold(row.data), row.data)
+    want = py_torrent_projection(row.value, row.data)
+    for label, said in (("descent", descent), ("fold", fold)):
+        if said != want:
+            sys.exit(
+                f"error: {row.name}: {label} says {said!r}, the agreed value is {want!r}\n"
+                f"  descent {descent}\n  fold    {fold}"
+            )
+    parts = c_line.split("\t")
+    c_said = c_line.split("\t", 1)[1] if parts[0] == "ok" else "reject"
+    differs = (parts[0] == "ok") != (row.value is not None) or (
+        parts[0] == "ok" and c_said != want)
+    if differs and not row.c_divergence:
+        sys.exit(
+            f"error: {row.name}: the C says {c_line!r}, the spec says {want!r}, and the row"
+            f" explains nothing"
+        )
+    if not differs and row.c_divergence:
+        sys.exit(
+            f"error: {row.name}: labelled a C divergence ({row.c_divergence!r}) and yet the C now"
+            f" agrees with the spec ({c_line!r})"
+        )
+
+
+# --- the rows ------------------------------------------------------------------
+
+TORRENT_SYNTH_MAX = 4 << 20      # the largest file this tool synthesises bytes for
+
+
+def _rootless(length: int, ps: int, seed: int) -> bytes:
+    """A deterministic 32-byte value to stand in as a `pieces root` where no tree can be built (the
+    piece length is one the standard refuses, or the file is too large to synthesise). Nothing checks
+    it: the C's tree_walk only asks that the field be 32 bytes, and the row is refused before any
+    re-derivation."""
+    return hashlib.sha256(b"unbuilt/" + str(length).encode() + b"/" + str(ps).encode()
+                          + b"/" + bytes([seed & 0xff])).digest()
+
+
+def _fold(level):
+    return [hashlib.sha256(level[j] + level[j + 1]).digest() for j in range(0, len(level), 2)]
+
+
+def _layer_for(length: int, ps: int, seed: int) -> tuple:
+    """The `pieces root` and the stored layer for a file of `length` bytes at piece length `ps`.
+
+    A metainfo carries no file data, so this tool synthesises it (`_synth_data`) and then derives
+    everything the way BEP 52 describes, which is also the way src/core/ntx_merkle.c does it: SHA2-256
+    over 16 KiB blocks, "The remaining leaf hashes beyond the end of the file ... are set to zero"
+    (§pieces root), folded to a power of two, then L = log2(ps/16384) folds to reach the layer where
+    one hash covers ps bytes (§piece layers: "the merkle tree ... the layer within that merkle tree
+    where each hash covers piece length bytes"), the first ceil(len/ps) of those being the stored
+    layer and the whole level zero-filled and folded to one being the pieces root. That makes the
+    compiled C's ntx_merkle_root_from_layer re-derive the key, so an accept row is one the C's own
+    merkle check agrees with.
+
+    Returns (None, None) for an empty file -- BEP 52 §pieces root: "For zero-length files this field
+    must be omitted" -- and (a stand-in, None) where no tree is derivable."""
+    if length == 0:
+        return None, None
+    if ps < TORRENT_LEAF or ps & (ps - 1) or length > TORRENT_SYNTH_MAX:
+        return _rootless(length, ps, seed), None
+    data = bytes(((seed + i) & 0xff) for i in range(length))
+    leaves = [hashlib.sha256(data[i:i + TORRENT_LEAF]).digest()
+              for i in range(0, length, TORRENT_LEAF)]
+    padded = 1
+    while padded < len(leaves):
+        padded <<= 1
+    leaves += [bytes(32)] * (padded - len(leaves))
+    if ps >= length:
+        # BEP 52 §pieces root: "A file of size 0 < size <= piece length has only one piece and the
+        # pieces root is the hash of that piece" -- the tree has no piece-layer level, so the root is
+        # the padded leaves folded all the way and no layer is stored.
+        level = leaves
+        while len(level) > 1:
+            level = _fold(level)
+        return level[0], None
+    levels = (ps // TORRENT_LEAF).bit_length() - 1
+    level = leaves
+    for _ in range(levels):
+        level = _fold(level)
+    n_pieces = ceil_div(length, ps)
+    root_level = list(level)
+    while len(root_level) > 1:
+        root_level = _fold(root_level)
+    return root_level[0], b"".join(level[:n_pieces])
+
+
+def _torrent(info, layers=None, announce=None, url_list_v=None, unsorted=False) -> bytes:
+    top = [(b"info", info)]
+    if layers is not None:
+        top.append((b"piece layers", layers))
+    if announce is not None:
+        top.append((b"announce", bb(announce)))
+    if url_list_v is not None:
+        top.append((b"url-list", url_list_v))
+    enc = be_encode_unsorted if unsorted else be_encode
+    return enc(bd(*top))
+
+
+def _v2_tree(entries) -> tuple:
+    """entries: a list of (path components, length, root-or-None) turned into
+    `{a: {b: {"": {length, pieces root}}}}`. The order is the one `be_encode` gives, which is the
+    order both the C and the two Python legs then read."""
+    root: dict = {}
+    for comps, length, r in entries:
+        node = root
+        for c in comps[:-1]:
+            node = node.setdefault(c, {})
+        node[comps[-1]] = {b"": {b"length": bi(length)} if length else {}}
+        if r is not None:
+            node[comps[-1]][b""][b"pieces root"] = bb(r)
+
+    def build(d):
+        rows = []
+        for k, v in d.items():
+            if b"" in v:
+                rows.append((k, bd((b"", bd(*list(v[b""].items()))))))
+            else:
+                rows.append((k, build(v)))
+        return bd(*rows)
+
+    return build(root)
+
+
+def _v2_props(length=None, root=None, extra=()) -> tuple:
+    """A file's properties dict: BEP 52 §length and §pieces root, plus whatever a hostile row wants
+    put in it (`extra`)."""
+    row = []
+    if length is not None:
+        row.append((b"length", bi(length)))
+    if root is not None:
+        row.append((b"pieces root", bb(root)))
+    row.extend(extra)
+    return bd(*row)
+
+
+def _v2_leaf(length=None, root=None, extra=(), siblings=()) -> tuple:
+    """A file node, `{name: {"": properties}}` (BEP 52 §File tree layout). `siblings` adds entries
+    beside the empty key, which §length says a file must not have."""
+    row = [(b"", _v2_props(length, root, extra))]
+    row.extend(siblings)
+    return bd(*row)
+
+
+def _v2_node(*entries) -> tuple:
+    """One level of the file tree: (key, value) pairs in the order given."""
+    return bd(*entries)
+
+
+def _v2_torrent(name, ps, files, *, layers_present=True, meta_version=2, announce=None,
+                url_list_v=None, private=None, layers_raw=None, unsorted=False,
+                tree_override=None, layer_override=None, root_override=None, extra=None,
+                layer_value=None):
+    """One v2 metainfo. `files` is a list of (path tuple, length); the roots and the `piece layers`
+    dict come from `_layer_for` unless an override says otherwise, so an accept row is a torrent the
+    compiled C's merkle check really agrees with."""
+    files = [(tuple(c.encode() if isinstance(c, str) else c for c in comps), length)
+             for comps, length in files]
+    entries = []
+    layer_items = []
+    for i, (comps, length) in enumerate(files):
+        root, layer = _layer_for(length, ps, 0x41 + i)
+        if root_override is not None and i == 0:
+            root = root_override
+        entries.append((comps, length, root))
+        if length > ps and layer is not None:
+            layer_items.append((root if root_override is None or i != 0 else root_override, layer))
+    if layer_value is not None:
+        # the true keys, hashes that build no such tree: the shape is BEP 52's, the bytes are not
+        layer_items = [(root, layer_value) for root, _ in layer_items]
+    if layer_override is not None:
+        layer_items = layer_override
+    tree = tree_override if tree_override is not None else _v2_tree(entries)
+    info_rows = [(b"file tree", tree), (b"name", bb(name)), (b"piece length", bi(ps))]
+    if meta_version is not None:
+        info_rows.append((b"meta version", bi(meta_version)))
+    if private is not None:
+        info_rows.append((b"private", private))
+    info = bd(*info_rows)
+    layers = layers_raw
+    if layers is None and layers_present:
+        layers = bd(*[(r, bb(l)) for r, l in layer_items])
+    if extra:
+        info = bd(*list(info[1]) + list(extra[1]))
+    return _torrent(info, layers, announce, url_list_v, unsorted)
+
+
+def _v1_torrent(name, ps, pieces, *, length=None, files=None, private=None, meta_version=None,
+                announce=None, url_list_v=None, unsorted=False, extra=None):
+    info_rows = []
+    if files is not None:
+        info_rows.append((b"files", files))
+    if length is not None:
+        info_rows.append((b"length", length))
+    info_rows.append((b"name", bb(name)))
+    info_rows.append((b"piece length", bi(ps)))
+    info_rows.append((b"pieces", pieces))
+    if private is not None:
+        info_rows.append((b"private", private))
+    if meta_version is not None:
+        info_rows.append((b"meta version", bi(meta_version)))
+    if extra:
+        info_rows.extend(extra)
+    return _torrent(bd(*info_rows), None, announce, url_list_v, unsorted)
+
+
+def _np_bytes(total: int, ps: int) -> bytes:
+    """A `pieces` string of exactly the hash count the layout implies, so a row that is testing
+    something else is not first refused for a hash count that does not match its own file table
+    (src/core/ntx_torrent.c:204)."""
+    return b"\x5a" * (20 * ceil_div(total, ps))
+
+
+def _v1_files(entries) -> tuple:
+    """entries: a list of (path components, length, attr-or-None)."""
+    out = []
+    for comps, length, attr in entries:
+        row = [(b"length", bi(length)), (b"path", bl(*[bb(c) for c in comps]))]
+        if attr is not None:
+            row.insert(0, (b"attr", bb(attr)))
+        out.append(bd(*row))
+    return bl(*out)
+
+
+def _fixture(repo: Path, name: str) -> bytes:
+    return (repo / "test" / "vectors" / "bep52" / name / "meta.torrent").read_bytes()
+
+
+# The four divergences, in the words the rows carry.
+TORRENT_NAME_REQUIRED = ("BEP 3/BEP 52 §info dictionary list `name`; the C never asks -- tt_validate_v1"
+                         " copies it when present (src/core/ntx_torrent.c:226) and the v2 path derives"
+                         " t->name from files[0].path (:572)")
+TORRENT_V1_PATH_REFUSED = ("BEP 3 §info dictionary makes a `path` element a subdirectory name and calls a"
+                           " zero length list an error case; the C's own builder refuses empty, '.', '..',"
+                           " '/' and NUL (src/core/ntx_store.c:276-288) but only when the store opens, not"
+                           " in validate (ntx_torrent.c:172-241 reads length/files alone)")
+TORRENT_NOT_BOTH = ("BEP 3 §info dictionary: \"There is also a key `length` or a key `files`, but not both"
+                    " or neither.\" ntx_store_size_of reads `length` first and never notices the second"
+                    " (src/core/ntx_store.c:252-273)")
+TORRENT_PROPS_SIBLING = ("BEP 52 §length: a properties dict \"must not have any sibling entries\"; the C"
+                         " reads `length` and `pieces root` and ignores any third key"
+                         " (src/core/ntx_torrent_v2.c:69-77)")
+TORRENT_LAYERS_ABSENT = ("BEP 52 §piece layers: \"A torrent is not valid if this field is absent\"; the C"
+                         " accepts the info without them because ut_metadata never carries them"
+                         " (src/core/ntx_torrent.c:505-518, test/t_bep52_meta.c:295 nolayers-accept)")
+TORRENT_LAYERS_UNVERIFIED = ("named ceiling: this validator checks the layer's shape and 1:1"
+                             " correspondence (BEP 52 §piece layers) but not that its hashes build the root --"
+                             " that is ntx_merkle_root_from_layer (src/core/ntx_torrent_v2_layers.c:44), which"
+                             " is Task 10's crate")
+TORRENT_PIECES_IGNORED = ("BEP 3 §info dictionary: \"``pieces`` maps to a string whose length is a multiple"
+                          " of 20\". A torrent carrying it claims the hybrid format, so the rule binds; the C"
+                          " reads a `pieces` it dislikes as no `pieces` at all (src/core/ntx_torrent.c:496)")
+TORRENT_CAP_FILES = ("contract-sourced: NTX_TORRENT_MAX_FILES_V2 is 64 (src/core/ntx_torrent_v2.h:9), a"
+                     " fixed array, not a limit in BEP 52")
+TORRENT_CAP_PATH = ("contract-sourced: ntx_v2_file's path is char[768] (src/core/ntx_torrent_v2.h:13), a"
+                    " buffer, not a limit in BEP 52")
+
+
+def torrent_rows(repo: Path) -> list[TorrentRow]:
+    """Every metainfo this family asks about, each with where its bytes came from.
+
+    The four `fixture-*` rows are the tree's own BEP 52 fixtures. The `v1-*` rows are the cases
+    test/t_torrent.c:37-40 and test/t_torrent_hostile.c:58-108 build, plus the brief's boundaries.
+    The `v2-*` rows are the boundary set the brief names (piece length 0/16383/16384/24576 and the
+    64 MiB ceiling, `pieces` not a multiple of 20, path components `.`/`..`//`/empty-as-properties-key/
+    NUL, negative and huge lengths, padding, `private` present and absent, `meta version` absent/2/3,
+    `piece layers` absent/malformed/present-but-unverified), built as real torrents whose layers the
+    C's own merkle check agrees with."""
+    rows: list[TorrentRow] = []
+
+    def add(name: str, data: bytes, origin: str, divergence: str = "") -> None:
+        rows.append(TorrentRow(name=name, origin=origin, data=data,
+                              value=py_torrent_fold(data), c_divergence=divergence))
+
+    # --- the fixtures, as the tree wrote them ---
+    for fx, note in (("single_16k", "test/t_bep52_meta.c:143 single-set"),
+                     ("multi_v2", "test/t_bep52_meta.c:177 multi-set"),
+                     ("hybrid_ok", "test/t_bep52_meta.c:216 hybrid-set"),
+                     ("hybrid_bad_order", "test/t_bep52_meta.c:246 bad-order-reject")):
+        add(f"fixture-{fx}", _fixture(repo, fx), note)
+
+    # --- v1, as test/t_torrent.c and test/t_torrent_hostile.c build them ---
+    PS = 16384
+    ok_pieces = bb(_np_bytes(100000, PS))   # the count its own layout implies, so every row
+    #                                       # tests the rule it names and not the hash-count check
+    add("v1-ok",
+        _v1_torrent(b"test", PS, ok_pieces, length=bi(100000)),
+        "test/t_torrent.c:37-40 baseline info dict")
+    add("v1-unsorted-keys",
+        _v1_torrent(b"test", PS, ok_pieces, length=bi(100000), unsorted=True),
+        "test/t_torrent.c:37 the driver's own unsorted key order -- plan Review Focus 7: the parse"
+        " accepts it, dict_sorted refuses it, validate is neither")
+    add("v1-few-hashes",
+        _v1_torrent(b"few", PS, bb(b"\x5a" * 20), length=bi(100000)),
+        "test/t_torrent_hostile.c:64 too-few-piece-hashes-rejected")
+    add("v1-many-hashes",
+        _v1_torrent(b"many", PS, bb(b"\x5a" * 400), length=bi(100000)),
+        "test/t_torrent_hostile.c:67 too-many-piece-hashes-rejected")
+    add("v1-piece-length-truncating",
+        _v1_torrent(b"trunc", 4294983680, ok_pieces, length=bi(100000)),
+        "test/t_torrent_hostile.c:70 piece-length-truncating-rejected")
+    add("v1-piece-length-2gib",
+        _v1_torrent(b"big", 2147483648, bb(b"\x5a" * 20), length=bi(100000)),
+        "test/t_torrent_hostile.c:73 piece-length-2GiB-rejected")
+    add("v1-piece-length-2pow32",
+        _v1_torrent(b"two32", 4294967296, bb(b"\x5a" * 20), length=bi(100000)),
+        "test/t_torrent_hostile.c:85 the 2^32 row of its piece-length table")
+    add("v1-piece-length-0",
+        _v1_torrent(b"zero", 0, bb(b"\x5a" * 20), length=bi(100000)),
+        "brief: piece_length = 0")
+    add("v1-pieces-21",
+        _v1_torrent(b"p21", PS, bb(b"\x5a" * 21), length=bi(100000)),
+        "brief: pieces not a multiple of 20")
+    add("v1-pieces-empty",
+        _v1_torrent(b"p0", PS, bb(b""), length=bi(100000)),
+        "src/core/ntx_torrent.c:192 refuses an empty hash list")
+    add("v1-empty-name",
+        _v1_torrent(b"", PS, ok_pieces, length=bi(100000)),
+        "brief: empty name", TORRENT_V1_PATH_REFUSED)
+    add("v1-name-absent",
+        _torrent(bd((b"length", bi(100000)), (b"piece length", bi(PS)), (b"pieces", ok_pieces))),
+        "brief: empty name", TORRENT_NAME_REQUIRED)
+    add("v1-name-not-bytes",
+        _torrent(bd((b"length", bi(100000)), (b"name", bi(7)), (b"piece length", bi(PS)),
+                    (b"pieces", ok_pieces))),
+        "brief: empty name", TORRENT_NAME_REQUIRED)
+    add("v1-both-length-and-files",
+        _v1_torrent(b"both", PS, ok_pieces, length=bi(100000),
+                    files=_v1_files([((b"a",), 100000, None)])),
+        "brief: negative length / both keys", TORRENT_NOT_BOTH)
+    add("v1-neither-length-nor-files",
+        _v1_torrent(b"neither", PS, ok_pieces),
+        "brief: negative length -- BEP 3 \"but not both or neither\"")
+    add("v1-negative-length",
+        _v1_torrent(b"neg", PS, bb(b"\x5a" * 20), length=bi(-1)),
+        "brief: negative length")
+    add("v1-zero-length-file",
+        _v1_torrent(b"zero", PS, bb(b"\x5a" * 20), length=bi(0)),
+        "src/core/ntx_store.c:268 refuses a total of nothing")
+    add("v1-files-empty-list",
+        _v1_torrent(b"none", PS, bb(b"\x5a" * 20), files=bl()),
+        "brief: huge length x count overflow -- the empty end of it")
+    add("v1-file-negative-length",
+        _v1_torrent(b"neg", PS, bb(b"\x5a" * 20),
+                    files=_v1_files([((b"a",), -1, None)])),
+        "brief: negative length")
+    add("v1-sum-wrap",
+        _v1_torrent(b"wrap", PS, bb(b"\x5a" * 20),
+                    files=_v1_files([((b"a",), 9223372036854775807, None),
+                                     ((b"b",), 9223372036854775807, None),
+                                     ((b"c",), 4, None)])),
+        "test/t_torrent_hostile.c:79 file-length-sum-wrap-rejected")
+    add("v1-path-empty-component",
+        _v1_torrent(b"empty", PS, bb(_np_bytes(100000, PS)),
+                    files=_v1_files([((b"a", b""), 100000, None)])),
+        "brief: path component \"\"", TORRENT_V1_PATH_REFUSED)
+    add("v1-path-dot",
+        _v1_torrent(b"dot", PS, bb(_np_bytes(100000, PS)),
+                  files=_v1_files([((b".",), 100000, None)])),
+        "brief: path component \".\"", TORRENT_V1_PATH_REFUSED)
+    add("v1-path-dotdot",
+        _v1_torrent(b"dotdot", PS, bb(_np_bytes(100000, PS)),
+                    files=_v1_files([((b"..",), 100000, None)])),
+        "brief: path component \"..\"", TORRENT_V1_PATH_REFUSED)
+    add("v1-path-slash",
+        _v1_torrent(b"slash", PS, bb(_np_bytes(100000, PS)),
+                    files=_v1_files([((b"a/b",), 100000, None)])),
+        "brief: path component containing /", TORRENT_V1_PATH_REFUSED)
+    add("v1-path-empty-list",
+        _v1_torrent(b"nopath", PS, bb(_np_bytes(100000, PS)),
+                   files=_v1_files([((), 100000, None)])),
+        "brief: path component \"\"", TORRENT_V1_PATH_REFUSED)
+    add("v1-path-not-bytes",
+        _torrent(bd((b"files", bl(bd((b"length", bi(100000)), (b"path", bl(bi(5)))))),
+                    (b"name", bb(b"x")), (b"piece length", bi(PS)), (b"pieces", ok_pieces))),
+        "brief: path component \"\"", TORRENT_V1_PATH_REFUSED)
+    add("v1-name-dot",
+        _v1_torrent(b"..", PS, bb(_np_bytes(100000, PS)), length=bi(100000)),
+        "brief: path component \"..\"", TORRENT_V1_PATH_REFUSED)
+    add("v1-padding-attr",
+        _v1_torrent(b"pad", PS, bb(_np_bytes(101000, PS)),
+                  files=_v1_files([((b"real.bin",), 100000, None),
+                                   ((b".pad", b"1000"), 1000, b"p")])),
+        "brief: padding file -- BEP 47 §Padding files"
+        " (`attr` \"p = padding file\")")
+    add("v1-padding-path",
+        _v1_torrent(b"pad2", PS, bb(_np_bytes(96384, PS)),
+                   files=_v1_files([((b"real.bin",), 90000, None),
+                                    ((b".pad", b"6384"), 6384, None)])),
+        "brief: padding file -- BEP 47's recommended path [\".pad\", \"N\"]")
+    for label, pv, want in (("1", bi(1), True), ("7", bi(7), True), ("0", bi(0), False),
+                            ("string", bb(b"1"), False)):
+        add(f"v1-private-{label}",
+            _v1_torrent(b"priv", PS, ok_pieces, length=bi(100000), private=pv),
+            "test/t_torrent_validate.c:213-216 the private table")
+    add("v1-private-absent",
+        _v1_torrent(b"pub", PS, ok_pieces, length=bi(100000)),
+        "test/t_torrent_validate.c:205 validate-no-private-key-public")
+    add("v1-announce",
+        _v1_torrent(b"ann", PS, ok_pieces, length=bi(100000), announce=b"http://t/announce"),
+        "brief: private present/absent -- the whole dict's other two fields")
+    # `webseeds` is not in the projection, so the C has no leg on these two rows at all: no
+    # function in src/ reads `url-list` (grep: src/ names `announce`, never `url-list`), which the
+    # family's notes say once. The value still has to be the one BEP 19 §Metadata Extension gives.
+    add("v1-url-list-list",
+        _v1_torrent(b"ws", PS, ok_pieces, length=bi(100000),
+                    url_list_v=bl(bb(b"http://a/x"), bi(9), bb(b"http://b/y"))),
+        "brief: BEP 19 web seeds, list form, with a non-string element to skip")
+    add("v1-url-list-string",
+        _v1_torrent(b"ws1", PS, ok_pieces, length=bi(100000), url_list_v=bb(b"http://m/pub/")),
+        "brief: BEP 19 web seeds, the bare-string form the BEP's own example uses")
+    add("v1-total-length",
+        _v1_torrent(b"tot", PS, bb(b"\x5a" * 140),
+                    files=_v1_files([((b"d", b"a.bin"), 40000, None),
+                                     ((b"d", b"b.bin"), 60000, None)])),
+        "brief: huge length x count overflow -- the fitting end of it")
+
+    # --- v2 ---
+    add("v2-single-ok",
+        _v2_torrent(b"one", 16384, [(("single",), 40000)]),
+        "brief: v2-only, piece_length 16384 -- test/t_bep52_meta.c:143")
+    add("v2-piece-length-0",
+        _v2_torrent(b"zero", 0, [(("a",), 40000)]),
+        "brief: piece_length = 0 -- BEP 52 \"at least 16KiB\"")
+    add("v2-piece-length-16383",
+        _v2_torrent(b"low", 16383, [(("a",), 40000)]),
+        "brief: boundary 16383 -- BEP 52 \"at least 16KiB\"")
+    add("v2-piece-length-24576",
+        _v2_torrent(b"npow", 24576, [(("a",), 40000)]),
+        "brief: boundary 24576 -- BEP 52 \"must be a power of two\"; src/core/ntx_torrent.c:475")
+    add("v2-piece-length-2pow26",
+        _v2_torrent(b"cap", 2 ** 26, [(("a",), 40000)]),
+        "brief: boundary 16384*2^k -- NTX_TORRENT_MAX_PIECE_LEN is 64 MiB"
+        " (src/core/ntx_torrent.h:12)")
+    add("v2-piece-length-2pow27",
+        _v2_torrent(b"over", 2 ** 27, [(("a",), 40000)]),
+        "brief: boundary 16384*2^k -- over NTX_TORRENT_MAX_PIECE_LEN")
+    add("v2-piece-length-not-pow2",
+        _v2_torrent(b"np2", 49152, [(("a",), 40000)]),
+        "brief: boundary -- BEP 52 \"must be a power of two\"")
+    add("v2-no-file-tree",
+        _torrent(bd((b"name", bb(b"t")), (b"piece length", bi(16384)), (b"meta version", bi(2)))),
+        "brief: v2-only -- BEP 52 §file tree")
+    add("v2-file-tree-empty",
+        _v2_torrent(b"empty", 16384, [], tree_override=bd()),
+        "src/core/ntx_torrent_v2.c:131 refuses an empty tree")
+    add("v2-file-tree-not-dict",
+        _v2_torrent(b"str", 16384, [], tree_override=bb(b"x")),
+        "brief: v2-only -- BEP 52 §file tree \"A tree of dictionaries\"")
+    add("v2-root-is-file",
+        _v2_torrent(b"root", 16384, [],
+                    tree_override=_v2_node((b"", _v2_props(100, b"\x11" * 32)))),
+        "brief: path component empty-as-properties-key -- BEP 52 §file tree refuses a zero-length"
+        " key at the root whose dict carries a length")
+    add("v2-root-empty-key-no-length",
+        _v2_torrent(b"roote", 16384, [], tree_override=_v2_node((b"", bd()))),
+        "brief: path component empty-as-properties-key -- the C refuses any empty key at the root"
+        " (src/core/ntx_torrent_v2.c:133)")
+    add("v2-file-node-sibling",
+        _v2_torrent(b"sib", 16384, [],
+                    tree_override=_v2_node((b"a", _v2_leaf(0, siblings=((b"b", bd()),)))),
+        ),
+        "src/core/ntx_torrent_v2.c:66 refuses a file node with a sibling")
+    add("v2-props-sibling-key",
+        _v2_torrent(b"junk", 16384, [],
+                    tree_override=_v2_node((b"a", _v2_leaf(0, extra=((b"junk", bi(1)),))))),
+        "brief: v2-only", TORRENT_PROPS_SIBLING)
+    add("v2-props-missing-length",
+        _v2_torrent(b"nolen", 16384, [], tree_override=_v2_node((b"a", _v2_leaf()))),
+        "brief: v2-only -- BEP 52 §length")
+    add("v2-props-negative-length",
+        _v2_torrent(b"neg", 16384, [],
+                    tree_override=_v2_node((b"a", _v2_leaf(-1)))),
+        "brief: negative length -- src/core/ntx_torrent_v2.c:70")
+    add("v2-props-length-string",
+        _v2_torrent(b"ls", 16384, [],
+                    tree_override=_v2_node((b"a", _v2_leaf(extra=((b"length", bb(b"10")),))))),
+        "brief: negative length -- src/core/ntx_torrent_v2.c:70 wants an integer")
+    add("v2-empty-file-no-root",
+        _v2_torrent(b"zero", 16384, [(("e",), 0)]),
+        "brief: v2-only -- BEP 52 §pieces root is for non-empty files")
+    add("v2-empty-file-with-root",
+        _v2_torrent(b"zeror", 16384, [],
+                    tree_override=_v2_node((b"e", _v2_leaf(0, b"\x22" * 32)))),
+        "brief: v2-only -- src/core/ntx_torrent_v2.c:75-77")
+    add("v2-file-no-root",
+        _v2_torrent(b"nr", 16384, [], tree_override=_v2_node((b"e", _v2_leaf(10)))),
+        "brief: v2-only -- BEP 52 §pieces root")
+    add("v2-root-31",
+        _v2_torrent(b"r31", 16384, [],
+                    tree_override=_v2_node((b"e", _v2_leaf(10, b"\x33" * 31)))),
+        "brief: v2-only -- BEP 52 §pieces root is 32 bytes")
+    add("v2-dir-dot",
+        _v2_torrent(b"dot", 16384, [((".", b"a"), 100)]),
+        "brief: path component \".\" -- BEP 52 §file tree \"path components exactly matching '.' and"
+        " '..' must be sanitized\", sanitized to the C's \"_\" (src/core/ntx_torrent_v2.c:34-37)")
+    add("v2-dir-dotdot",
+        _v2_torrent(b"dotdot", 16384, [((".." , b"a"), 100)]),
+        "brief: path component \"..\" -- sanitized to the C's \"__\""
+        " (src/core/ntx_torrent_v2.c:38-42)")
+    add("v2-file-key-slash",
+        _v2_torrent(b"slash", 16384, [(("a/b",), 100)]),
+        "brief: path component containing / -- the C replaces it with '_'"
+        " (src/core/ntx_torrent_v2.c:44-45)")
+    add("v2-dir-empty-name",
+        _v2_torrent(b"emptydir", 16384, [(("", b"a"), 100)]),
+        "brief: path component \"\" on the v2 side -- the C joins an empty component into nothing"
+        " (src/core/ntx_torrent_v2.c:117-122)")
+    add("v2-key-nul",
+        _v2_torrent(b"nul", 16384, [(("a\x00b",), 100)]),
+        "brief: path component NUL -- src/core/ntx_torrent_v2.c:112")
+    add("v2-dir-value-string",
+        _v2_torrent(b"vs", 16384, [], tree_override=_v2_node((b"a", bb(b"x")))),
+        "brief: v2-only -- src/core/ntx_torrent_v2.c:116")
+    add("v2-nested-ok",
+        _v2_torrent(b"nest", 16384, [(("dir", "sub", "a.dat"), 50000),
+                                     (("dir", "b.dat"), 1000)]),
+        "brief: v2-only -- BEP 52 §File tree layout's nested example")
+    add("v2-rootless-multi",
+        _v2_torrent(b"rootless", 16384, [(("a.txt",), 100), (("b.txt",), 200)]),
+        "brief: v2-only -- BEP 52 §Interpreting paths' \"a rootless multifile torrent\"")
+    add("v2-many-files",
+        _v2_torrent(b"many", 2 ** 20, [(("f%03d" % i,), 100) for i in range(65)]),
+        "brief: v2-only", TORRENT_CAP_FILES)
+    add("v2-long-path",
+        _v2_torrent(b"long", 2 ** 20, [(("d" * 700, "e" * 100), 100)]),
+        "brief: v2-only", TORRENT_CAP_PATH)
+    # Both refuse, the C because its piece bookkeeping is uint32_t and refuses what would wrap it
+    # (src/core/ntx_torrent_v2.c:86), this validator because BEP 52 owes a `piece layers` entry to a
+    # file larger than a piece and the row carries none. No label: the verdict is the same.
+    add("v2-huge-file-length",
+        _v2_torrent(b"huge", 16384, [(("a",), 4611686018427387904)], layers_present=False),
+        "test/t_torrent_hostile.c:88 the 2^62 row")
+    add("v2-intmax-file-length",
+        _v2_torrent(b"intmax", 16384, [(("a",), 9223372036854775807)], layers_present=False),
+        "test/t_torrent_hostile.c:89 the INT64_MAX row")
+    add("v2-meta-version-3",
+        _v2_torrent(b"new", 16384, [(("a",), 100)], meta_version=3),
+        "brief: meta version 3 -- BEP 52 §meta version \"Implementations must check this field first"
+        " and indicate that a torrent is of a newer version than they can handle\";"
+        " src/core/ntx_torrent_meta.c:28")
+    add("v2-meta-version-1",
+        _v2_torrent(b"mv1", 16384, [(("a",), 100)], meta_version=1),
+        "brief: meta version absent/2/3 -- BEP 52: \"Version 1 is not assigned to avoid confusion with"
+        " BEP3\"; the C's `mv = 0` default (src/core/ntx_torrent_meta.c:21-33) dispatches it as v1")
+    add("v2-meta-version-0",
+        _v2_torrent(b"mv0", 16384, [(("a",), 100)], meta_version=0),
+        "brief: meta version absent/2/3 -- the same default")
+    add("v2-meta-version-string",
+        _v2_torrent(b"mvs", 16384, [(("a",), 100)], extra=bd((b"meta version", bb(b"2")))),
+        "brief: meta version absent/2/3 -- src/core/ntx_torrent_meta.c:24-27")
+    add("v1-meta-version-1",
+        _v1_torrent(b"mv1", PS, ok_pieces, length=bi(100000), meta_version=1),
+        "brief: meta version absent/2/3 -- the C's default reads it as v1"
+        " (src/core/ntx_torrent_meta.c:32)")
+    add("v2-meta-version-absent",
+        _v2_torrent(b"mva", 16384, [(("a",), 100)], meta_version=None),
+        "brief: meta version absent -- it means BEP 3's format, and this info dict is not one")
+    add("v2-private-1",
+        _v2_torrent(b"priv", 16384, [(("a",), 100)], private=bi(1)),
+        "brief: private present -- BEP 27 \"private=1\"")
+    add("v2-private-string",
+        _v2_torrent(b"privs", 16384, [(("a",), 100)], private=bb(b"1")),
+        "brief: private present -- src/core/ntx_torrent.c:167-170 wants an integer")
+    add("v2-layers-absent",
+        _v2_torrent(b"nolayers", 16384, [(("a",), 40000)], layers_present=False),
+        "test/t_bep52_meta.c:295 nolayers-accept", TORRENT_LAYERS_ABSENT)
+    add("v2-layers-not-dict",
+        _v2_torrent(b"ld", 16384, [(("a",), 40000)], layers_raw=bb(b"x")),
+        "brief: piece layers malformed -- BEP 52 §piece layers \"A dictionary of strings\";"
+        " src/core/ntx_torrent.c:676 refuses a layers value that is not a dict")
+    add("v2-layers-missing-entry",
+        _v2_torrent(b"lmiss", 16384, [(("a",), 40000)], layer_override=[]),
+        "brief: piece layers malformed -- BEP 52 \"For each file ... that is larger than the piece size"
+        " it contains one string value\"")
+    add("v2-layers-extra-key",
+        _v2_torrent(b"lextra", 16384, [(("a",), 40000)],
+                    layer_override=[(b"\x77" * 32, b"\x88" * 96), (b"\x99" * 32, b"\x88" * 96)]),
+        "brief: piece layers malformed -- src/core/ntx_torrent_v2_layers.c:40")
+    add("v2-layers-key-31",
+        _v2_torrent(b"lkey", 16384, [(("a",), 40000)],
+                    layer_override=[(b"\x77" * 31, b"\x88" * 96)]),
+        "brief: piece layers malformed -- src/core/ntx_torrent_v2_layers.c:32")
+    add("v2-layers-value-not-mult-32",
+        _v2_torrent(b"lval", 16384, [(("a",), 40000)],
+                    layer_override=[(b"\x77" * 32, b"\x88" * 95)]),
+        "brief: piece layers malformed -- BEP 52 \"concatenated hashes\"; :42")
+    add("v2-layers-value-wrong-count",
+        _v2_torrent(b"lcount", 16384, [(("a",), 40000)],
+                    layer_override=[(b"\x77" * 32, b"\x88" * 64)]),
+        "brief: piece layers malformed -- src/core/ntx_torrent_v2_layers.c:42")
+    add("v2-layers-for-small-file",
+        _v2_torrent(b"lsml", 16384, [(("a",), 100)], layer_override=[(b"\x77" * 32, b"\x88" * 32)]),
+        "brief: piece layers malformed -- src/core/ntx_torrent_v2_layers.c:40 rejects a root of a file"
+        " that is no larger than a piece")
+    add("v2-layers-two-files-one-missing",
+        _v2_torrent(b"ltwo", 16384, [(("a",), 40000), (("b",), 40000)],
+                    layer_override=[(b"\x77" * 32, b"\x88" * 96)]),
+        "brief: piece layers malformed -- the second half of the 1:1 rule, :49-67")
+    add("v2-single-piece-no-layer",
+        _v2_torrent(b"onepiece", 16384, [(("a",), 100)]),
+        "brief: piece layers present -- no file is larger than a piece, so BEP 52 owes no entry")
+    add("v2-layers-unverified",
+        _v2_torrent(b"unver", 16384, [(("a",), 40000)], layer_value=b"\xbb" * 96),
+        "brief: piece layers present-but-unverified", TORRENT_LAYERS_UNVERIFIED)
+    add("v2-hybrid-pieces-21",
+        _v2_torrent(b"h21", 16384, [(("a",), 40000)],
+                    extra=bd((b"pieces", bb(b"\x5a" * 21)))),
+        "brief: pieces not a multiple of 20", TORRENT_PIECES_IGNORED)
+    return rows
+
+
+# --- emitting -----------------------------------------------------------------
+
+def torrent_case(r: TorrentRow) -> tuple[str, str]:
+    """One `TorrentKat` and the comment naming where its bytes came from and what each opinion said."""
+    m = r.value
+    files = ""
+    if m is not None:
+        files = ", ".join(
+            "TorrentFile { path: &["
+            + ", ".join(byte_literal(c, " ") for c in f.path)
+            + f"], length: {f.length}, has_root: {'true' if f.root else 'false'},"
+            f" root: {byte_literal(f.root or b'', ' ')} }}"
+            for f in m.files)
+        total = sum_lengths(m.files) or 0
+        np = np_total(m.files, m.piece_length) if m.meta_version == 2 else len(m.pieces or b"") // 20
+        body = (
+            "TorrentKat {\n"
+            f"        name: {byte_literal(r.name.encode(), '        ')},\n"
+            f"        torrent: {byte_literal(r.data, '        ')},\n"
+            "        accept: true,\n"
+            f"        meta_name: {byte_literal(m.name, '        ')},\n"
+            f"        piece_length: {m.piece_length},\n"
+            f"        has_pieces: {'true' if m.pieces is not None else 'false'},\n"
+            f"        pieces: {byte_literal(m.pieces or b'', '        ')},\n"
+            f"        has_root: {'true' if m.tree_root else 'false'},\n"
+            f"        tree_root: {byte_literal(m.tree_root or b'', '        ')},\n"
+            f"        files: &[{files}],\n"
+            f"        private: {'true' if m.private else 'false'},\n"
+            f"        has_announce: {'true' if m.announce is not None else 'false'},\n"
+            f"        announce: {byte_literal(m.announce or b'', '        ')},\n"
+            "        webseeds: &["
+            + ", ".join(byte_literal(w, " ") for w in m.webseeds) + "],\n"
+            f"        total: {total},\n"
+            f"        np: {np},\n"
+            f"        c_divergence: {byte_literal(r.c_divergence.encode(), '        ')},\n"
+            "    }"
+        )
+    else:
+        body = (
+            "TorrentKat {\n"
+            f"        name: {byte_literal(r.name.encode(), '        ')},\n"
+            f"        torrent: {byte_literal(r.data, '        ')},\n"
+            "        accept: false,\n"
+            "        meta_name: &[],\n"
+            "        piece_length: 0,\n"
+            "        has_pieces: false,\n"
+            "        pieces: &[],\n"
+            "        has_root: false,\n"
+            "        tree_root: &[],\n"
+            "        files: &[],\n"
+            "        private: false,\n"
+            "        has_announce: false,\n"
+            "        announce: &[],\n"
+            "        webseeds: &[],\n"
+            "        total: 0,\n"
+            "        np: 0,\n"
+            f"        c_divergence: {byte_literal(r.c_divergence.encode(), '        ')},\n"
+            "    }"
+        )
+    label = f"{r.name} -- {r.origin} -- c {'ok' if r.c_line.startswith('ok') else r.c_line}"
+    if r.c_divergence:
+        label += f" -- {r.c_divergence}"
+    return label, body
+
+
+TORRENT_SOURCES = [
+    "test/vectors/bep52/{single_16k,multi_v2,hybrid_ok,hybrid_bad_order}/meta.torrent",
+    "test/t_torrent.c, test/t_torrent_validate.c, test/t_torrent_hostile.c, test/t_bep52_meta.c",
+    "src/core/ntx_torrent.c, src/core/ntx_torrent_v2.c, src/core/ntx_torrent_v2_layers.c,"
+    " src/core/ntx_torrent_meta.c, src/core/ntx_store.c",
+    "BEP 3 (bittorrent.org/beps/bep_0003.html) §info dictionary",
+    "BEP 27 (bittorrent.org/beps/bep_0027.html) §private torrents",
+    "BEP 47 (bittorrent.org/beps/bep_0047.html) §attr, §Padding files",
+    "BEP 52 (bittorrent.org/beps/bep_0052.html) §metainfo files, §info dictionary, §file tree,"
+    " §File tree layout, §infohash, §Upgrade Path",
+    "BEP 19 (bittorrent.org/beps/bep_0019.html) §Metadata Extension, for url-list only",
+]
+
+TORRENT_NOTES = [
+    "one row per metainfo: the verdict and every field of the TorrentMeta the spec owes, plus",
+    "total_length and num_pieces. Three sources per row: the compiled C probe, this tool's BEP",
+    "reader (py_torrent), and its transcription of the rules as folds behind the spec's own gate",
+    "(py_torrent_fold); --check asks the probe and the fold again.",
+    "test/vectors/bencode/torrent.encoded, which the plan names, is not a metainfo: it is the",
+    "68-byte dict d8:filename...4:name... that test/t_bencode.c:91 parses, with no info key at all",
+    "(its one row here is v1-name-absent's shape). The v1 rows come from the drivers that build",
+    "real ones: test/t_torrent.c:37 and test/t_torrent_hostile.c:58-108.",
+    "test/t_meta.c, also named by the plan, is the ut_metadata driver: it has no torrent-meta case",
+    "in it (it exercises ntx_ut_metadata_* over assembled pieces), so it contributes no row.",
+    "refused rows carry accept: false and no fields at all.",
+    "A row whose c_divergence is not empty is one where the C differs from the standard and the",
+    "label says why: the mandatory piece layers (the C takes them as a nullable argument), the",
+    "64-file and 768-byte buffers, the uint32 piece bookkeeping, the un-rederived layer hashes",
+    "(Task 10's crate), the v1 path refusals that live in the store's builder rather than in",
+    "validate, `name` the C never asks for, `url-list` the C never reads, and",
+    "v2_file_tree_root, which no function in src/ answers.",
+    "The one field with no C leg on any row is tree_root: BEP 52 has no aggregate over the file",
+    "tree, so the pinned TorrentMeta::v2_file_tree_root is the single-file torrent's one pieces",
+    "root (BEP 52 §Interpreting paths, §pieces root).",
+]
+
+
+def torrent_blocks(rows: list[TorrentRow]) -> list[Block]:
+    return [Block(TORRENT_ROW_STRUCT, "TorrentKat", "TORRENT_KATS", [torrent_case(r) for r in rows])]
+
+
+def extract_torrent(repo: Path) -> tuple[list[Block], list[str], list[str]]:
+    rows = torrent_rows(repo)
+    lines = cc_torrent(rows)
+    rows = [replace(row, c_line=ln) for row, ln in zip(rows, lines)]
+    for row in rows:
+        agree_torrent(row, row.c_line)
+    return torrent_blocks(rows), TORRENT_SOURCES, TORRENT_NOTES
+
+
+def torrent_text(rows: list[TorrentRow]) -> str:
+    return emit("torrent", torrent_blocks(rows), TORRENT_SOURCES, TORRENT_NOTES)
+
+
+# --- --check ------------------------------------------------------------------
+
+TORRENT_ENTRY_RE = re.compile(r"TorrentKat\s*\{(?P<body>.*?)\n    \}", re.S)
+
+
+def torrent_rows_from_rt(text: str) -> list[tuple]:
+    """The rows of the generated `TORRENT_KATS`, read back: the inverse of `torrent_case`, so
+    `--check` grades the file on disk rather than this tool's own memory."""
+    m = re.search(r"pub const TORRENT_KATS: &\[TorrentKat\] = &\[(.*?)\n\];", text, re.S)
+    if not m:
+        sys.exit("error: no TORRENT_KATS in the generated file")
+    out = []
+    for found in TORRENT_ENTRY_RE.finditer(m.group(1)):
+        body = found.group("body")
+
+        def field(name: str) -> bytes:
+            f = re.search(rf"{name}: &\[(.*?)\]", body, re.S)
+            if not f:
+                f = re.search(rf"{name}: (\[\];)", body)
+                if not f:
+                    sys.exit(f"error: no {name} in a TorrentKat")
+                return b""
+            return rt_bytes(f.group(1))
+
+        def number(name: str) -> int:
+            f = re.search(rf"{name}: (\d+)", body)
+            if not f:
+                sys.exit(f"error: no {name} in a TorrentKat")
+            return int(f.group(1))
+
+        def flag(name: str) -> bool:
+            f = re.search(rf"{name}: (true|false)", body)
+            if not f:
+                sys.exit(f"error: no {name} in a TorrentKat")
+            return f.group(1) == "true"
+
+        def file_list() -> tuple:
+            f = re.search(r"files: &\[(.*?)\],\n        private:", body, re.S)
+            if not f:
+                sys.exit("error: no files in a TorrentKat")
+            entries = re.findall(r"TorrentFile \{(?P<b>.*?)\}", f.group(1), re.S)
+            out2 = []
+            for e in entries:
+                paths = re.search(r"path: &\[(.*?)\], length:", e, re.S)
+                comps = tuple(rt_bytes(i) for i in re.findall(r"&\[(.*?)\]", paths.group(1), re.S))
+                length = int(re.search(r"length: (\d+)", e).group(1))
+                has = re.search(r"has_root: (true|false)", e).group(1) == "true"
+                root = rt_bytes(re.search(r"root: &\[(.*?)\]", e, re.S).group(1))
+                out2.append((comps, length, has, root if has else b""))
+            return tuple(out2)
+
+        def seed_list() -> tuple:
+            f = re.search(r"webseeds: &\[(.*?)\],\n        total:", body, re.S)
+            if not f:
+                sys.exit("error: no webseeds in a TorrentKat")
+            return tuple(rt_bytes(i) for i in re.findall(r"&\[(.*?)\]", f.group(1), re.S))
+
+        out.append((field("name"), field("torrent"), flag("accept"), field("meta_name"),
+                    number("piece_length"), flag("has_pieces"), field("pieces"),
+                    flag("has_root"), field("tree_root"), file_list(), flag("private"),
+                    flag("has_announce"), field("announce"), seed_list(),
+                    number("total"), number("np"), field("c_divergence")))
+    if not out:
+        sys.exit("error: no TorrentKat entries in the generated file")
+    return out
+
+
+def check_torrent(repo: Path, rt: Path) -> int:
+    """Ask the probe and the fold again, and compare the whole generated file to the one on disk: a
+    verdict, a path, a length or a root that has drifted cannot survive the byte-for-byte
+    comparison."""
+    if not rt.is_file():
+        sys.exit(f"error: {rt} missing — run without --check first")
+    text = rt.read_text(encoding="utf-8")
+    base = torrent_rows(repo)
+    lines = cc_torrent(base)
+    rows = [replace(row, c_line=ln) for row, ln in zip(base, lines)]
+    for row in rows:
+        agree_torrent(row, row.c_line)
+    fails = 0
+    again = torrent_text(rows)
+    if again != text:
+        fails += 1
+        a, b = again.splitlines(), text.splitlines()
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y:
+                print(f"FAIL {rt.name} line {i + 1}:\n  on disk  {y}\n  expected {x}")
+                break
+        if len(a) != len(b):
+            print(f"FAIL {rt.name} has {len(b)} lines, re-deriving gives {len(a)}")
+    read = torrent_rows_from_rt(text)
+    if len(read) != len(rows):
+        sys.exit(f"error: {rt.name} has {len(read)} rows, this tool derives {len(rows)}")
+    for row, got in zip(rows, read):
+        (name, data, accept, meta_name, ps, has_pieces, pieces, has_root, tree_root, files,
+         private, has_announce, announce, seeds, total, np, divergence) = got
+        if data != row.data:
+            fails += 1
+            print(f"FAIL {row.name}: the file's torrent bytes are {data.hex()}, this tool says"
+                  f" {row.data.hex()}")
+        if accept != (row.value is not None):
+            fails += 1
+            print(f"FAIL {row.name}: the file says accept={accept}, re-deriving says"
+                  f" {row.value is not None}")
+        fold = py_torrent_fold(data)
+        if py_torrent_projection(fold, data) != py_torrent_projection(row.value, data):
+            fails += 1
+            print(f"FAIL {row.name}: the fold reader says {py_torrent_projection(fold, data)!r},"
+                  f" the file says {py_torrent_projection(row.value, data)!r}")
+        if row.value is not None:
+            if (meta_name, ps, private) != (row.value.name, row.value.piece_length,
+                                            row.value.private):
+                fails += 1
+                print(f"FAIL {row.name}: name/piece length/private drifted")
+            if has_pieces != (row.value.pieces is not None) or pieces != (row.value.pieces or b""):
+                fails += 1
+                print(f"FAIL {row.name}: the pieces field drifted")
+            if has_root != (row.value.tree_root is not None) or tree_root != (row.value.tree_root
+                                                                              or b""):
+                fails += 1
+                print(f"FAIL {row.name}: the file-tree root drifted")
+            want = tuple((f.path, f.length, f.root is not None, f.root or b"")
+                         for f in row.value.files)
+            if files != want:
+                fails += 1
+                print(f"FAIL {row.name}: the file table is {files}, re-deriving says {want}")
+            if seeds != tuple(row.value.webseeds):
+                fails += 1
+                print(f"FAIL {row.name}: web seeds drifted")
+            if total != sum_lengths(row.value.files) or np != (
+                    np_total(row.value.files, ps) if row.value.meta_version == 2
+                    else len(row.value.pieces or b"") // 20):
+                fails += 1
+                print(f"FAIL {row.name}: total={total} np={np} do not follow from the file table")
+        if divergence.decode() != row.c_divergence:
+            fails += 1
+            print(f"FAIL {row.name}: the file's divergence label is {divergence!r}, this tool says"
+                  f" {row.c_divergence!r}")
+    for fx in ("single_16k", "multi_v2", "hybrid_ok", "hybrid_bad_order"):
+        want = _fixture(repo, fx)
+        if not any(r.data == want for r in rows):
+            fails += 1
+            print(f"FAIL the fixture {fx}/meta.torrent is not in {rt.name}")
+    print(f"{len(read)} rows, {fails} failure(s)")
+    return 1 if fails else 0
+
+
 FAMILIES: dict[str, Callable[[Path], Any]] = {
     "sha1": extract_sha1,
     "sha256": extract_sha256,
@@ -4293,8 +6199,9 @@ FAMILIES: dict[str, Callable[[Path], Any]] = {
     "hkdf": extract_hkdf,
     "bencode": extract_bencode,
     "magnet": extract_magnet,
-    # Tasks 9-14 add:
-    # torrent, bep52, ... — one function + one entry here, see EXTENSION POINT.
+    "torrent": extract_torrent,
+    # Tasks 10-14 add:
+    # bep52, ... — one function + one entry here, see EXTENSION POINT.
 }
 
 
@@ -4381,6 +6288,7 @@ CHECKS: dict[str, Callable[[Path, Path], int]] = {
     "hkdf": check_hkdf,
     "bencode": check_bencode,
     "magnet": check_magnet,
+    "torrent": check_torrent,
 }
 
 # --- main -------------------------------------------------------------------
