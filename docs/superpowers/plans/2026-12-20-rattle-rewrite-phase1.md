@@ -53,6 +53,8 @@ Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invarian
 - Specs cite their source: `-- BEP n §x` above each spec definition.
 - The C tree `src/` is read-only. Never edit a `.c` or `.h`.
 - Commit per task; the message states the sabotage result for that crate.
+- **Subagent idle rule (learned the expensive way, twice):** a dispatched agent's message that has no `STATUS` line and speaks in the future tense ("now I will write X") is an **idle session waiting for a reply**, not progress. The controller answers it in the same turn with a proceed instruction; leaving it costs hours of wall clock. Every dispatch therefore ends by demanding `STATUS / state / concerns` and forbidding check-ins between steps.
+- **Cite rule:** every standard or C citation is checked against the fetched text or the source file before it is written, **including a citation the controller or a reviewer supplies**. This phase has already overturned five prescriptions this way, three of them the plan's own (the magnet `btmh` "BEP 52" cite, `merkle_root`'s "odd node duplicates its right child", Task 11's "fast-extension 6/13/14") and one a controller's (rejecting `.`/`..` file-tree components, where BEP 52 requires sanitizing them).
 
 ## Review Focus
 
@@ -341,7 +343,7 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `#[total] pub fn bitfield_set(bf: &mut Vec<u8>, i: u32, on: bool) -> bool`, `bitfield_get(bf: &[u8], i: u32) -> bool`
   - specs: `specs.well_formed : Msg → Type 0` (`Piece` length matches `data`, `Request.length ≤ 16 KiB`, `Extended.ext > 0`), `specs.parse_of`.
 
-- [ ] **Step 1: specs** from the `docs/protocol.md` message table, each id cited, including fast-extension 6/13/14 with `suggest`/`allowed-fast` ignored per the doc.
+- [ ] **Step 1: specs** from the `docs/protocol.md` message table, each id cited, including the fast-extension opcodes — CORRECTED by the controller 2026-12-25 against fetched BEP 6, which the original "fast-extension 6/13/14" garbled: Have All `<op=0x0E>`=14, Have None `<op=0x0F>`=15, Suggest Piece `<op=0x0D>`=13, Reject Request `<op=0x10>`=16, Allowed Fast `<op=0x11>`=17 (id 6 is BEP 3 `request`), plus `EXT` = 20 from BEP 10 — with `suggest`/`allowed-fast` ignored per the doc. Note `src/core/ntx_session_internal.h:30-35` defines only 0-8, 14, 15, 20, so the pinned `Reject`/`AllowedFast`/`Suggest` variants have no C implementation and their rows are contract-sourced, never triple-agreeing.
 - [ ] **Step 2: contracts** — `decode_msg` is `None` iff no well-formed message starts at 0 and fits; `Some (m, n) → specs.parse_of bytes m n × n ≤ length bytes`. Round-trip lemma in `proofs/Lib.antt`.
 - [ ] **Step 3: bitfield indexing proved once here** — `bitfield_get` reads `get_or bf (i / 8) 0` shifted `7 - i % 8`; `bitfield_set`'s `ensures` says the list is `set`-updated at `i`, identical elsewhere, and returns `false` unchanged when `i ≥ length bf * 8`. Later crates reuse this.
 - [ ] **Step 4: invariants + goals**, then tests — keep-alive, `length = 2^32-1`, `piece` whose declared length disagrees with `data`, `request.length > 16 KiB`, `extended` with `ext = 0`, bitfield get/set at 0/7/8/255/256 and past the end, handshake with wrong pstr. From `test/t_wire_msgs.c`, `t_wire_full.c`, `t_session_msgs.c`.
