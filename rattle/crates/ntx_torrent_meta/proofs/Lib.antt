@@ -52,7 +52,7 @@ from Rattle.ntx_torrent_meta.contracts use
 from Rattle.ntx_torrent_meta.types use FileMeta, TorrentMeta
 
 from Rattle.ntx_torrent_meta.specs use
-    FUEL, HASH_LEN, MAX_META_VERSION, MAX_PIECE, MIN_PIECE, ROOT_LEN, SpecFile, U64_MAX, addr_end, 
+    child_ok_zero, FUEL, HASH_LEN, MAX_META_VERSION, MAX_PIECE, MIN_PIECE, ROOT_LEN, SpecFile, U64_MAX, addr_end, 
     align_go, all_digits, all_path_one, any_row, attr_p, big_count, byte_rows, bytes_of, ceil_div, 
     ceil_total, clean_key, components_ok, dir_ok, drop_empty, drop_padding, end_go, entries_ok, 
     entry_len, every_big, every_child_ok, every_row_ok, file_eqb, file_eqb2, file_metas_of, files_eqb, 
@@ -630,10 +630,6 @@ entries_ok-cong rows (g ∷ xs) (f ∷ ys) ps pr =
   grind only (step, head, len, root, h, big_count-cong _ xs ys ps t, entries_ok, row_ok,
     layer_len_ok, big_count, files_eqb, spec_eqb)
 
-pub walk_child-zero : (v : Value) (prefix : List (List ℕ)) → walk_child zero v prefix ≡ None
-unfolding walk_child
-walk_child-zero v prefix = refl
-
 pub walk_child-empty : (fuel : ℕ) (v : Value) (prefix : List (List ℕ)) →
     has_empty_key v ≡ true →
     walk_child (suc fuel) v prefix
@@ -930,12 +926,12 @@ unfolding tree_files_of tree_ok walk walk_child get lookup entries_of spec_files
 tree_files-returns known =
   let g0 : get known.args.info.now k_file_tree ≡ lookup (entries_of known.args.info.now) k_file_tree = get-lookup known.args.info.now k_file_tree in
   elim (lookup (entries_of known.args.info.now) k_file_tree)
-    [ None ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero, walk_child-empty, walk_child-dict, walk_child-other)
+    [ None ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-empty, walk_child-dict, walk_child-other)
     | Some w ↦ elim w
-        [ Bytes bs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero, walk_child-empty, walk_child-dict, walk_child-other)
-        | Int x ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero, walk_child-empty, walk_child-dict, walk_child-other)
-        | VList xs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero, walk_child-empty, walk_child-dict, walk_child-other)
-        | Dict kvs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero, walk_child-empty, walk_child-dict, walk_child-other) ] ]
+        [ Bytes bs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-empty, walk_child-dict, walk_child-other)
+        | Int x ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-empty, walk_child-dict, walk_child-other)
+        | VList xs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-empty, walk_child-dict, walk_child-other)
+        | Dict kvs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-empty, walk_child-dict, walk_child-other) ] ]
 
 pub tree_root-returns {𝓁} : tree_root-returns-goal {𝓁}
 unfolding tree_root_of tree_files_of tree_ok walk FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk_child webseeds_of
@@ -943,16 +939,16 @@ tree_root-returns known =
   let g0 : get known.args.info.now k_file_tree ≡ lookup (entries_of known.args.info.now) k_file_tree =
     get-lookup known.args.info.now k_file_tree in
   elim (lookup (entries_of known.args.info.now) k_file_tree)
-    [ None ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero,
+    [ None ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict,
               walk_child-empty, walk_child-dict, walk_child-other)
     | Some w ↦ elim w
-        [ Bytes bs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero,
+        [ Bytes bs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict,
                     walk_child-empty, walk_child-dict, walk_child-other)
-        | Int x ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero,
+        | Int x ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict,
                     walk_child-empty, walk_child-dict, walk_child-other)
-        | VList xs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero,
+        | VList xs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict,
                     walk_child-empty, walk_child-dict, walk_child-other)
-        | Dict kvs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict, walk_child-zero,
+        | Dict kvs ↦ grind only (g0, known, walk-zero, walk-none, walk-not-dict,
                     walk_child-empty, walk_child-dict, walk_child-other) ] ]
 
 pub sum_lengths-loop-i-preserved {𝓁} : sum_lengths-loop-i-preserved-goal {𝓁}
@@ -1127,7 +1123,7 @@ v1_body-returns-else-v1_table known =
 pub validate-returns-else-files_of-clause-none {𝓁} : validate-returns-else-files_of-clause-none-goal {𝓁}
 unfolding tree_files_of tree_ok walk rows_go walk_child tree_child_ok leaf_ok get lookup entries_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta webseeds_of
 validate-returns-else-files_of-clause-none known =
-  grind (known, walk-zero, walk-none, walk-not-dict, walk_child-zero, walk_child-empty, walk_child-dict, walk_child-other)
+  grind (known, walk-zero, walk-none, walk-not-dict, walk_child-empty, walk_child-dict, walk_child-other)
 
 pub num_pieces-loop-i-preserved {𝓁} : num_pieces-loop-i-preserved-goal {𝓁}
 num_pieces-loop-i-preserved known =
@@ -1141,10 +1137,17 @@ num_pieces-loop-i-preserved known =
 
 -- ---- `dir_ok`'s fuel, and the one thing its contract cannot say -------------------------------
 --
--- `every_row_ok` is `every_child_ok` shifted by one fuel: the walk asks every child at the fuel it was
--- handed, where `every_child_ok f` asks each child at `f - 1`. That is the direction the loop invariant
--- of `dir_ok` uses, and these are the two facts that show the shift is real rather than cosmetic:
--- `tree_child_ok` really does get stricter as the fuel falls, and `dir_ok`'s own clause falls by two.
+-- ---- `dir_ok`'s fuel, and what the leaf does at the bottom of it ------------------------------------
+--
+-- The fuel is a totality device: `walk_node` (src/core/ntx_torrent_v2.c:107-125), which is the C's
+-- `dir_ok`/`child_ok`/`walk_child` all at once, carries no depth argument at all. So a zero clause of the
+-- spec has to say what the C and the code both do at the bottom, and for a leaf that is not "refuse":
+-- `child_ok` asks `leaf_ok` whatever the fuel, and `walk_child_into` pushes whatever the fuel. These are
+-- the facts that pin it, so a later edit cannot quietly restore a zero clause that refuses a leaf.
+--
+-- `every_row_ok` is `every_child_ok` shifted by one fuel, which is the direction `dir_ok`'s loop invariant
+-- needs: the walk asks every child at the fuel it was handed, where `every_child_ok (suc f)` asks each
+-- child at `f`.
 
 pub every_row_ok-every_child_ok : (fuel : ℕ) (xs : List (List ℕ × Value)) →
     every_row_ok fuel xs ≡ every_child_ok (suc fuel) xs
@@ -1154,7 +1157,7 @@ every_row_ok-every_child_ok fuel ((k , v) ∷ rest) = grind (every_row_ok-every_
 
 -- A file's dictionary in the shape BEP 52 §length gives it: the one zero-length key, whose value is a
 -- properties dictionary holding §length = 0 and no `pieces root`, which is what §pieces root asks of a
--- zero-length file. `leaf_ok` accepts it, so `tree_child_ok` accepts it at any non-zero fuel.
+-- zero-length file.
 abbrev leaf-of : Value
 leaf-of = Dict (dict_of [ ([] , Dict (dict_of [ (k_length , Int (pos zero)) ])) ])
 
@@ -1164,25 +1167,37 @@ leaf-of-ok = refl
 pub tree_child_ok-leaf-of-at-one : tree_child_ok (suc zero) leaf-of ≡ true
 tree_child_ok-leaf-of-at-one = refl
 
-pub tree_child_ok-leaf-of-at-none : tree_child_ok zero leaf-of ≡ false
+pub tree_child_ok-leaf-of-at-none : tree_child_ok zero leaf-of ≡ true
 tree_child_ok-leaf-of-at-none = refl
 
--- The row a directory of one file is: a name, and the file above. At fuel 2 the walk accepts it -- the key
--- has no NUL and the child passes `child_ok 1`, which is `tree_child_ok 1` -- and `specs.dir_ok 2` refuses
--- it, because `dir_ok (suc f)` asks `every_child_ok f`, which asks the child for `tree_child_ok (f - 1)`.
--- The two are one fuel apart per level of nesting, which is `dir_ok`'s contract, not this proof's claim:
--- see the report.
+pub walk_child-leaf-of-at-none : some (walk_child zero leaf-of []) ≡ true
+walk_child-leaf-of-at-none = refl
 
-pub dir_ok-two-refuses_a_one_file_tree :
-    dir_ok (suc (suc zero)) (Dict (dict_of [ ([ 1 ] , leaf-of) ])) ≡ false
-dir_ok-two-refuses_a_one_file_tree = refl
-
+-- The row a directory of one file is: a name, and the file above. `dir_ok`'s walk accepts it at fuel 2 --
+-- the key has no NUL and the child passes `child_ok 1` -- and the spec accepts it too, one fuel per level.
 pub every_row_ok-one-accepts_the_same_row : every_row_ok (suc zero) [ ([ 1 ] , leaf-of) ] ≡ true
 every_row_ok-one-accepts_the_same_row = refl
+-- ---- The two goals the crate cannot owe as written ---------------------------------------------
+--
+-- Both are declared here, and left open, because a name imported from `crate.needs` without a declaration
+-- is skipped in silence: that is how these two went unnoticed. The reason each fails is the fuel boundary,
+-- not a missing lemma. The code spends one fuel per dictionary level (`dir_ok f` asks `child_ok (f - 1)`,
+-- whose dictionary arm calls `dir_ok (f - 1)`; `walk_into f` asks `walk_child_into (f - 1)`, whose
+-- dictionary arm calls `walk_into (f - 1)`), while the spec spends two -- `dir_ok (suc f)` asks
+-- `every_child_ok f`, which asks `tree_child_ok (f - 1)`, which asks `dir_ok (f - 1)` -- because AnTT
+-- charges a strict decrease to every cross-call in a `mutual` block, and a block that splits the code's
+-- one call into three cannot spend less than three. So at the boundary the code accepts a tree the spec
+-- refuses: `dir_ok` at fuel 2 accepts `{a: {b: leaf}}`, which `specs.dir_ok 2` refuses. `walk_into` has
+-- the same shape against `specs.walk`/`specs.rows_go`. Closing these needs either a different fuel unit
+-- (three decrements' worth, with the sibling loop folded into the child's clause) or a contract that
+-- quotes a fuel the code really spends; both change the validator's depth bound, so they are upstream's
+-- call. See the report's section on the fuel boundary.
 
-pub every_child_ok-one-refuses_the_same_row :
-    every_child_ok (suc zero) [ ([ 1 ] , leaf-of) ] ≡ false
-every_child_ok-one-refuses_the_same_row = refl
+pub dir_ok-returns {𝓁} : dir_ok-returns-goal {𝓁}
+dir_ok-returns known = grind
+
+pub walk_into-loop-i-preserved {𝓁} : walk_into-loop-i-preserved-goal {𝓁}
+walk_into-loop-i-preserved known = grind
 
 pub ruleset default_tactic =
   (auto, with_elements, with_lists, with_powers, take-zero, drop-length-nil, append-nil-right,

@@ -508,19 +508,27 @@ key_ok c = not (has_byte c zero)
 -- A directory: BEP 52 §File tree layout's "A tree of dictionaries", with at least one entry -- an empty
 -- dictionary gives the walk nothing to append, so it cannot be a torrent (`v2-file-tree-empty`,
 -- `v2-dir-empty`) -- and every child a tree.
+-- What `child_ok` answers when the fuel is spent: BEP 52 §length's file is still a file at the bottom of
+-- the fuel, because the fuel only bounds the nesting of dictionaries -- `walk_node` has no depth argument
+-- either, so the only refusal available at zero is "this is a dictionary, and there is no room left".
+abbrev pub child_ok_zero : Value → Bool
+child_ok_zero v = cond (has_empty_key v) (leaf_ok v) false
+
 abbrev mutual
   pub dir_ok : ℕ → Value → Bool
   dir_ok zero _ = false
   dir_ok (suc fuel) v = is_dict v && not (nilp (get_rows v)) && every_child_ok fuel (get_rows v)
 
   pub every_child_ok : ℕ → List (List ℕ × Value) → Bool
-  every_child_ok zero _ = false
+  every_child_ok zero [] = true
+  every_child_ok zero ((k , v) ∷ rest) =
+    cond (key_ok k) (child_ok_zero v && every_child_ok zero rest) false
   every_child_ok (suc fuel) [] = true
   every_child_ok (suc fuel) ((k , v) ∷ rest) =
     cond (key_ok k) (tree_child_ok fuel v && every_child_ok (suc fuel) rest) false
 
   pub tree_child_ok : ℕ → Value → Bool
-  tree_child_ok zero _ = false
+  tree_child_ok zero v = child_ok_zero v
   tree_child_ok (suc fuel) v =
     cond (has_empty_key v) (leaf_ok v) (cond (is_dict v) (dir_ok fuel v) false)
 
@@ -584,7 +592,9 @@ abbrev mutual
           elim (rows_go fuel rest prefix) [ None ↦ None | Some later ↦ Some (here ++ later) ] ]
 
   pub walk_child : ℕ → Value → List (List ℕ) → Option (List SpecFile)
-  walk_child zero _ _ = None
+  walk_child zero v prefix =
+    cond (has_empty_key v)
+      (elim (leaf_file v prefix) [ None ↦ None | Some f ↦ Some (f ∷ []) ] ) None
   walk_child (suc fuel) v prefix =
     cond (has_empty_key v)
       (elim (leaf_file v prefix) [ None ↦ None | Some f ↦ Some (f ∷ []) ] )
