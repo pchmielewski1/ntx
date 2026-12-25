@@ -310,7 +310,7 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 - Produces:
   - `ntx_merkle::leaf(block: &[u8]) -> [u8; 32]` — SHA-256 of ≤16 KiB; past-EOF leaf is 32 zero bytes (`src/core/ntx_merkle.h`)
   - `parent(l: &[u8; 32], r: &[u8; 32]) -> [u8; 32]`
-  - `merkle_root(leaves: &[[u8; 32]]) -> [u8; 32]` — branching factor 2, odd node duplicates its right child
+  - `merkle_root(leaves: &[[u8; 32]]) -> [u8; 32]` — branching factor 2, and the tree is **zero-filled up to a power of two** before folding (CORRECTED by the controller 2026-12-25 against fetched BEP 52, which says of `pieces root`: "The remaining leaf hashes beyond the end of the file required to construct upper layers of the merkle tree are set to zero." It does NOT duplicate an odd node; the C agrees, `src/core/ntx_merkle.h:6-9` "zero-filled up to a power of two before folding". Step 7's mutant list must therefore test the zero-fill, not a duplication rule.)
   - `verify(root: &[u8; 32], index: usize, leaves: &[[u8; 32]], proof: &[[u8; 32]]) -> bool`
   - `ntx_hash_msg::{HashesReq, HashesResp}` + `decode_req`/`decode_resp`/`encode_*`
   - spec: `specs.tree_of : List (List ℕ) → List ℕ → Type 0`, `specs.path_ok`.
@@ -321,7 +321,7 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 - [ ] **Step 4: invariants** incl. `loop-*-measure` on the halving loop; prove `length halves ≡ (length leaves + 1) / 2` once as a `pub` lemma and add it to `default_tactic`.
 - [ ] **Step 5: `ntx_hash_msg`** — ids 21/22/23 per `src/core/ntx_hash_msg.h`, Task 7's decode-contract shape, `ensures` fixing `(offset, index, count)` and the hashes list.
 - [ ] **Step 6: tests** — 0/1/2/3/5/16/17 leaves, last leaf short and empty, out-of-range index ⇒ `false`, one flipped hash byte ⇒ `false`, req/resp truncations. Vectors via `gen_vectors.py bep52` from `test/t_bep52_tree.c`, `t_bep52_hash.c`, `t_bep52_layers.c`.
-- [ ] **Step 7: sabotage** — don't duplicate the odd node; hash 32 zero bytes as a short last leaf instead of hashing the data. Both must fail.
+- [ ] **Step 7: sabotage** — do the two things a self-consistent-but-wrong tree would do: (i) at the odd/padding position use the wrong leaf value, since BEP 52's padding leaves are the 32 zero bytes themselves and hashing them (sha256 of 32 zero bytes) is the plausible error, and (ii) hash 32 zero bytes as a short last leaf instead of hashing the data. Both must fail. (Revised 2026-12-25: the original wording, "don't duplicate the odd node", tests a rule BEP 52 does not state — see the Interfaces note above.)
 - [ ] **Step 8: Commit** `feat(rattle): proved BEP 52 merkle tree and hash-exchange codec`
 
 ---
