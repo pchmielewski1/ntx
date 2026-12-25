@@ -22,7 +22,7 @@ from Rattle.ntx_torrent_meta.crate.given use
     child_ok-size-type, dir_ok-size-type, walk_child_into-size-type, walk_into-size-type
 
 from Rattle.ntx_torrent_meta.specs use
-    align_go, all_path_one, any_row, byte_rows, paths_eqb, drop_empty, end_go, entries_ok, every_big, every_child_ok, file_metas_of,
+    align_go, all_path_one, any_row, byte_rows, paths_eqb, drop_empty, end_go, entries_ok, every_big, every_child_ok, every_row_ok, file_metas_of,
     files_eqb2, files_meta_eqb, has_root, keep_bytes, lens_go, member_keys, more_digits, pairs_under,
     path_bytes, props_only_two, rows_go, slash_under, some, spec_files, sum_files, sum_go, v1_entries_kept,
     addr_end as spec-addr_end, big_count as spec-big_count, drop_padding as spec-drop_padding,
@@ -126,11 +126,14 @@ props_rows_ok = record {
   loop-i-measure = λ now. length now.rows - now.i;
 }
 
+-- What a turn of the loop has is each row it has walked: its key acceptable, and its child a tree at the
+-- fuel `child_ok` was handed, which is one under the loop's own. `every_child_ok` asks for one less again,
+-- and calls a whole list unacceptable at zero fuel, so it says nothing about a prefix that is empty.
 abbrev pub dir_ok {𝓁} : dir_ok-given {𝓁, _}
 dir_ok = record {
   loop-i = λ now.
       1 ≤ now.fuel × now.i ≤ length now.rows.now
-    × every_child_ok (now.fuel - 1) (take now.i now.rows.now) ≡ true;
+    × every_row_ok (now.fuel - 1) (take now.i now.rows.now) ≡ true;
   loop-i-measure = λ now. length now.rows - now.i;
 }
 

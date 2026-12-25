@@ -38,19 +38,20 @@ from Rattle.ntx_torrent_meta.crate.needs use
     tree_root-returns-goal, v1_body-returns-else-v1_table-goal, v1_entries-loop-i-preserved-goal, 
     v1_entry-returns-then-not-path_ok-goal, v1_table-returns-then-has_key-3-goal, 
     v1_total-returns-goal, validate-returns-else-files_of-clause-none-goal,
-    walk_child_into-returns-then-has_empty_key-goal, walk_into-loop-i-init-goal, 
-    webseeds-loop-i-preserved-goal
+    dir_ok-loop-i-preserved-goal, dir_ok-returns-goal, walk_child_into-returns-then-has_empty_key-goal,
+    walk_into-loop-i-init-goal, walk_into-loop-i-preserved-goal, webseeds-loop-i-preserved-goal
 
 from Rattle.ntx_bencode.specs use dict_of, entries_of, lookup
 from Rattle.ntx_bencode.types use
     Bytes, Dict, Int, List as VList, Value, Value-list, Value-list-back, Value-list-view, Value-Dict-pair-list-view
+from Rattle.ntx_torrent_meta.contracts use FileMeta-impl-Clone-clone-ensures-as-written
 from Rattle.ntx_torrent_meta.types use FileMeta, TorrentMeta
 
 from Rattle.ntx_torrent_meta.specs use
     FUEL, HASH_LEN, MAX_META_VERSION, MAX_PIECE, MIN_PIECE, ROOT_LEN, SpecFile, U64_MAX, addr_end, 
     align_go, all_digits, all_path_one, any_row, attr_p, big_count, byte_rows, bytes_of, ceil_div, 
     ceil_total, clean_key, components_ok, dir_ok, drop_empty, drop_padding, end_go, entries_ok, 
-    entry_len, every_big, every_child_ok, file_eqb, file_eqb2, file_metas_of, files_eqb, 
+    entry_len, every_big, every_child_ok, every_row_ok, file_eqb, file_eqb2, file_metas_of, files_eqb, 
     files_eqb2, files_match, files_meta_eqb, files_of, first_empty_row, get, get_bytes, get_int, 
     get_list, get_nat, get_rows, has_byte, has_empty_key, has_root, hybrid_half, hybrid_ok, if_v1, 
     if_v2, is_dict, is_dot, is_dotdot, is_padding_entry, is_padding_path, k_announce, k_attr, 
@@ -262,6 +263,25 @@ file_metas_of-length (fm ∷ rest) = grind (file_metas_of-length rest)
 pub file_metas_of-single : (fm : FileMeta) →
     file_metas_of [ fm ] ≡ [ (fm.path , fm.length , fm.pieces_root) ]
 file_metas_of-single fm = refl
+
+-- The loop's own step reads the next file through `get_or` on the `Vec`, the spec through `get_or` on the
+-- mapped list. Below the bound the two are the same file, and above it both sides are the default, so the
+-- equation holds outright -- which is why it is stated with `no-file`'s own fields as the right-hand side.
+pub get_or-file_metas_of : (xs : List FileMeta) (i : ℕ) →
+    get_or (file_metas_of xs) i (no-file.path , no-file.length , no-file.pieces_root) ≡
+      ( (get_or xs i no-file).path , (get_or xs i no-file).length , (get_or xs i no-file).pieces_root )
+get_or-file_metas_of [] zero = refl
+get_or-file_metas_of [] (suc i) = refl
+get_or-file_metas_of (fm ∷ xs) zero = refl
+get_or-file_metas_of (fm ∷ xs) (suc i) = get_or-file_metas_of xs i
+
+-- One list of rows appended to another: the walk's answer for the whole is its answer for the part it has
+-- seen, and `false` if that part already failed. The loop's step is the one-element case of this.
+pub every_row_ok-app : (fuel : ℕ) (xs ys : List (List ℕ × Value)) →
+    every_row_ok fuel (xs ++ ys) ≡ cond (every_row_ok fuel xs) (every_row_ok fuel ys) false
+unfolding every_row_ok
+every_row_ok-app _ [] ys = refl
+every_row_ok-app fuel ((k , v) ∷ xs) ys = grind (every_row_ok-app fuel xs ys)
 
 -- ---- unequal lengths decide the pairwise comparisons ---------------------------------------
 -- Every comparison below has a catch-all clause for lists of different lengths, and `grind` will not
@@ -826,9 +846,40 @@ child_ok-returns-then-has_empty_key known =
         | false ↦ grind (known, known.leaf_ok.ensures.value, known.has_empty_key.ensures.value, get_list_cases) ] ]
 
 pub dir_ok-loop-i-init {𝓁} : dir_ok-loop-i-init-goal {𝓁}
-unfolding every_child_ok
+unfolding every_row_ok
 dir_ok-loop-i-init known =
-  grind (known, every_child_ok, tree_child_ok, with_powers)
+  grind (known, every_row_ok, tree_child_ok, with_powers)
+
+-- One row that is a good key and a tree makes a one-row list of acceptable rows.
+pub every_row_ok-of-row : (fuel : ℕ) (k : List ℕ) (v : Value) →
+    key_ok k ≡ true → tree_child_ok fuel v ≡ true → every_row_ok fuel [ (k , v) ] ≡ true
+unfolding every_row_ok
+every_row_ok-of-row _ k v ok tree = grind (ok, tree)
+
+-- The turn that passes `key_ok` and `child_ok` extends the accepted prefix by one row: `child_ok`'s own
+-- contract is the `tree_child_ok` of this invariant, at the same fuel `child_ok` was called with.
+pub dir_ok-loop-i-preserved {𝓁} : dir_ok-loop-i-preserved-goal {𝓁}
+dir_ok-loop-i-preserved known =
+  let rows = known.in-Dict.field-0 in
+  let i = known.loop-i.i in
+  let n = known.args.fuel - 1 in
+  -- The row the turn looked at, as the borrow checker names it: `rows[i]`, in both halves of the `||`.
+  let e : List ℕ × Value = known.element-value-2.value in
+  let ir : known.i.result ≡ i + 1 = grind (known) in
+  let at : get_elem? rows i ≡ Some e =
+    grind (known, got-at (List ℕ × Value) rows ([] , Bytes []) i (omega (known))) in
+  let step : take known.i.result rows ≡ take i rows ++ [ e ] =
+    ap (λ k. take k rows) ir ∙ take_next rows i at in
+  let hk : key_ok e.0 ≡ true =
+    grind (known, known.key_ok.ensures.value, known.as_slice.ensures.value, known.deref.ensures.value,
+      known.element-value.is, known.element-value-2.is) in
+  let hc : tree_child_ok n e.1 ≡ true =
+    grind (known, known.child_ok.ensures.value, known.deref-else-not-key_ok.ensures.value) in
+  let head : every_row_ok n [ e ] ≡ true = every_row_ok-of-row n e.0 e.1 hk hc in
+  let inv : every_row_ok n (take i rows) ≡ true = grind (known) in
+  rw (step)
+    (rw (every_row_ok-app n (take i rows) [ e ])
+      (grind only (known, inv, head, every_row_ok, tree_child_ok)))
 
 pub leaf_file-returns-then-not-is_empty {𝓁} : leaf_file-returns-then-not-is_empty-goal {𝓁}
 unfolding leaf_file props_of first_empty_row drop_empty get_rows entries_of get get_nat get_int lookup nonneg nat_of root_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of get_bytes get_list has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nilp np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_ok props_only_two root_is_single root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
@@ -946,23 +997,44 @@ files_eq-returns-then-len-len known =
   let f : files_eqb2 known.args.a.now known.args.b.now ≡ false = files_eqb2-len-ne _ _ ne in
   grind (known, f)
 
+-- One turn keeps or drops `fs[i]`. The invariant speaks of `file_metas_of fs` and the code of the element it
+-- read, so the file the turn adds is named twice: `at-m` says the two are the same, and both arms then split
+-- `drop_padding` over the one-file suffix `take` has grown by.
 pub drop_padding-loop-i-preserved {𝓁} : drop_padding-loop-i-preserved-goal {𝓁}
 drop_padding-loop-i-preserved known =
   let i = known.loop-i.i in
   let fs = known.args.fs.now in
-  let at : get_elem? fs i ≡ Some (get_or fs i no-file) =
-    got-at FileMeta fs no-file i (omega (known)) in
-  let step : take (i + 1) fs ≡ take i fs ++ [ get_or fs i no-file ] =
-    take-step-FileMeta fs i (omega (known)) in
-  let e = get_or fs i no-file in
+  let m : List SpecFile = file_metas_of fs in
+  let e = known.element-fs.value in
+  let ir : known.i.result ≡ i + 1 = grind (known) in
+  let lt : i < length m = omega (file_metas_of-length fs, known) in
+  let at-m : get_elem? m i ≡ Some (e.path , e.length , e.pieces_root) =
+    grind (known, got-at FileMeta fs no-file i (omega (known)),
+      got-at SpecFile m (no-file.path , no-file.length , no-file.pieces_root) i lt,
+      get_or-file_metas_of fs i) in
+  let step-m : take known.i.result m ≡ take i m ++ [ (e.path , e.length , e.pieces_root) ] =
+    ap (λ k. take k m) ir ∙ take_next m i at-m in
   let snoc : (ys : List SpecFile) (a : List FileMeta) →
       files_meta_eqb ys a ≡ true →
       files_meta_eqb (ys ++ [ (e.path , e.length , e.pieces_root) ]) (a ++ [ e ]) ≡ true =
     λ ys a h. files_meta_eqb-snoc ys a _ _ h (file_eqb-of-self e) in
-  elim (is_padding_path e.path) [ true ↦ grind only (known, known.loop-i.invariant, at, step,
-                                spec-drop_padding-app, file_metas_of-app, append-nil-right)
-                                | false ↦ grind only (known, known.loop-i.invariant, at, step,
-                                spec-drop_padding-app, snoc, file_metas_of-app, append-nil-right) ]
+  elim (is_padding_path e.path)
+    [ true ↦ grind only (known, known.loop-i.invariant, at-m, step-m, snoc, spec-drop_padding-app,
+            drop_padding, file_metas_of-app, file_metas_of, is_padding_path, files_meta_eqb,
+            append-nil-right, known.specs_side_padding.ensures.value, known.as_slice.ensures.value)
+    -- Kept: the `if` took its then-arm, so the branch's witness names the clone that went in and the push
+    -- that grew `out`. Its own facts are what the step needs; the dropped arm needs only that `out` did not
+    -- move.
+    | false ↦ elim known.if-not-specs_side_padding.branch
+        [ inl b ↦ grind only (b, known, known.loop-i.invariant, at-m, step-m, snoc,
+                spec-drop_padding-app, drop_padding, file_metas_of-app, file_metas_of, is_padding_path,
+                files_meta_eqb, append-nil-right, known.specs_side_padding.ensures.value,
+                known.as_slice.ensures.value, files_meta_eqb-of-metas, file_eqb-of-self,
+                FileMeta-impl-Clone-clone-ensures-as-written)
+        | inr b ↦ grind only (b, known, known.loop-i.invariant, at-m, step-m, snoc,
+                spec-drop_padding-app, drop_padding, file_metas_of-app, file_metas_of, is_padding_path,
+                files_meta_eqb, append-nil-right, known.specs_side_padding.ensures.value,
+                known.as_slice.ensures.value) ] ]
 
 pub tables_agree-returns {𝓁} : tables_agree-returns-goal {𝓁}
 unfolding tables_agree files_eqb drop_padding v1_files_kept v1_entries v1_entry get get_list get_nat get_int lookup entries_of nonneg nat_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nilp np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of

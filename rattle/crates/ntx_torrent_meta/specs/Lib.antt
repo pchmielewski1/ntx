@@ -524,6 +524,15 @@ abbrev mutual
   tree_child_ok (suc fuel) v =
     cond (has_empty_key v) (leaf_ok v) (cond (is_dict v) (dir_ok fuel v) false)
 
+-- The same shape as `every_child_ok`, except that every child is asked at the fuel the walk was handed
+-- rather than one less, and an empty list answers `true` at any fuel. `dir_ok`'s loop asks `child_ok` about
+-- one row at a time, so the fact a turn of that loop actually has is this; `every_child_ok`'s own zero-fuel
+-- clause answers `false` for a list the walk has not reached yet, which no prefix has earned.
+abbrev pub every_row_ok : ℕ → List (List ℕ × Value) → Bool
+every_row_ok _ [] = true
+every_row_ok fuel ((k , v) ∷ rest) =
+  (key_ok k && (tree_child_ok fuel v && every_row_ok fuel rest))
+
 -- The whole tree. BEP 52 §File tree layout makes the top dictionary a set of names, so a zero-length key
 -- there is neither a name nor a file's properties entry: src/core/ntx_torrent_v2.c:133 refuses it, and that
 -- is the shape that cannot be mistaken for a file.
