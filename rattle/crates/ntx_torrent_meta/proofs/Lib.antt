@@ -2004,58 +2004,80 @@ v1_body-returns-else-v1_table known =
     rw (sym (v1_table-set _ _)) un in
   rw (nm) (rw (un2) (grind (un2, un, known.in-None-v1_table.is, known, v1_body, v1_all, cond, with_lists)))
 
--- `files_of` says "no table", `acceptable` says "take it": the two read the same two elims, so the refusal is
--- a case split on `some (get info k_file_tree)`. Split into two lemmas and a wrapper *because* of what one
--- `unfolding` line does: with both `v1_body` and `v2_body` open, `v2_body`'s `elim (tree_files_of FUEL info)`
--- has to be computed at a symbolic `info` in the arm where the tree is absent -- there is no equation there to
--- rewrite it with -- and grind stops at its own depth limit. Each arm's own declaration therefore opens only
--- the body its branch selects, and `tree_files_of`/`walk` stay opaque occurrences that a hypothesis rewrites.
-pub files-of-none-tree-then-false : (info whole : Value) (name : List ℕ) →
-    name ≡ name_or info → files_of info name ≡ None → some (get info k_file_tree) ≡ true →
+-- `files_of` and `acceptable` do not read the same test any more, and this row says so with a model.
+-- Until `acceptable`'s dispatch became the version number (specs/Lib.antt:995, the C's test at
+-- src/core/ntx_torrent.c:707 and :672) one Bool atom, `some (get info k_file_tree)`, chose both this
+-- `files_of`'s table and `acceptable`'s body, and the two lemmas that stood here were the case split on
+-- it. They are false now: `grind` answered the first one with a counterexample instead of a proof
+-- (j168-ROW76b.log:2018) -- `get info k_meta_version = None`, so `meta_version_of info = Some 0`, and
+-- `some (get info k_file_tree) = true`, and `acceptable info whole = true` -- a torrent with BEP 3 keys,
+-- a tree, and no version. `mv0-both-*` below is that torrent as two checked facts, and the three arm
+-- lemmas are what is true in the old pair's place: each is told which body `acceptable` took, because
+-- `files_of` no longer says.
+pub files-of-none-v2-tree-then-false : (info whole : Value) (name : List ℕ) →
+    name ≡ name_or info → files_of info name ≡ None →
+    meta_version_of info ≡ Some 2 → some (get info k_file_tree) ≡ true →
     acceptable info whole ≡ false
-unfolding acceptable files_of v2_body v1_body some get
-files-of-none-tree-then-false info whole name nm pr br =
-  grind only (pr, br, nm, acceptable, files_of, v2_body, v1_body, some, get)
+unfolding acceptable meta_version_of files_of v2_body some get
+files-of-none-v2-tree-then-false info whole name nm pr mv tr =
+  grind only (pr, mv, tr, nm, acceptable, meta_version_of, files_of, v2_body, some, get)
 
-pub files-of-none-no-tree-then-false : (info whole : Value) (name : List ℕ) →
-    name ≡ name_or info → files_of info name ≡ None → some (get info k_file_tree) ≡ false →
+-- Version 2 with no tree at all: the v2 arm cannot find a tree to walk, so this one needs no table premise
+-- -- and it is the C's answer too, `tt_validate_v2` at src/core/ntx_torrent.c:709 refusing without one.
+pub files-of-none-v2-no-tree-then-false : (info whole : Value) (name : List ℕ) →
+    name ≡ name_or info → meta_version_of info ≡ Some 2 → some (get info k_file_tree) ≡ false →
     acceptable info whole ≡ false
-unfolding acceptable files_of v1_body v1_files_of some get
-files-of-none-no-tree-then-false info whole name nm pr br =
-  grind only (pr, br, nm, acceptable, files_of, v1_body, v1_files_of, some, get)
+unfolding acceptable meta_version_of v2_body some get
+files-of-none-v2-no-tree-then-false info whole name nm mv tr =
+  grind only (mv, tr, nm, acceptable, meta_version_of, v2_body, some, get)
 
--- The motive carries the equation the arms are handed nothing else about, in the direction the arms can feed
--- the two lemmas above without a rewrite (`rw` is not available inside an obligation).
-pub files_of-none-then-acceptable-false : (info whole : Value) (name : List ℕ) →
-    name ≡ name_or info → files_of info name ≡ None → acceptable info whole ≡ false
-unfolding some get
-files_of-none-then-acceptable-false info whole name nm pr =
-  -- No `elim` here: with a motive, the checker reads the arms as Bool-valued cases ("expected type `Bool`,
-  -- but this has type `acceptable info whole ≡ false`"). The two branch lemmas are implications, so this is
-  -- just the case split on the one Bool atom, and grind takes it.
-  grind (pr, nm, some, get, cond,
-    files-of-none-tree-then-false info whole name nm pr,
-    files-of-none-no-tree-then-false info whole name nm pr)
+-- Version 0 and no tree: `files_of`'s `None` is then the v1 table's `None`, which is what makes the v1 arm
+-- refuse. The tree premise is load-bearing here -- with a tree the `None` says nothing about the v1 table,
+-- and `mv0-both-no-table` is the case where it says nothing.
+pub files-of-none-v1-no-tree-then-false : (info whole : Value) (name : List ℕ) →
+    name ≡ name_or info → files_of info name ≡ None →
+    meta_version_of info ≡ Some zero → some (get info k_file_tree) ≡ false →
+    acceptable info whole ≡ false
+unfolding acceptable meta_version_of files_of v1_body v1_files_of some get
+files-of-none-v1-no-tree-then-false info whole name nm pr mv tr =
+  grind only (pr, mv, tr, nm, acceptable, meta_version_of, files_of, v1_body, v1_files_of, some, get)
+
+-- The counterexample, checked rather than argued. A `file tree` that is not a dictionary makes the tree arm
+-- of `files_of` answer `None`; complete BEP 3 keys and no `meta version` make `acceptable`'s version arm
+-- run `v1_body` and answer `true`.
+abbrev pub both-info : Value
+both-info = Dict (dict_of [ (k_file_tree , Bytes [ 0x78 ]) , (k_length , Int (pos 16384))
+                          , (k_name , Bytes [ 0x62, 0x6f, 0x74, 0x68 ])
+                          , (k_piece_length , Int (pos 16384))
+                          , (k_pieces , Bytes [ 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a ]) ])
+
+abbrev pub both-whole : Value
+both-whole = Dict (dict_of [ ([ 0x69, 0x6e, 0x66, 0x6f ] , both-info) ])
+
+pub mv0-both-acceptable : acceptable both-info both-whole ≡ true
+mv0-both-acceptable = refl
+
+pub mv0-both-no-table : files_of both-info [ 0x62, 0x6f, 0x74, 0x68 ] ≡ None
+mv0-both-no-table = refl
 
 pub validate-returns-else-files_of-clause-none {𝓁} : validate-returns-else-files_of-clause-none-goal {𝓁}
 unfolding get lookup entries_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb first_empty_row get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta webseeds_of
 validate-returns-else-files_of-clause-none known =
-  -- The obligation *is* the `else` of `let Some(files) = files_of (info, name)`, so the arm witness
-  -- `known.in-None-files_of.is : known.files_of-files.result ≡ None` plus that call's own contract is the
-  -- whole of it -- *provided* the step from "no table" to "not acceptable" is asked for as its own lemma.
-  -- Asked inside this arm, `acceptable` is an atom (it is not, and must not be, on the `unfolding` line), so
-  -- grind goes off computing the hypotheses instead and reports its own depth limit; `files_of` is off that
-  -- line for the same reason -- `walk FUEL (get info k_file_tree) []` at a symbolic `info` is exactly what
-  -- cannot be computed. `nm` is the v1 name bridge, in the shape `v1_body-returns-else-v1_table` uses.
-  let nm : known.as_slice.result.now ≡ name_or known.args.info.now =
-    grind (known, name_or, name_of, get_bytes, get, lookup, entries_of) in
-  let eq : opt_files_eqb (files_of known.args.info.now known.as_slice.result.now)
-      known.files_of-files.result ≡ true = known.files_of-files.ensures.value in
-  let un : files_of known.args.info.now known.as_slice.result.now ≡ None =
-    opt_files_eqb-none-right (files_of known.args.info.now known.as_slice.result.now)
-      (rw (sym known.in-None-files_of.is) eq) in
-  λ h. files_of-none-then-acceptable-false known.args.info.now known.args.whole.now
-    known.as_slice.result.now nm un
+  -- The floor. What closed this was `files_of-none-then-acceptable-false`, and it closed it because
+  -- `files_of` and `acceptable` used to read the same `some (get info k_file_tree)`. Deleting that lemma is
+  -- the falsification: green in j168-ROW76b.log with it, back here without it, with no `grind` line changed
+  -- -- FALSIFICATION BUILD, log named in the report.
+  --
+  -- It cannot be raised again honestly. The obligation is `validate`'s own `ensures none` (src/lib.rt:1492,
+  -- `result ≡ None → specs.acceptable info.now whole.now ≡ false`) read at this arm, and
+  -- `mv0-both-acceptable` with `mv0-both-no-table` above are one torrent whose `acceptable` is `true` while
+  -- its `files_of` is `None`: `validate` does answer `None` for it, and the clause asks for
+  -- `acceptable ≡ false`. The C takes that torrent (`tt_validate_v1` never reads the tree), so the code and
+  -- the spec both want `files_of` to pick its table by the version, the way tt_validate_v1 and tt_validate_v2
+  -- each build their own (src/core/ntx_torrent.c:707, :672). That clause of specs.files_of
+  -- (specs/Lib.antt:859) and its twin at src/lib.rt:1342 is a spec edit this round may not make, so the
+  -- obligation stays open and the finding goes to the report with the two pins as its evidence.
+  grind (known)
 
 pub num_pieces-loop-i-preserved {𝓁} : num_pieces-loop-i-preserved-goal {𝓁}
 num_pieces-loop-i-preserved known =
@@ -2186,6 +2208,48 @@ align-wrap-refused = refl
 
 pub deep-acceptable : acceptable deep-info deep-whole ≡ true
 deep-acceptable = refl
+
+-- ---- the version dispatch, pinned ------------------------------------------------------------
+--
+-- Rows 76, 77 and 92 of rattle/testdata/torrent.rt are the same torrent with a different
+-- §meta version: one file `a` of 100 bytes with a §pieces root, §piece length 16384 (so one piece,
+-- which is why `piece layers` may be empty), and no BEP 3 keys at all. The table says the version-2
+-- one is accepted and the version-1 and version-0 ones are not, because the C dispatches on the
+-- number and nothing else: src/core/ntx_torrent.c:707,
+--   `if (mv == 0) { if (tt_validate_v1(t, info_dict, info_len) != 0) return -1; }
+--    else if (tt_validate_v2(t, info_dict, info_len, piece_layers) != 0) return -1;`
+-- and the same test at src/core/ntx_torrent.c:672, `if (mv == 0) return tt_validate_v1(t, info, info_n);`.
+-- `specs.meta_version_of` reads 1 and 0 and an absent key as 0 exactly as src/core/ntx_torrent_meta.c:21-33
+-- does, so both facts below are that one test: with `some (get info k_file_tree)` in the dispatch instead,
+-- all three torrents went down the v2 arm and the first two answered `true`. Deleting the clause turns
+-- mv1-tree-refused and mv0-tree-refused red, which is the falsification; mv2-tree-accepted is the witness
+-- that the clause is a dispatch and not a blanket refusal -- it says true under either reading.
+abbrev pub mv-leaf : Value
+mv-leaf =
+  Dict (dict_of [ (k_length , Int (pos 100))
+                , (k_pieces_root , Bytes [ 0xf5, 0x45, 0x3c, 0xd4, 0x01, 0xf0, 0x31, 0xc4, 0x41, 0x39, 0x82, 0x1a, 0x30, 0x5b, 0x79, 0x54, 0x7d, 0x1b, 0x31, 0x33, 0xd4, 0x9e, 0x19, 0x6d, 0xcc, 0xa3, 0x11, 0x00, 0xcd, 0xef, 0x03, 0x54 ]) ])
+
+abbrev pub mv-tree : Value
+mv-tree = Dict (dict_of [ ([ 0x61 ] , Dict (dict_of [ ([] , mv-leaf) ])) ])
+
+abbrev pub mv-info-at : ℕ → List ℕ → Value
+mv-info-at n name =
+  Dict (dict_of [ (k_file_tree , mv-tree) , (k_meta_version , Int (pos n)) , (k_name , Bytes name)
+                , (k_piece_length , Int (pos 16384)) ])
+
+abbrev pub mv-whole : Value → Value
+mv-whole info = Dict (dict_of [ (k_piece_layers , Dict (dict_of [])) , ([ 0x69, 0x6e, 0x66, 0x6f ] , info) ])
+
+pub mv1-tree-refused : acceptable (mv-info-at 1 [ 0x6d, 0x76, 0x31 ]) (mv-whole (mv-info-at 1 [ 0x6d, 0x76, 0x31 ])) ≡ false
+mv1-tree-refused = refl
+
+pub mv0-tree-refused : acceptable (mv-info-at zero [ 0x6d, 0x76, 0x30 ]) (mv-whole (mv-info-at zero [ 0x6d, 0x76, 0x30 ])) ≡ false
+mv0-tree-refused = refl
+
+pub mv2-tree-accepted :
+    acceptable (mv-info-at 2 [ 0x6f, 0x6e, 0x65, 0x70, 0x69, 0x65, 0x63, 0x65 ])
+               (mv-whole (mv-info-at 2 [ 0x6f, 0x6e, 0x65, 0x70, 0x69, 0x65, 0x63, 0x65 ])) ≡ true
+mv2-tree-accepted = refl
 
 -- ---- The two goals at the fuel boundary ---------------------------------------------------------
 --

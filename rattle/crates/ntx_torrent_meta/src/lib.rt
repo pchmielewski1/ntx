@@ -1349,8 +1349,9 @@ fn files_of(info: &Value, name: &[u8]) -> Option<Vec<FileMeta>>
 // ---- the one decision -------------------------------------------------------------------------
 
 /// The two bodies, in the order BEP 52 §meta version says to check them: version, then name, then piece
-/// length, then the format's own rules. Every `false` here is a rule; specs/Lib.antt carries the sentence it
-/// comes from above the clause that reads it.
+/// length, then the format's own rules -- and it is the version number that picks the body, not the presence
+/// of `file tree`, as src/core/ntx_torrent.c:707 and :672 do. Every `false` here is a rule; specs/Lib.antt
+/// carries the sentence it comes from above the clause that reads it.
 #[total]
 fn acceptable(info: &Value, whole: &Value) -> bool
     ensures { result ≡ specs.acceptable info.now whole.now }
@@ -1371,7 +1372,10 @@ fn acceptable(info: &Value, whole: &Value) -> bool
     if mv == 2 && !v2_piece_len_ok(ps) {
         return false;
     }
-    if has_key(info, K_FILE_TREE) {
+    // The version number decides, never the presence of `file tree`, as the C's only test does:
+    // src/core/ntx_torrent.c:707's `if (mv == 0) { ... tt_validate_v1 ... } else if (tt_validate_v2 ...)`,
+    // and the same shape at :672. `meta version` 1 or absent is BEP 3 whatever keys the dictionary has.
+    if mv == 2 {
         return v2_body(info, whole, name.as_slice(), ps);
     }
     v1_body(info, ps)
