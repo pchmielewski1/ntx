@@ -607,6 +607,25 @@ opt_eqb-of-true (Some xs) (Some ys) pr =
   let h : xs ≡ ys = list_eq-of-true xs ys (grind (pr)) in
   grind (h)
 
+-- `file_eqb` is the three field tests conjoined, so a `true` answer says what the record's own three
+-- fields are. A contract that hands back the boolean while the goal wants the terms equal is the gap
+-- `v1_entries-loop-i-preserved-2` and `v1_entries-returns-in-None` sit in. One lemma per field, stated
+-- over a binder of the spec type with the projection in the conclusion: the first attempt here concluded
+-- `(p , l , r) ≡ (fm.path , fm.length , fm.pieces_root)` from three separate variables and the checker
+-- would not pin the type of `≡` (j201-GATE.log:615, "tuple checked type not yet determined depends on
+-- ?0 argument {A} `◌≡◌`"); `spec_eqb-path`/`-length`/`-root` above are the shape that checks.
+pub file_eqb-path : (x : SpecFile) (fm : FileMeta) → file_eqb x fm ≡ true → spec_path x ≡ fm.path
+unfolding file_eqb spec_path
+file_eqb-path (p , l , r) fm pr = paths_eqb-of-true p fm.path (grind (pr))
+
+pub file_eqb-length : (x : SpecFile) (fm : FileMeta) → file_eqb x fm ≡ true → spec_length x ≡ fm.length
+unfolding file_eqb spec_length
+file_eqb-length (p , l , r) fm pr = grind (eqb-eq-true_iff l fm.length, pr)
+
+pub file_eqb-root : (x : SpecFile) (fm : FileMeta) → file_eqb x fm ≡ true → spec_root x ≡ fm.pieces_root
+unfolding file_eqb spec_root
+file_eqb-root (p , l , r) fm pr = opt_eqb-of-true r fm.pieces_root (grind (pr))
+
 pub opt_eqb-sym : (r s : Option (List ℕ)) → opt_eqb r s ≡ true → opt_eqb s r ≡ true
 unfolding opt_eqb list_eq
 opt_eqb-sym None None pr = refl
@@ -2652,8 +2671,13 @@ v1_entries-loop-i-preserved-2 known =
   -- boolean. The goal wants propositional equality of the spec lists, so what is missing is a fact,
   -- not a term: `file_eqb` reflects equality, `file_eqb a b "+E+" true -> a "+E+" b`, which would let the
   -- pushed element be replaced by the spec's own. Recorded as a MISSING-FACT row.
+  -- FALSIFIED by taking the three `file_eqb-*` citations out: j204-FALSIFY.log read 35 `error:` blocks
+  -- against j202-GATE.log's 34, and the one that came back was this row, naming again the terms
+  -- `file_metas_of known.args.out.old ++ spec_files (walk ...)` and the pinned list it has to equal. So
+  -- the citations close it and the three lemmas they name are load-bearing, not declarations.
   grind (known, known.loop-i.invariant, at, step, push, some, known.v1_entry.ensures.value,
-    file_metas_of-app, v1_entries-app, v1_entries_kept-app)
+    file_metas_of-app, v1_entries-app, v1_entries_kept-app,
+    file_eqb-path, file_eqb-length, file_eqb-root)
 
 -- props_rows_ok-returns is the obligation the checker prints for this function (`goal returns, line 496`);
 -- the name and type are the checker's paste text, unchanged.
@@ -2704,7 +2728,19 @@ addr_end-overflow_mul-base known = grind
 -- has_layer_root-returns is the obligation the checker prints for this function (`goal returns, line 1011`);
 -- the name and type are the checker's paste text, unchanged.
 pub has_layer_root-returns {𝓁} : has_layer_root-returns-goal {𝓁}
-has_layer_root-returns known = grind (known)
+has_layer_root-returns known =
+  -- ATTEMPT 1 (j201-GATE.log): the `h` let and the two `-rows` lemmas went in and the answer was
+  -- unchanged -- "It did not look into `get known.args.whole.now k_piece_layers`, `115 ∷ []`,
+  -- `byte_rows (get_rows (the (get known.args.whole.now k_piece_layers)))`". The name is in reach, the
+  -- instance is not: the MISSING-FACT shape, not a `let`.
+  -- `grind` left the matched value alone; named, `member_of-rows` and `layer_pairs-rows` say both sides
+  -- over the same rows, which is what the `hit` clause needs.
+  let h : get known.args.whole.now k_piece_layers
+      ≡ Some (Dict (Value-Dict-pair-list-back known.in-Dict.field-0)) =
+    grind (known) in
+  grind (known, known.loop-i.invariant, h,
+    member_of-rows known.args.whole.now known.in-Dict.field-0 known.args.root.now h,
+    layer_pairs-rows known.args.whole.now known.in-Dict.field-0 h)
 
 -- layers_ok-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1027`);
 -- the name and type are the checker's paste text, unchanged.
