@@ -29,6 +29,7 @@ from std.List use append-nil, append_assoc, map, reverse
 from std.Path use ap, subst, sym, ◌∙◌
 
 from Rattle.ntx_torrent_meta.crate.needs use
+    v1_entries-loop-i-preserved-2-goal, props_rows_ok-returns-goal, leaf_file-returns-goal, walk_into-returns-goal, addr_end-overflow_mul-base-goal, has_layer_root-returns-goal, layers_ok-loop-i-preserved-goal, paths_eq-loop-i-preserved-goal, files_eq-loop-i-preserved-goal, align_ok-overflow_add-off-goal, v1_body-returns-then-n_hashes-ceil_div-goal, v2_body-returns-then-is_empty-goal,
     dir_ok-returns-then-not-child_ok-goal, walk_into-returns-then-not-walk_child_into-goal, leaf_file-loop-i-preserved-goal,
     addr_end-returns-then-first-ps-goal, align_ok-returns-then-off-ne0-goal, drop_padding-returns-goal, files_eq-returns-then-not-file_eq-goal, has_layer_root-loop-i-preserved-goal, hybrid_ok-returns-else-addr_end-goal, layers_ok-returns-then-not-layer_row_ok-goal, leaf_file-in_bounds-prefix-goal, paths_eq-returns-then-not-eq-goal, tree_root-returns-then-len-ne1-goal, v1_body-returns-else-sum_lengths-goal, v2_body-returns-else-tree_files-goal, validate-returns-clause-some-goal, walk_child_into-overflow_sub-result-goal, webseeds-returns-goal,
     has_empty_key-returns-goal, path_ok-returns-goal, props_rows_ok-loop-i-preserved-goal, v1_entries-returns-in-None-goal, v1_entry-returns-goal,
@@ -284,6 +285,16 @@ pub any_row-app : (xs ys : List (List ℕ × Value)) →
 unfolding any_row
 any_row-app [] ys = grind
 any_row-app (x ∷ xs) ys = grind (any_row-app xs ys)
+
+-- The scan's test splits over an append: a walk's accumulator has accepted the rows it has walked, and
+-- the row it is about to accept is a one-element second part. Stated over plain lists, so the loop
+-- invariant is one append on instead of re-derived each arm.
+pub props_only_two-app : (xs ys : List (List ℕ × Value)) →
+  props_only_two (xs ++ ys) ≡ props_only_two xs && props_only_two ys
+unfolding props_only_two
+props_only_two-app [] ys = grind
+props_only_two-app (x ∷ xs) ys = grind (props_only_two-app xs ys)
+
 
 pub has_root-app : (xs ys : List SpecFile) →
     has_root (xs ++ ys) ≡ has_root xs || has_root ys
@@ -2276,7 +2287,7 @@ props_rows_ok-loop-i-preserved known =
     take-step-Pair rows i (omega (known)) in
   let step2 : take known.i.result rows ≡ take i rows ++ [ get_or rows i ([] , Bytes []) ] =
     grind (known.i.is, step) in
-  grind (known, known.i.is, known.loop-i.invariant, at, step, step2, props_only_two)
+  grind (known, known.i.is, known.loop-i.invariant, at, step, step2, props_only_two, props_only_two-app)
 
 -- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
 -- itself prints for this function (`goal overflow_sub-fuel, line 607`), so the obligation is a named,
@@ -2345,7 +2356,7 @@ leaf_file-in_bounds-prefix known = grind (known)
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- walk_child_into (`goal overflow_sub-result, line 699`) is named in the file, not in an absence.
 pub walk_child_into-overflow_sub-result {𝓁} : walk_child_into-overflow_sub-result-goal {𝓁}
-walk_child_into-overflow_sub-result known = grind (known)
+walk_child_into-overflow_sub-result known = grind
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- walk_into (`goal overflow_sub-fuel, line 730`) is named in the file, not in an absence.
@@ -2363,7 +2374,8 @@ addr_end-returns-then-first-ps known = grind (known)
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- has_layer_root (`goal loop-i-preserved, line 976`) is named in the file, not in an absence.
 pub has_layer_root-loop-i-preserved {𝓁} : has_layer_root-loop-i-preserved-goal {𝓁}
-has_layer_root-loop-i-preserved known = grind (known)
+has_layer_root-loop-i-preserved known =
+  grind (known, known.loop-i.invariant)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- tests-every_field_of_every_row (`goal ?, line ?`) is named in the file, not in an absence.
@@ -2380,6 +2392,75 @@ walk_into-returns-then-not-walk_child_into known = grind (known)
 -- leaf_file-loop-i-preserved is the obligation the checker prints for this function (`goal goal ..., 666`).
 pub leaf_file-loop-i-preserved {𝓁} : leaf_file-loop-i-preserved-goal {𝓁}
 leaf_file-loop-i-preserved known = grind (known)
+
+-- guard came out: the guard had been keeping the spent-fuel call out of the model, so deleting it is not
+-- free -- this obligation is its price, and it is named here rather than left as an absence.
+
+
+-- The twelve obligations that were, until this round, only absences in the error list: each is the goal a
+-- function reports now that the one before it closed, named and typed exactly as the checker prints it, with
+-- the line of src/lib.rt it comes from. Every attempt is `grind (known)`, the contract record and nothing more;
+-- the two arithmetic ones are the plausible quick wins, the rest need the congruences named in the report.
+
+-- v1_entries-loop-i-preserved-2 is the obligation the checker prints for this function (`goal loop-i-preserved-2, line 369`);
+-- the name and type are the checker's paste text, unchanged.
+pub v1_entries-loop-i-preserved-2 {𝓁} : v1_entries-loop-i-preserved-2-goal {𝓁}
+v1_entries-loop-i-preserved-2 known = grind (known)
+
+-- props_rows_ok-returns is the obligation the checker prints for this function (`goal returns, line 496`);
+-- the name and type are the checker's paste text, unchanged.
+pub props_rows_ok-returns {𝓁} : props_rows_ok-returns-goal {𝓁}
+props_rows_ok-returns known = grind (known)
+
+-- leaf_file-returns is the obligation the checker prints for this function (`goal returns, line 673`);
+-- the name and type are the checker's paste text, unchanged.
+pub leaf_file-returns {𝓁} : leaf_file-returns-goal {𝓁}
+leaf_file-returns known = grind (known)
+
+-- walk_into-returns is the obligation the checker prints for this function (`goal returns, line 761`);
+-- the name and type are the checker's paste text, unchanged.
+pub walk_into-returns {𝓁} : walk_into-returns-goal {𝓁}
+walk_into-returns known = grind (known)
+
+-- addr_end-overflow_mul-base is the obligation the checker prints for this function (`goal overflow_mul-base, line 883`);
+-- the name and type are the checker's paste text, unchanged.
+pub addr_end-overflow_mul-base {𝓁} : addr_end-overflow_mul-base-goal {𝓁}
+addr_end-overflow_mul-base known = grind
+
+-- has_layer_root-returns is the obligation the checker prints for this function (`goal returns, line 1011`);
+-- the name and type are the checker's paste text, unchanged.
+pub has_layer_root-returns {𝓁} : has_layer_root-returns-goal {𝓁}
+has_layer_root-returns known = grind (known)
+
+-- layers_ok-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1027`);
+-- the name and type are the checker's paste text, unchanged.
+pub layers_ok-loop-i-preserved {𝓁} : layers_ok-loop-i-preserved-goal {𝓁}
+layers_ok-loop-i-preserved known = grind (known)
+
+-- paths_eq-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1066`);
+-- the name and type are the checker's paste text, unchanged.
+pub paths_eq-loop-i-preserved {𝓁} : paths_eq-loop-i-preserved-goal {𝓁}
+paths_eq-loop-i-preserved known = grind (known)
+
+-- files_eq-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1100`);
+-- the name and type are the checker's paste text, unchanged.
+pub files_eq-loop-i-preserved {𝓁} : files_eq-loop-i-preserved-goal {𝓁}
+files_eq-loop-i-preserved known = grind (known)
+
+-- align_ok-overflow_add-off is the obligation the checker prints for this function (`goal overflow_add-off, line 1170`);
+-- the name and type are the checker's paste text, unchanged.
+pub align_ok-overflow_add-off {𝓁} : align_ok-overflow_add-off-goal {𝓁}
+align_ok-overflow_add-off known = grind (known)
+
+-- v1_body-returns-then-n_hashes-ceil_div is the obligation the checker prints for this function (`goal returns-then-n_hashes-ceil_div, line 1406`);
+-- the name and type are the checker's paste text, unchanged.
+pub v1_body-returns-then-n_hashes-ceil_div {𝓁} : v1_body-returns-then-n_hashes-ceil_div-goal {𝓁}
+v1_body-returns-then-n_hashes-ceil_div known = grind (known)
+
+-- v2_body-returns-then-is_empty is the obligation the checker prints for this function (`goal returns-then-is_empty, line 1424`);
+-- the name and type are the checker's paste text, unchanged.
+pub v2_body-returns-then-is_empty {𝓁} : v2_body-returns-then-is_empty-goal {𝓁}
+v2_body-returns-then-is_empty known = grind (known)
 
 pub ruleset default_tactic =
   (auto, with_elements, with_lists, with_powers, take-zero, drop-length-nil, append-nil-right,
