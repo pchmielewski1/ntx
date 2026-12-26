@@ -1357,14 +1357,27 @@ fn webseeds(whole: &Value) -> Vec<Vec<u8>>
     out
 }
 
-/// The file table, whichever format the torrent is in: BEP 52's tree when the info dictionary carries
-/// `file tree`, BEP 3's list when it does not. The dispatch is the C's too -- src/core/ntx_torrent.c:442
-/// looks for the tree and falls back to `tt_validate_v1`.
+/// The file table, whichever format the torrent is in -- and the version number picks which one, never the
+/// presence of `file tree`. It is the same test `acceptable` below reads, src/core/ntx_torrent.c:707-709:
+///   `if (mv == 0) {
+///       if (tt_validate_v1(t, info_dict, info_len) != 0) return -1;
+///   } else if (tt_validate_v2(t, info_dict, info_len, piece_layers) != 0) {
+///       return -1;
+///   }`
+/// and the same test at :672, `if (mv == 0) return tt_validate_v1(t, info, info_n);`. The C has no table
+/// reader keyed on `file tree` at all: `tt_validate_v2` requires the tree dictionary
+/// (src/core/ntx_torrent.c:480-481) and walks it into its own table, `tt_validate_v1` builds its own from
+/// `files` or `length` (:390-393). This clause used to read `has_key(info, K_FILE_TREE)`, which let it and
+/// `acceptable` disagree about a torrent carrying both a tree and BEP 3 keys -- F3, pinned by `mv0-both-*`
+/// in proofs/Lib.antt.
 #[total]
 fn files_of(info: &Value, name: &[u8]) -> Option<Vec<FileMeta>>
     ensures { specs.opt_files_eqb (specs.files_of info.now name.now) result ≡ true }
 {
-    if has_key(info, K_FILE_TREE) {
+    let Some(mv) = meta_version(info) else {
+        return None;
+    };
+    if mv == 2 {
         tree_files(info)
     } else {
         v1_table(info, name, false)
