@@ -10,8 +10,8 @@ mod tests;
 use ntx_bencode::{Value, dict_get};
 
 /// One file of a torrent: its path components, its length in bytes, and BEP 52's `pieces root` when it has
-/// bytes. The shape is src/core/ntx_torrent_v2.h:16-20's `ntx_v2_file` (`char path[768]`, `uint64_t length`,
-/// `unsigned char root[32]`) in the types total code can own; `Drop` is what lets this crate build and
+/// bytes. The shape is src/core/ntx_torrent_v2.h:12-18's `ntx_v2_file` (`char path[768]`, `uint64_t len`,
+/// `uint8_t root[32]`) in the types total code can own; `Drop` is what lets this crate build and
 /// release one.
 ///
 /// `path` is components and not a joined string because the two formats name a file differently (BEP 3's
@@ -125,7 +125,7 @@ fn is_dotdot(b: &[u8]) -> bool
 
 /// A name the v1 side will accept as one path component: not empty, not `.`, not `..`, no `/` and no NUL.
 /// BEP 3's only word is "(a zero length list is an error case)"; the four refusals are
-/// src/core/ntx_store.c:276-288's builder, which the v1 side has no sanitising step in front of.
+/// src/core/ntx_store.c:277-281's builder, which the v1 side has no sanitising step in front of.
 #[total]
 fn component_ok(b: &[u8]) -> bool
     ensures { result ≡ specs.v1_component_ok b.now }
@@ -180,8 +180,8 @@ fn copy_bytes(b: &[u8]) -> Vec<u8>
 #[total]
 /// The prefix one child of a directory is walked at: its own sanitised key in front of the parent's path,
 /// which is the order `specs.rows_go` prepends it in (specs/Lib.antt:616) and the order `leaf_file` reads
-/// backwards -- it walks its prefix from the end (src/lib.rt:649-656), the way `ntx_torrent_v2_tree_walk`
-/// (src/core/ntx_torrent_v2.c:107-122) writes the components into the path buffer parent-first. Appending
+/// backwards -- it walks its prefix from the end (src/lib.rt:649-656), the way `walk_node`
+/// (src/core/ntx_torrent_v2.c:107-125, through `join_path` at :49-62) writes the components into the path buffer parent-first. Appending
 /// the key instead leaves every file below two directory levels with its components reversed.
 fn new_path(k: &[u8], xs: &[Vec<u8>]) -> Vec<Vec<u8>>
     ensures { result ≡ specs.clean_key k.now ∷ xs.now }
@@ -198,8 +198,8 @@ fn new_path(k: &[u8], xs: &[Vec<u8>]) -> Vec<Vec<u8>>
 
 
 /// `v`'s value under `key`, as a byte string, `None` when the key is absent or holds anything else. The C's
-/// `ntx_be_dict_get` followed by an `ntx_be_type(be) == NTX_BE_BYTES` test (src/core/ntx_torrent.c:177,
-/// src/core/ntx_torrent_v2.c:69).
+/// `ntx_be_dict_get` followed by a `->t != NTX_BE_STR` test on its result (`src/core/ntx_torrent.c:186` and `:192` for
+/// `pieces`, `src/core/ntx_torrent_v2.c:72-74` for `pieces root`).
 #[total]
 fn dict_bytes(v: &Value, key: &[u8]) -> Option<Vec<u8>>
     ensures { result ≡ specs.get_bytes v.now key.now }
@@ -214,7 +214,7 @@ fn dict_bytes(v: &Value, key: &[u8]) -> Option<Vec<u8>>
 /// `v`'s value under `key`, as a non-negative integer, `None` when the key is absent, is not an integer, or
 /// is negative. bencode's integers are signed (src/proto/ntx_bencode.h's `int64_t i`), so every length, piece
 /// length and flag in a metainfo has to pass this gate; the C spells the same gate as `be->i < 0`
-/// (src/core/ntx_torrent_v2.c:70, src/core/ntx_torrent.c:188).
+/// (src/core/ntx_torrent_v2.c:70, src/core/ntx_torrent.c:392).
 #[total]
 fn dict_nat(v: &Value, key: &[u8]) -> Option<u64>
     ensures { result ≡ specs.get_nat v.now key.now }
@@ -249,7 +249,7 @@ fn has_key(v: &Value, key: &[u8]) -> bool
 
 /// Is `fe` a padding file by BEP 47's second spelling, `attr` carrying a `p`? "If the file is marked as
 /// padding by either this attribute or its path beginning with ``.pad``". mirrors the `attr` half of
-/// tt_v1_is_padding (src/core/ntx_torrent.c:324-328).
+/// tt_v1_is_padding (src/core/ntx_torrent.c:327-328).
 #[total]
 fn attr_is_padding(fe: &Value) -> bool
     ensures { result ≡ specs.attr_p fe.now }
@@ -263,7 +263,7 @@ fn attr_is_padding(fe: &Value) -> bool
 /// Is `fe` a padding file by BEP 47's recommended spelling, `path` being `[".pad", "N"]` with `N` a
 /// non-empty run of digits? "The second path component, an integer, is the number of bytes of padding, and
 /// MUST NOT be 0 or omitted" -- a `0` is such a run, and the C's own padding test
-/// (src/core/ntx_torrent.c:330-341) accepts `".pad/0"` too, so refusing zero is the alignment arithmetic's
+/// (src/core/ntx_torrent.c:329-340) accepts `".pad/0"` too, so refusing zero is the alignment arithmetic's
 /// job, not this test's. mirrors the `path` half of tt_v1_is_padding.
 #[total]
 fn path_is_padding(fe: &Value) -> bool
@@ -284,7 +284,7 @@ fn path_is_padding(fe: &Value) -> bool
     first.as_slice() == PAD && digits_ok(second.as_slice())
 }
 
-/// Either spelling of BEP 47's padding file. mirrors tt_v1_is_padding (src/core/ntx_torrent.c:324-342).
+/// Either spelling of BEP 47's padding file. mirrors tt_v1_is_padding (src/core/ntx_torrent.c:325-342).
 #[total]
 fn is_padding(fe: &Value) -> bool
     ensures { result ≡ specs.is_padding_entry fe.now }
@@ -295,7 +295,7 @@ fn is_padding(fe: &Value) -> bool
 // ---- the v1 file list (BEP 3, BEP 27, BEP 47) -------------------------------------------------
 
 /// Every element of a v1 `path` is an acceptable component, and there is at least one: BEP 3's "(a zero
-/// length list is an error case)" plus src/core/ntx_store.c:276-288's four refusals, component by component.
+/// length list is an error case)" plus src/core/ntx_store.c:277-281's four refusals, component by component.
 #[total]
 fn path_ok(xs: &[Value]) -> bool
     ensures { result ≡ specs.v1_path_ok xs.now }
@@ -336,7 +336,7 @@ fn path_components(xs: &[Value]) -> Vec<Vec<u8>>
 
 /// One `files` entry as a `FileMeta`: BEP 3's "length: The length of the file, in bytes" as a non-negative
 /// integer, and a `path` that is a non-empty list of acceptable components. The C reads the same two keys at
-/// src/core/ntx_torrent.c:212-231 and refuses a missing `length` there.
+/// src/core/ntx_torrent.c:390-393 and refuses a missing `length` there.
 #[total]
 fn v1_entry(fe: &Value) -> Option<FileMeta>
     ensures { specs.opt_file_eqb (specs.v1_entry fe.now) result ≡ true }
@@ -428,7 +428,7 @@ fn key_ok(k: &[u8]) -> bool
 }
 
 /// `.` becomes `_`, `..` becomes `__`, and a `/` inside a component becomes `_`. BEP 52 keeps the name as
-/// written; this is src/core/ntx_torrent_v2.c:33-44, which is what folds a key into a path. Sanitising
+/// written; this is src/core/ntx_torrent_v2.c:33-47, and :49-62, `join_path`, is what folds the result into a path. Sanitising
 /// rather than refusing here is the controller's ruling and what the C does.
 #[total]
 fn clean_key(k: &[u8]) -> Vec<u8>
@@ -634,7 +634,7 @@ fn tree_ok(info: &Value) -> bool
 }
 
 /// A leaf as a `FileMeta`: the components it was reached by, reversed and with the empty ones dropped
-/// (src/core/ntx_torrent_v2.c:117-122 joins an empty component into nothing), its §length, and its §pieces
+/// (src/core/ntx_torrent_v2.c:117-120 hands the sanitised key to `join_path`, :49-62, which adds the separator and nothing else for an empty one), its §length, and its §pieces
 /// root only when it has bytes -- BEP 52's "Presence of this field is determined by the length of the file".
 #[total]
 fn leaf_file(node: &Value, prefix: &[Vec<u8>]) -> Option<FileMeta>
@@ -845,7 +845,7 @@ pub fn sum_lengths(fs: &[FileMeta]) -> Option<u64>
 /// The piece count BEP 52's layout gives: each file is aligned to a piece boundary and "The last piece of
 /// each file may be shorter than the specified piece length, resulting in an alignment gap", so each file
 /// owes its own ceiling. mirrors `first_piece += ceil_div(len, piece_len)`
-/// (src/core/ntx_torrent_v2.c:92).
+/// (src/core/ntx_torrent_v2.c:85 and :90).
 #[total]
 fn np_files(fs: &[FileMeta], ps: u64) -> Option<u64>
     ensures { result ≡ specs.np_files_some (specs.file_metas_of fs.now) ps }
@@ -863,7 +863,7 @@ fn np_files(fs: &[FileMeta], ps: u64) -> Option<u64>
     Some(acc)
 }
 
-/// The end of the v2 address space, the C's own arithmetic (src/core/ntx_torrent_v2.c:94
+/// The end of the v2 address space, the C's own arithmetic (src/core/ntx_torrent_v2.c:92
 /// `addr_end = first_piece * piece_len + len` for the last non-empty file), which is the number BEP 52
 /// §Upgrade Path's identical-alignment check compares the v1 total against.
 #[total]
@@ -898,7 +898,7 @@ fn addr_end(fs: &[FileMeta], ps: u64) -> Option<u64>
 }
 
 /// §info dictionary's "It must be a power of two and at least 16KiB". The mask test is
-/// src/core/ntx_torrent_v2_layers.c:44's, and zero is refused by both halves.
+/// src/core/ntx_torrent.c:476's and the floor is :474's, and zero is refused by both halves.
 #[total]
 fn v2_piece_len_ok(ps: u64) -> bool
     ensures { result ≡ specs.v2_piece_len ps }
@@ -907,8 +907,8 @@ fn v2_piece_len_ok(ps: u64) -> bool
 }
 
 /// The number of hashes in a v1 `pieces` string, or zero when there is no usable one: BEP 3's "The piece
-/// hashes are concatenated ... 20 bytes each", which is src/core/ntx_torrent.c:192's empty check and :199's
-/// `% NTX_SHA1_LEN` check, and the count :204 compares against the layout's.
+/// hashes are concatenated ... 20 bytes each", which is src/core/ntx_torrent.c:192's two tests (`sn == 0` and `sn % 20 != 0`) and
+/// the count :207 compares against the layout's.
 #[total]
 fn n_hashes(info: &Value) -> u64
     ensures { result ≡ specs.n_hashes info.now }
@@ -929,7 +929,7 @@ fn n_hashes(info: &Value) -> u64
 
 /// Is `whole`'s `piece layers` there and a dictionary? "A torrent is not valid if this field is absent",
 /// and §piece layers calls the value "A dictionary of strings"
-/// (src/core/ntx_torrent.c:676 refuses one that is not).
+/// (src/core/ntx_torrent.c:679 refuses one that is not).
 #[total]
 fn layers_present(whole: &Value) -> bool
     ensures { result ≡ specs.layers_present whole.now }
@@ -969,7 +969,7 @@ fn big_count(root: &[u8], fs: &[FileMeta], ps: u64) -> Option<u64>
 /// One entry: a 32-byte key, a value that is a whole number of 32-byte hashes, and that many hashes for the
 /// file the key names. "The keys are the merkle roots while the values consist of concatenated hashes of one
 /// layer within that merkle tree ... All hashes are stored in their binary format", the count being
-/// src/core/ntx_torrent_v2_layers.c:52's `n_hashes = ceil_div(len, piece_len)`.
+/// src/core/ntx_torrent_v2.c:85's `np64 = (len - 1) / ps + 1`, which src/core/ntx_torrent_v2_layers.c:42 asks of the value as `v->sn == np * 32`.
 #[total]
 fn layer_row_ok(root: &[u8], layer: &[u8], fs: &[FileMeta], ps: u64) -> bool
     ensures { result ≡ specs.row_ok root.now layer.now (specs.file_metas_of fs.now) ps }
@@ -1133,7 +1133,7 @@ fn rows_eq(a: &[FileMeta], b: &[FileMeta]) -> bool
 
 /// The tree's table with BEP 47's padding files set aside, which is what §Upgrade Path compares: "a
 /// multifile torrent must use BEP 47 padding files to achieve identical alignment", so the padding is the
-/// one thing the two tables are allowed to differ by. mirrors the `ntx_torrent.c:380` skip, widened to the
+/// one thing the two tables are allowed to differ by. mirrors the `ntx_torrent.c:415` skip, widened to the
 /// tree's side as well.
 #[total]
 fn drop_padding(fs: &[FileMeta]) -> Vec<FileMeta>
@@ -1154,7 +1154,7 @@ fn drop_padding(fs: &[FileMeta]) -> Vec<FileMeta>
 
 /// Is a component list a BEP 47 padding path -- `[".pad", "N"]` with `N` a non-empty run of digits? The
 /// `FileMeta`'s own components, so the tree's padding files are recognised the same way the v1 ones are;
-/// the C skips them only on the v1 side (src/core/ntx_torrent.c:380) and so refuses the conformant torrent
+/// the C skips them only on the v1 side (src/core/ntx_torrent.c:415) and so refuses the conformant torrent
 /// whose tree carries the padding §Upgrade Path requires.
 #[total]
 fn specs_side_padding(cs: &[Vec<u8>]) -> bool
@@ -1304,7 +1304,7 @@ fn meta_version(info: &Value) -> Option<u64>
 
 /// BEP 3's "piece length: The number of bytes in each piece the file is split into", at least one and at
 /// most 64 MiB -- the ceiling is src/core/ntx_torrent.h:12's `NTX_TORRENT_MAX_PIECE_LEN`, used at
-/// src/core/ntx_torrent.c:188 and :490, and it is also what keeps the count inside the pinned `u32`.
+/// src/core/ntx_torrent.c:188 and :477, and it is also what keeps the count inside the pinned `u32`.
 #[total]
 fn piece_length(info: &Value) -> Option<u64>
     ensures { result ≡ specs.piece_length_of info.now }
@@ -1421,7 +1421,7 @@ fn acceptable(info: &Value, whole: &Value) -> bool
 
 /// BEP 3 §info dictionary's `pieces`: a non-empty string whose length is a multiple of 20 ("The piece hashes
 /// are concatenated ... 20 bytes each"), and the number of hashes is the number of pieces the layout gives --
-/// src/core/ntx_torrent.c:204's `hashes != expected`. A torrent with no bytes has no piece and no hash, so a
+/// src/core/ntx_torrent.c:207's `if ((uint64_t)np != (size + ps - 1) / ps)`. A torrent with no bytes has no piece and no hash, so a
 /// total of nothing is refused, which src/core/ntx_store.c:268 also refuses.
 #[total]
 fn v1_body(info: &Value, ps: u64) -> bool
@@ -1520,7 +1520,7 @@ fn hybrid_half(info: &Value, name: &[u8], fs: &[FileMeta], ps: u64) -> bool
 /// `info` really is `whole`'s `info` -- whether its sha256 or sha1 is the hash the caller is fetching --
 /// this crate cannot say, having no hasher; `v2-info-not-checked` says so.
 ///
-/// mirrors `ntx_torrent_validate_metainfo` (src/core/ntx_torrent.c:560), which the same three-way agreement
+/// mirrors `ntx_torrent_validate_metainfo` (src/core/ntx_torrent.c:667-685), which the same three-way agreement
 /// in rattle/tools/gen_vectors.py grades row by row.
 #[total]
 pub fn validate(info: &Value, whole: &Value) -> Option<TorrentMeta>

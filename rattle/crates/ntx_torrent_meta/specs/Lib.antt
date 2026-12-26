@@ -62,19 +62,20 @@
 --
 -- Four things this file does not get from a standard, each named where it is used: the piece-length
 -- ceiling (src/core/ntx_torrent.h:12 NTX_TORRENT_MAX_PIECE_LEN, used at src/core/ntx_torrent.c:188 and
--- :490, the same ceiling keeping a length inside u32 -- test/t_torrent_hostile.c:85), the u64 ceiling on
+-- :477, the same ceiling keeping a length inside u32 -- test/t_torrent_hostile.c:85), the u64 ceiling on
 -- the total (src/core/ntx_store.c:265), the refusal of an empty, ".", "..", "/" or NUL component on the
 -- v1 side (BEP 3's only word is "(a zero length list is an error case)"; the refusal itself is
--- src/core/ntx_store.c:276-288 `ntx_store_file_rel`'s builder), and the sanitising of v2 tree keys (BEP
--- 52 keeps the name as written; src/core/ntx_torrent_v2.c:30-47 is what folds a component into a path,
--- mapping "." to "_", ".." to "__" and every "/" inside a component to "_", while :117-122 leaves the
--- prefix unchanged for an empty component). Sanitising rather than refusing on the tree side is the
+-- src/core/ntx_store.c:277-281 `ntx_store_path_append`, which `ntx_store_file_rel` (:290-302) calls
+-- once per component), and the sanitising of v2 tree keys (BEP
+-- 52 keeps the name as written; src/core/ntx_torrent_v2.c:33-47 sanitises a component and :49-62, `join_path`, folds it into a path,
+-- mapping "." to "_", ".." to "__" and every "/" inside a component to "_"; :117-122 hands an empty component to
+-- `join_path`, which appends the separator and nothing else for it). Sanitising rather than refusing on the tree side is the
 -- controller's ruling and it is what the C does; the v1 side has no sanitising step, so there the same
 -- components are refused.
 --
 -- Two things nothing here proves, each named by a row in rattle/testdata/torrent.rt: that a `piece
 -- layers` value really is the merkle layer of the root it is keyed by (that is
--- src/core/ntx_torrent_v2_layers.c:71 `ntx_merkle_root_from_layer`, Task 10's `ntx_merkle` crate --
+-- src/core/ntx_torrent_v2_layers.c:44-46 with `ntx_merkle_root_from_layer` (src/core/ntx_merkle.h:49), Task 10's `ntx_merkle` crate --
 -- `v2-layers-unverified`), and that the `info` dictionary handed to `validate` is the one `whole` carries
 -- under `info` (this crate has no hasher, so `v2-info-not-checked` says so).
 --
@@ -102,7 +103,7 @@ from Rattle.ntx_torrent_meta.types use FileMeta, TorrentMeta
 -- ---- the sizes -------------------------------------------------------------------------------
 
 -- BEP 3 §info dictionary's v1 hash width ("The piece hashes are concatenated ... 20 bytes each"), and
--- src/core/ntx_torrent.h:11 NTX_SHA1_LEN.
+-- the C has no `NTX_SHA1_LEN`; its own test is src/core/ntx_torrent.c:192, `pieces->sn % 20 != 0`.
 abbrev pub HASH_LEN : ℕ
 HASH_LEN = 20
 
@@ -116,7 +117,7 @@ abbrev pub MIN_PIECE : ℕ
 MIN_PIECE = 16384
 
 -- No BEP gives a ceiling; src/core/ntx_torrent.h:12 NTX_TORRENT_MAX_PIECE_LEN is 64 MiB, used at
--- src/core/ntx_torrent.c:188 and :490.
+-- src/core/ntx_torrent.c:188 and :477.
 abbrev pub MAX_PIECE : ℕ
 MAX_PIECE = 67108864
 
@@ -304,7 +305,7 @@ is_dotdot c = eqb (length c) 2 && eqb (get_or c zero zero) 0x2e && eqb (get_or c
 -- ---- the v1 file list (BEP 3, BEP 27, BEP 47) -------------------------------------------------
 
 -- BEP 3 §info dictionary's `path` element. BEP 3's only word on its shape is "(a zero length list is an
--- error case)", so this test is src/core/ntx_store.c:276-288's: an empty component, ".", "..", a
+-- error case)", so this test is src/core/ntx_store.c:277-281's: an empty component, ".", "..", a
 -- component holding "/" and a component holding a NUL are refused. The v1 side has no sanitising step,
 -- so refusing is the only thing that keeps a torrent from naming a file outside the download directory.
 abbrev pub v1_component_ok : List ℕ → Bool
@@ -357,7 +358,7 @@ all_digits (c ∷ rest) = cond (leb 0x30 c && leb c 0x39) (more_digits rest) fal
 
 -- BEP 47 §Padding files: "the first path component ... MUST be .pad. The second path component, an
 -- integer ... MUST NOT be 0 or omitted" -- two components, the first `.pad`, the second a non-empty run
--- of digits (src/core/ntx_torrent.c:330-341 checks the same).
+-- of digits (src/core/ntx_torrent.c:329-340 checks the same).
 abbrev pub is_padding_path : List (List ℕ) → Bool
 is_padding_path cs =
   cond (eqb (length cs) 2)
@@ -368,7 +369,7 @@ abbrev pub pad_path : Value → Bool
 pad_path fe = is_padding_path (path_bytes (get_list fe k_path))
 
 -- BEP 47's two spellings, read off a `files` entry: 'attr' carrying a `p`, or the recommended path.
--- mirrors tt_v1_is_padding (src/core/ntx_torrent.c:324-342).
+-- mirrors tt_v1_is_padding (src/core/ntx_torrent.c:325-342).
 abbrev pub is_padding_entry : Value → Bool
 is_padding_entry fe = attr_p fe || pad_path fe
 
@@ -408,7 +409,7 @@ v1_entries_kept (x ∷ rest) =
 -- The v1 file table: BEP 3's "There is also a key ``length`` or a key ``files``, but not both or
 -- neither". `name` is the single file's name, which is why it has to be a usable component: BEP 3's "the
 -- suggested file name" that is not a name would name a file the store refuses to build
--- (src/core/ntx_store.c:276-288).
+-- (src/core/ntx_store.c:277-281).
 abbrev pub v1_files_of : Value → List ℕ → Option (List SpecFile)
 v1_files_of info name =
   cond (some (get info k_length) && some (get info k_files)) None
@@ -619,7 +620,7 @@ abbrev mutual
 
   -- One directory's rows, in the dictionary's own order. The fuel is the *directory's*: every row is asked
   -- at the same `walk_child (fuel - 1)`, the way `every_child_ok` asks every child at the same
-  -- `tree_child_ok (fuel - 1)`, because `walk_node` (src/core/ntx_torrent_v2.c:128-148) carries a prefix and
+  -- `tree_child_ok (fuel - 1)`, because `walk_node` (src/core/ntx_torrent_v2.c:107-125) carries a prefix and
   -- no row counter. A fuel that fell with the position in the list would refuse the tenth row of a wide
   -- directory and accept its first, which is not what the C does at any depth.
   pub rows_go : ℕ → List (List ℕ × Value) → List (List ℕ) → Option (List SpecFile)
@@ -638,7 +639,7 @@ abbrev mutual
 
 -- The files the tree holds, in the order ntx_torrent_v2_tree_walk (src/core/ntx_torrent_v2.c:128-148)
 -- appends them: pre-order, a subdirectory's contents spliced in where its name sits. Components come out
--- sanitised the way src/core/ntx_torrent_v2.c:30-47 sanitises them, and an empty component contributes
+-- sanitised the way src/core/ntx_torrent_v2.c:33-47 sanitises them, and an empty component contributes
 -- nothing (:117-122). BEP 52 keeps the name itself: "The name of the file would be the concatenation of
 -- all the keys above it."
 abbrev pub tree_files_of : ℕ → Value → Option (List SpecFile)
@@ -657,7 +658,7 @@ abbrev pub sum_files : List SpecFile → Option ℕ
 sum_files fs = sum_go fs zero
 
 -- BEP 52 §info dictionary's "The last piece of each file may be shorter than the specified piece length,
--- resulting in an alignment gap" gives each file its own ceiling, which is src/core/ntx_torrent_v2.c:92
+-- resulting in an alignment gap" gives each file its own ceiling, which is src/core/ntx_torrent_v2.c:85 and :90
 -- `first_piece += ceil_div(len, piece_len)`.
 abbrev pub ceil_div : ℕ → ℕ → ℕ
 ceil_div a b = cond (ltb b zero) zero ((a + b - 1) / b)
@@ -672,13 +673,13 @@ end_go (f ∷ rest) ps first end =
   end_go rest ps (first + ceil_div (spec_length f) ps)
     (cond (ltb zero (spec_length f)) (first * ps + spec_length f) end)
 
--- The end of the v2 address space, the C's own arithmetic (src/core/ntx_torrent_v2.c:94
+-- The end of the v2 address space, the C's own arithmetic (src/core/ntx_torrent_v2.c:92
 -- `addr_end = first_piece * piece_len + len` for the last non-empty file).
 abbrev pub addr_end : List SpecFile → ℕ → ℕ
 addr_end fs ps = end_go fs ps zero zero
 
 -- The same two, in the shape the code can compute: u64 has no room past `U64_MAX`, and the C's own loop
--- (src/core/ntx_torrent_v2.c:92,:94) wraps there. The validator refuses instead, the way `sum_files`
+-- (src/core/ntx_torrent_v2.c:92) wraps there. The validator refuses instead, the way `sum_files`
 -- refuses a length total that would leave u64, so no caller ever compares a wrapped number.
 abbrev pub np_files_some : List SpecFile → ℕ → Option ℕ
 np_files_some fs ps = cond (ltb U64_MAX (np_files fs ps)) None (Some (np_files fs ps))
@@ -693,19 +694,19 @@ addr_end_some fs ps = cond (ltb U64_MAX (addr_end fs ps)) None (Some (addr_end f
 -- within that merkle tree ... All hashes are stored in their binary format." and "A torrent is not valid if
 -- this field is absent, the contained hashes do not match the merkle roots or are not from the correct
 -- layer." Whether those hashes build the root they are keyed by is
--- src/core/ntx_torrent_v2_layers.c:71's question, not this file's -- see the header.
+-- src/core/ntx_merkle.h:49's question, not this file's -- see the header.
 
 -- §piece layers: "A torrent is not valid if this field is absent". The C takes the layers as a nullable
 -- argument and accepts their absence (src/core/ntx_torrent.c:505-518, test/t_bep52_meta.c:295
 -- "nolayers-accept"); the fetched standard outranks it here and `v2-layers-absent` is the row that says so.
 -- A value that is there but is not a dictionary is the same refusal -- §piece layers calls it "A dictionary
--- of strings" and src/core/ntx_torrent.c:676 refuses it (`v2-layers-not-dict`).
+-- of strings" and src/core/ntx_torrent.c:679 refuses it (`v2-layers-not-dict`).
 abbrev pub layers_present : Value → Bool
 layers_present whole = elim (get whole k_piece_layers) [ None ↦ false | Some v ↦ is_dict v ]
 
 -- The dictionary's entries as pairs of byte strings. A value that is not a string is not "concatenated
 -- hashes of one layer", so the whole dictionary is refused rather than that one entry, which is what
--- src/core/ntx_torrent_v2_layers.c:38 asks of every entry before it asks anything of any file.
+-- src/core/ntx_torrent_v2_layers.c:29-47 asks of every entry before it asks anything of any file.
 abbrev pub byte_rows : List (List ℕ × Value) → Option (List (List ℕ × List ℕ))
 byte_rows [] = Some []
 byte_rows ((k , Bytes bs) ∷ rest) =
@@ -716,7 +717,7 @@ abbrev pub layer_pairs : Value → Option (List (List ℕ × List ℕ))
 layer_pairs whole = byte_rows (rows_of whole k_piece_layers)
 
 -- Only a file larger than a piece has a layer: "For each file in the file tree that is larger than the piece
--- size"; a smaller file's hashes are its root, and src/core/ntx_torrent_v2_layers.c:47 takes that case
+-- size"; a smaller file's hashes are its root, and src/core/ntx_torrent_v2_layers.c:54 takes that case
 -- without a layer. The count is the file's own, so two files with the same root (§pieces root's "identical
 -- files always result in the same root hash") share one entry, and a key no such file carries is the
 -- `extra key` refusal of src/core/ntx_torrent_v2_layers.c:40.
@@ -740,7 +741,7 @@ row_ok k v files ps =
 -- Every entry is a root key and a whole number of hashes whose count is the layer its file's size gives:
 -- "The keys are the merkle roots while the values consist of concatenated hashes of one layer within that
 -- merkle tree ... All hashes are stored in their binary format", and the count is
--- src/core/ntx_torrent_v2_layers.c:52's `n_hashes = ceil_div(len, piece_len)`.
+-- src/core/ntx_torrent_v2.c:85's `np64 = (len - 1) / ps + 1`, which src/core/ntx_torrent_v2_layers.c:42 asks of the value as `v->sn == np * 32`.
 abbrev pub entries_ok : List (List ℕ × List ℕ) → List SpecFile → ℕ → Bool
 entries_ok [] _ _ = true
 entries_ok ((k , v) ∷ rest) files ps =
@@ -794,7 +795,7 @@ member_of whole r =
 
 -- BEP 3 §info dictionary and BEP 52 §info dictionary both list `name`; the pinned field is a `Vec`, not an
 -- `Option`, so a torrent without one is not a torrent. The C never asks in the v2 path
--- (src/core/ntx_torrent.c:226-232 copies it for v1, :527-530 invents "torrent" for v2), so the rows that
+-- (src/core/ntx_torrent.c:226-232 copies it for v1, :566-572 takes v2's from the first file's path basename; no "torrent" literal is anywhere in the C), so the rows that
 -- refuse a v2 torrent for want of a `name` carry the label.
 abbrev pub name_of : Value → Option (List ℕ)
 name_of info = get_bytes info k_name
@@ -842,7 +843,7 @@ meta_version_of info =
       | Some n ↦ cond (leb n MAX_META_VERSION) (Some (cond (eqb n 2) 2 zero)) None ] )
     (Some zero)
 
--- The same test as src/core/ntx_torrent_v2_layers.c:44's `(piece_len & (piece_len - 1)) != 0` refusal,
+-- The same test as src/core/ntx_torrent.c:476's `(ps64 & (ps64 - 1)) != 0` refusal,
 -- and one bitwise answer rather than a walk, so no measure is needed for it.
 abbrev pub pow2 : ℕ → Bool
 pow2 ps = cond (ltb zero ps) (eqb (bit_and ps (ps - 1)) zero) false
@@ -850,7 +851,7 @@ pow2 ps = cond (ltb zero ps) (eqb (bit_and ps (ps - 1)) zero) false
 -- ---- the whole validator ----------------------------------------------------------------------
 
 -- BEP 52 §info dictionary: "It must be a power of two and at least 16KiB." The C's mask test is
--- src/core/ntx_torrent_v2_layers.c:44; `pow2` is the same test as a walk the prover can induct on.
+-- src/core/ntx_torrent.c:476, beside the 16 KiB floor at :474; `pow2` is the same test as a walk the prover can induct on.
 abbrev pub v2_piece_len : ℕ → Bool
 v2_piece_len ps = leb MIN_PIECE ps && pow2 ps
 
@@ -869,7 +870,6 @@ v2_piece_len ps = leb MIN_PIECE ps && pow2 ps
 -- proofs/Lib.antt are the torrent that showed it.
 abbrev pub files_of : Value → List ℕ → Option (List SpecFile)
 files_of info name =
-  cond (some (get info k_file_tree)) (tree_files_of FUEL info) (v1_files_of info name)
   elim (meta_version_of info)
   [ None ↦ None
   | Some mv ↦ cond (eqb mv 2) (tree_files_of FUEL info) (v1_files_of info name) ]
@@ -894,7 +894,7 @@ ceil_total fs ps = ceil_div (elim (sum_files fs) [ None ↦ zero | Some t ↦ t 
 
 -- BEP 3 §info dictionary's `pieces`: a non-empty string whose length is a multiple of 20 ("The piece
 -- hashes are concatenated ... 20 bytes each"), and the number of hashes must be the number of pieces the
--- layout gives -- src/core/ntx_torrent.c:204's `hashes != expected`. A torrent with no bytes has no piece
+-- layout gives -- src/core/ntx_torrent.c:207's `if ((uint64_t)np != (size + ps - 1) / ps)`. A torrent with no bytes has no piece
 -- and no hash, so a total of nothing is refused (src/core/ntx_store.c:268 refuses it too).
 abbrev pub v1_body : Value → ℕ → Bool
 v1_body info ps =
@@ -1068,7 +1068,7 @@ opt_bytes_eqb (Some bs) n = list_eq eqb bs n
 -- ---- the projections `validate` is held to ----------------------------------------------------
 
 -- The pinned `FileMeta`, field by field, against what the validator computed. `path`, `length` and
--- `pieces_root` are src/core/ntx_torrent_v2.h:16-20's `ntx_v2_file` in types total code can own, so each
+-- `pieces_root` are src/core/ntx_torrent_v2.h:12-18's `ntx_v2_file` in types total code can own, so each
 -- field is claimed on its own.
 abbrev pub file_eqb : SpecFile → FileMeta → Bool
 file_eqb (p , l , r) fm =

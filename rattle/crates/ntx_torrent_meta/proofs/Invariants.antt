@@ -14,7 +14,6 @@ from std.Path use ap, subst, sym, ◌∙◌
 
 from Rattle.ntx_torrent_meta.crate.given use
     addr_end-given, align_ok-given, big_count-given, child_ok-given, clean_key-given, copy_bytes-given,
-    new_path-given, dir_ok-given, digits_ok-given, drop_padding-given, files_eq-given, has_byte-given,
     new_path-given, dir_ok-given, digits_ok-given, drop_padding-given, files_eq-given, has_byte-given, rows_eq-given,
     has_empty_key-given, has_layer_root-given, layers_ok-given, leaf_file-given, np_files-given,
     num_pieces-given, path_components-given, path_ok-given, paths_eq-given, props_rows_ok-given,

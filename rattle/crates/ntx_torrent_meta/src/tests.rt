@@ -123,7 +123,7 @@ fn the_c_divergences_are_the_labelled_rows() {
 }
 
 /// The seventeen labelled rows: eleven about the v1 `name` and `path` elements, whose four refusals this
-/// crate takes from `ntx_store.c:276-288`'s builder rather than from BEP 3 (the C's `tt_validate_v1` asks
+/// crate takes from `ntx_store.c:277-281`'s builder rather than from BEP 3 (the C's `tt_validate_v1` asks
 /// for neither), one about BEP 52 §length's sibling entries that `ntx_torrent_v2.c:69-77` lets through, two
 /// about `ntx_torrent_v2.h:9,:13`'s 64-file and 768-byte buffers, one about the mandatory
 /// `piece layers` the C takes as a nullable argument, one whose layer hashes are checked for shape but not

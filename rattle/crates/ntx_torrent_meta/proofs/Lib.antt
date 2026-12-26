@@ -36,7 +36,6 @@ from Rattle.ntx_torrent_meta.crate.needs use
     align_ok-nonzero_rem-off-goal, 
     big_count-returns-then-length-ps-goal, child_ok-returns-then-has_empty_key-goal, 
     clean_key-loop-i-preserved-goal, digits_ok-loop-i-preserved-goal, dir_ok-loop-i-init-goal, 
-    drop_padding-loop-i-preserved-goal, files_eq-returns-then-len-len-goal, 
     drop_padding-loop-i-preserved-goal, files_eq-returns-then-len-len-goal,
     rows_eq-loop-i-preserved-goal, rows_eq-returns-goal, rows_eq-returns-then-len-len-goal,
     rows_eq-returns-then-length-length-goal, 
@@ -316,7 +315,7 @@ paths_eqb-snoc [] (y' ∷ ys) x y h = grind (h)
 paths_eqb-snoc (x' ∷ xs) [] x y h = grind (h)
 paths_eqb-snoc (x' ∷ xs) (y' ∷ ys) x y h = grind (paths_eqb-snoc xs ys x y)
 
--- `files_eqb2 a b` is `files_meta_eqb (file_metas_of a) b` (specs/Lib.antt:1053-1059): the left list is
+-- `files_eqb2 a b` is `files_meta_eqb (file_metas_of a) b` (specs/Lib.antt:1111-1112): the left list is
 -- converted to spec files and the right one is not, so the two sides are not symmetric and the same care
 -- applies. `file_metas_of (x  ∷  rest)` is a `::` on the specs side, which is what makes the false arms
 -- structural here too.
@@ -655,6 +654,7 @@ files_meta_eqb-to-files_eqb (x ∷ xs) [] pr = grind (pr)
 files_meta_eqb-to-files_eqb (x ∷ xs) (g ∷ rest) pr =
   grind (files_meta_eqb-to-files_eqb xs rest (grind (pr)))
 
+
 pub spec_eqb-trans : (x y z : SpecFile) →
     spec_eqb x y ≡ true → spec_eqb y z ≡ true → spec_eqb x z ≡ true
 unfolding spec_eqb
@@ -863,7 +863,7 @@ files_meta_eqb-of-metas [] = grind
 files_meta_eqb-of-metas (g ∷ rest) = grind (files_meta_eqb-of-metas rest, file_eqb-of-self g)
 
 -- The comparison the *code* answers with and the comparison the *spec* asks for. `files_eq`'s contract is
--- `files_eqb2 a b`, which is `files_meta_eqb (file_metas_of a) b` (`specs/Lib.antt:1050`) -- it reads a
+-- `files_eqb2 a b`, which is `files_meta_eqb (file_metas_of a) b` (`specs/Lib.antt:1111-1112`) -- it reads a
 -- `FileMeta` through `file_eqb` -- while `tables_agree` and `hybrid_ok` ask for `files_eqb`, which reads a
 -- `SpecFile` through `spec_eqb`. The two look at the same three fields, so they agree, but nothing in the file
 -- said so: every arm that has to move from a callee's `files_eqb2` to a spec's `files_eqb` was stuck on
@@ -2060,7 +2060,7 @@ files-of-none-then-acceptable-false info whole name nm pr =
 
 
 -- Version 2 with no tree at all: the v2 arm cannot find a tree to walk, so this one needs no table premise
--- -- and it is the C's answer too, `tt_validate_v2` at src/core/ntx_torrent.c:709 refusing without one.
+-- -- and it is the C's answer too, `tt_validate_v2` refusing without one at src/core/ntx_torrent.c:481, called from :709.
 pub files-of-none-v2-no-tree-then-false : (info whole : Value) (name : List ℕ) →
     name ≡ name_or info → meta_version_of info ≡ Some 2 → some (get info k_file_tree) ≡ false →
     acceptable info whole ≡ false
@@ -2218,7 +2218,7 @@ deep-walk = refl
 -- is 2^64-1, whose sum is 2^64. C stops there (`if ((uint64_t)flen->i > UINT64_MAX - off) { /* sum wraps
 -- 2^64 */ ok = 0; break; }`). `ps` is 1 so BEP 47's alignment question (1 % 1 is 0) cannot be the reason for
 -- the answer, and the only clause left that says `false` is the wrap. Deleting that clause of `specs.align_go`
--- turns this red; reverting the guard at src/lib.rt:1170 turns `align_ok-overflow_add-off` red, which is the
+-- turns this red; reverting the guard at src/lib.rt:1198 turns `align_ok-overflow_add-off` red, which is the
 -- other half of the claim - this fact is the spec's side, and `align_ok`'s `ensures` is what joins the code
 -- to it, exactly as `deep-dir-forty` and `deep-acceptable` pin the tree walk's boundary from the spec side.
 abbrev pub wrap-files : List Value
