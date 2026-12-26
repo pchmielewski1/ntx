@@ -367,7 +367,6 @@ pub file_metas_of-app : (a b : List FileMeta) →
 unfolding file_metas_of
 file_metas_of-app [] b = grind
 file_metas_of-app (fm ∷ a) b = grind (file_metas_of-app a b)
-
 pub list_eq-refl : (xs : List ℕ) → list_eq eqb xs xs ≡ true
 unfolding list_eq
 list_eq-refl [] = refl
@@ -2817,6 +2816,17 @@ leaf_file-returns known =
 -- the name and type are the checker's paste text, unchanged.
 pub walk_into-returns {𝓁} : walk_into-returns-goal {𝓁}
 walk_into-returns known = grind (known)
+  -- ATTEMPT 4, the owner's hypothesis, tested and falsified (j219-SNOC.log, j220-SNOCb.log). The bridge was
+  -- to be `file_metas_of (xs ++ [ fm ]) ≡ file_metas_of xs ++ [ (fm.path , fm.length , fm.pieces_root) ]`,
+  -- which composes with the push fact so the two sides of `list_eq file_eqb` meet. The lemma itself checks
+  -- (one line from `file_metas_of-app`, no block printed for it) and citing it with `file_metas_of-app`,
+  -- `file_metas_of`, `spec_files`, `walk`, `rows_go` and `list_eq` left the counts at 32/34 with this row
+  -- still open and naming the same terms -- so the append is not the obstacle. The obstacle is the one
+  -- attempt 2 printed: `some (walk known.args.fuel (Some known.args.v.now) known.args.prefix.now) = false`
+  -- in the model, i.e. the walk is not known to have succeeded at all, and no congruence about
+  -- `file_metas_of` can supply that. The lemma and the citation are out again -- an uncited lemma is dead
+  -- weight -- and what is owed stays the route lemma about `walk`/`rows_go` at the loop's exit index, which
+  -- has to produce the success rather than re-bracket the append.
   -- THREE ATTEMPTS, all "no proof", so this row is handed over with the checker's model rather than ground
   -- on further. Its goal, verbatim (j209-B2c.log:2761):
   --   the goal fails, where it asks for `list_eq file_eqb (file_metas_of known.args.out.old ++ spec_files
