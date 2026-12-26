@@ -1203,7 +1203,15 @@ fn hybrid_ok(info: &Value, name: &[u8], fs: &[FileMeta], ps: u64, n: u64) -> boo
     // `align_go` over no entries is `true`, which is what the spec's `get_list` answers for an info
     // dictionary with no `files` key at all -- and `tables_agree` has already required one.
     match dict_get(info, K_FILES) {
-        Some(Value::List(xs)) => align_ok(xs.as_slice(), ps),
+        // Bound rather than left as an arm's value: a call whose answer *is* a match arm's value gets no
+        // record in this crate's theorem cache -- `let aligned = match ... { ... => align_ok(...) }` was
+        // tried and `grep -a` over the whole cache still shows no `*-known-N.align_ok`, so the prover had
+        // nothing to read the callee's contract from. Every call here that does have one (`np_files-np`,
+        // `addr_end-last`, `tables_agree`, `v1_total`) sits in a statement. Same value, same order.
+        Some(Value::List(xs)) => {
+            let aligned = align_ok(xs.as_slice(), ps);
+            aligned
+        }
         _ => true,
     }
 }

@@ -59,7 +59,7 @@ from Rattle.ntx_torrent_meta.contracts use
 from Rattle.ntx_torrent_meta.crate.contracts use
     has_layer_root-ensures-as-written, hybrid_ok-ensures-as-written, layers_ok-ensures-as-written,
     path_is_padding-ensures-as-written, props_rows_ok-ensures-as-written, tables_agree-ensures-as-written,
-    align_ok-ensures-as-written
+
 from Rattle.alloc.crate.declarations use alloc-Global-Value, vec-Vec-Value
 from Rattle.ntx_bencode.contracts use Value-Value
 from RattleGenerated.Prelude use usize_bits
@@ -1796,16 +1796,50 @@ hybrid_ok-returns known =
       ≡ Some (addr_end (file_metas_of known.args.fs.now) known.args.ps) =
     grind (addr_end_some, ne, ae, known.in-Some, known.in-Some-addr_end, known.np_files-np,
       known.addr_end-last) in
-  grind (known, known.after-match-dict_get, known.np_files-np, known.addr_end-last, ne, ae, nv, av,
-  known.in-Some,
-  known.in-Some-addr_end, known.if-not-tables_agree.is, known.if-n-np.is, known.if-v1_total-last.is,
-  align_ok-ensures-as-written,
-  sum_files-cong, drop_padding-cong, files_eqb-sym, files_eqb-trans, is_eq, np_files, addr_end,
-  align_go, total_of, v1_all, tables_agree, files_meta_eqb-metas,
-  known.dict_get.ensures.value, known.tables_agree.ensures.value,
-  known.v1_total.ensures.value,
-  get-lookup known.args.info.now k_length, get-lookup known.args.info.now k_files,
-  get-lookup known.args.info.now k_piece_length, get_list_cases)
+  -- The match's own record is the only place the tail call's answer lives, and its `branch` is an `Either`:
+  -- written as `known.after-match-dict_get.align_ok` the checker prints the arm records inside it
+  -- (`in-Some-dict_get`, `in-List`, `ranges-xs`, `as_slice`) and refuses, so the case split has to be an
+  -- `elim`, the shape `tables_agree-returns`/`v1_total-returns` already use. Inside an arm the branch binder
+  -- carries the arm's call records.
+  elim known.after-match-dict_get.branch
+    [ inl b ↦
+      -- `Some (Value::List xs)`. What this arm needs is that the list the code walks is the list the
+      -- spec asks about: `av2` below, the same bridge the `path_ok` proof states at `:929-935` (the
+      -- borrow puts a `Vec` contents through the generated view pair, so `grind` keeps
+      -- `b.as_slice.result.now` and `get_list known.args.info.now k_files` in separate classes until
+      -- something says so). Falsified at this arm: deleting `av2` reopens the goal. The callee contract
+      -- `b.align_ok-aligned.ensures.value` -- field name taken from the checker, the record the binding
+      -- in `src/lib.rt` gives the call -- was tried and is *not* needed; nor is
+      -- `align_ok-ensures-as-written`, which is a type and not a lemma, so naming it in a `grind` list
+      -- is inert and that name is now absent from this file.
+      -- The arm record all this reads exists only because the call is bound: with the answer left as an
+      -- arm value there is no `branch` payload, `b` names nothing, the match value is a free atom, and
+      -- the model sets it to `false` against a spec side of `true` (measured: reverting that binding
+      -- reopens this goal).
+      let sl = b.as_slice.ensures.value in
+      let av2 : b.as_slice.result.now ≡ get_list known.args.info.now k_files =
+        grind (sl, b.in-List.is, b.in-Some-dict_get.is,
+          get_list-view known.args.info.now k_files (Value-list-back b.in-List.field-0)
+            (grind (b.in-List.is, b.in-Some-dict_get.is, get-lookup known.args.info.now k_files)),
+          list-view-back b.in-List.field-0) in
+      grind (sl, av2, b, b.value-is, known, known.after-match-dict_get, known.np_files-np,
+        known.addr_end-last, ne, ae, nv, av, known.in-Some, known.in-Some-addr_end,
+        known.if-not-tables_agree.is, known.if-n-np.is, known.if-v1_total-last.is, sum_files-cong,
+        drop_padding-cong, files_eqb-sym, files_eqb-trans, is_eq, np_files, addr_end, align_go,
+        total_of, v1_all, tables_agree, files_meta_eqb-metas, known.dict_get.ensures.value,
+        known.tables_agree.ensures.value, known.v1_total.ensures.value,
+        get-lookup known.args.info.now k_length, get-lookup known.args.info.now k_files,
+        get-lookup known.args.info.now k_piece_length, get_list_cases)
+    | inr b ↦
+      -- `_ => true`: no `files` list, so `get_list info k_files` is `[]` and `align_go [] ps 0` is `true`.
+      grind (b, b.value-is, known, known.after-match-dict_get, known.np_files-np, known.addr_end-last,
+        ne, ae, nv, av, known.in-Some, known.in-Some-addr_end, known.if-not-tables_agree.is,
+        known.if-n-np.is, known.if-v1_total-last.is, sum_files-cong, drop_padding-cong, files_eqb-sym,
+        files_eqb-trans, is_eq, np_files, addr_end, align_go, total_of, v1_all, tables_agree,
+        files_meta_eqb-metas, known.dict_get.ensures.value, known.tables_agree.ensures.value,
+        known.v1_total.ensures.value, get-lookup known.args.info.now k_length,
+        get-lookup known.args.info.now k_files, get-lookup known.args.info.now k_piece_length,
+        get_list-none known.args.info.now k_files (grind (known.dict_get.ensures.value)), get_list_cases) ]
 
 pub webseeds-loop-i-preserved {𝓁} : webseeds-loop-i-preserved-goal {𝓁}
 webseeds-loop-i-preserved known =
