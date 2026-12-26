@@ -1661,6 +1661,11 @@ pub is_dict-Dict : (rows : List (List ℕ × Value)) → is_dict (Dict (Value-Di
 unfolding is_dict
 is_dict-Dict rows = refl
 
+-- (F-E, tried and removed here: a plain-variable `Dict (Value-Dict-pair-list-back rows) ≢ Int x` from
+-- `is_dict-Int`/`is_dict-Dict` was cited in both `returns-else-deref` arms and moved nothing -- j215-B3.log
+-- has those two blocks naming the same three terms as j214-LIBKG.log. The lemma is gone; the finding is
+-- recorded on the rows themselves.)
+
 
 
 
@@ -1735,6 +1740,23 @@ has_layer_root-returns-else-deref known =
                 known.args.root.now hv, known, known.loop-i.invariant, known.deref-v.ensures.value,
                 known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
                 known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
+                -- F-E, attempts 1 and 2, both removed after measuring (each term set compared with
+                -- j214-LIBKG.log through gateparse; both targets back at 32/34 afterwards). (1) a
+                -- plain-variable `Dict (Value-Dict-pair-list-back rows) ≢ Int x` from `is_dict-Int` and
+                -- `is_dict-Dict`, cited in both `returns-else-deref` arms: the blocks named the same three
+                -- terms. (2) the instance this block asked for by name -- "the first search took no instance
+                -- of `known.ranges.root-items` (if the goal needs one, list it with its arguments)", which is
+                -- why that range was cited: same answer. So neither the constructor separation nor that
+                -- range is the missing fact.
+                -- What the row owes, from its own model: the goal is `Dict (Value-Dict-pair-list-back
+                -- known.in-Dict.field-0) ≡ Int x` between two `whole`s -- this arm's `known.args.whole.now`
+                -- and `known'.before.at-in_bounds-value.before.before.before.at-loop-i-init...
+                -- args.whole.now` -- the loop having walked to a second metainfo. The block says how to
+                -- speak of the outer one: "`known'` is not in scope here, so what is shown does not paste
+                -- back as it stands: it is the variable that the text writes `known` further out, and a
+                -- nearer `known` hides it; once the nearer one has another name, it can be written". So:
+                -- rename this arm's binder and state that the two `whole`s are one Value. That is a change
+                -- to the shape of this proof, not one more hypothesis, and it is the next step.
                 take-all (List ℕ × Value), member_keys)
         | VList xs ↦ λ e1. λ known. grind (e1, g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list-view, get_list_cases, dict-view-back known.in-Dict.field-0) ] ] in
   step (lookup (entries_of known.args.whole.now) k_piece_layers) refl known
@@ -1806,6 +1828,15 @@ layers_ok-returns-else-deref known =
                 known.loop-i.invariant, known.layers_present.ensures.value, known.deref-v.ensures.value,
                 known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
                 known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
+                -- F-E, attempts 1 and 2, both removed after measuring (same comparison, same 32/34). (1) the
+                -- plain-variable `Dict (Value-Dict-pair-list-back rows) ≢ Int x`, see the note left after
+                -- `is_dict-Dict`. (2) the two instances this block named -- "the first search took no
+                -- instance of `known.ranges.fs-items-path-facts`, `known.ranges.fs-items-length` (if the
+                -- goal needs one, list it with its arguments)". Same answer as j214-LIBKG.log both times.
+                -- Owed, from its own model: as in `has_layer_root-returns-else-deref`, the goal is
+                -- `Dict (Value-Dict-pair-list-back known.in-Dict.field-0) ≡ Int x` between this arm's
+                -- `whole` and the outer record's, and the block gives the same instruction -- rename this
+                -- arm's binder so the outer `known` can be named, then say the two are one Value.
                 take-all (List ℕ × Value), member_keys, entries_ok, row_ok, layer_len_ok, every_big)
         | VList xs ↦ λ e1. λ known. grind (g0, e1, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list-view, get_list_cases, dict-view-back known.in-Dict.field-0) ] ] in
   step (lookup (entries_of known.args.whole.now) k_piece_layers) refl known
@@ -2510,7 +2541,22 @@ props_rows_ok-loop-i-preserved known =
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- layers_ok (`goal returns-then-not-layer_row_ok, line 1006`) is named in the file, not in an absence.
 pub layers_ok-returns-then-not-layer_row_ok {𝓁} : layers_ok-returns-then-not-layer_row_ok-goal {𝓁}
-layers_ok-returns-then-not-layer_row_ok known = grind (known)
+layers_ok-returns-then-not-layer_row_ok known =
+  -- F-C (with `has_layer_root-returns`): the unopened term here is `get known.args.whole.now
+  -- k_piece_layers`, and the reason is the one written out at `has_layer_root-returns-else-deref`: the code
+  -- reaches with `K_PIECE_LAYERS-value {𝓁}.now` (src/lib.rt:64, the twelve bytes `b"piece layers"`) while
+  -- specs/Lib.antt:175-176 spells the same bytes as a numeral list `k_piece_layers`, so the two are equal by
+  -- `refl` but `grind` keeps `lookup (entries_of whole) (K_PIECE_LAYERS-value {𝓁}).now` and
+  -- `get whole k_piece_layers` in different classes. Said once, outside any `elim`, as the same `kl` let that
+  -- row uses.
+  -- F-C, tried and removed (j215-B3.log): the `kl` let that `has_layer_root-returns-else-deref` uses,
+  -- `(K_PIECE_LAYERS-value {𝓁}).now ≡ k_piece_layers = refl`, was cited here and did not close the row --
+  -- the block still names `get known.args.whole.now k_piece_layers` and gained `115 ∷ []` and
+  -- `layer_pairs known.args.whole.now`. The key-class story is therefore not this row's whole obstacle: the
+  -- model has `layers_present whole = true` and `layer_pairs whole = Some x3` with
+  -- `known.layer_row_ok.result = false`, so what is owed is an `entries_ok`/`every_big` fact over the rows,
+  -- the same shape `layers_ok-loop-i-preserved` owes. Removed so nothing dead is carried.
+  grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- paths_eq (`goal returns-then-not-eq, line 1042`) is named in the file, not in an absence.
@@ -2608,6 +2654,27 @@ addr_end-returns-then-first-ps known = grind (known)
 -- has_layer_root (`goal loop-i-preserved, line 976`) is named in the file, not in an absence.
 pub has_layer_root-loop-i-preserved {𝓁} : has_layer_root-loop-i-preserved-goal {𝓁}
 has_layer_root-loop-i-preserved known =
+  -- F-D, with `layers_ok-loop-i-preserved`: the same unopened term
+  -- `byte_rows (take known.i.result known.in-Dict.field-0)` and the same goal, verbatim,
+  -- `some (byte_rows (take known.i.result known.in-Dict.field-0)) ≡ true` with `known.i.result` = `1`
+  -- (j214-LIBKG.log), both blocks adding "nor every instance of a hypothesis that holds for all values
+  -- of a variable".
+  -- ATTEMPT 1 (j215-B3.log) named that instance as a `let inv : some (byte_rows (take known.i.result
+  -- known.in-Dict.field-0)) ≡ true = grind (known, known.loop-i.invariant) in`, in the shape the closed
+  -- `every_child_ok` row above uses. It did not prove: `inv` became an obligation of its own with the same
+  -- three terms and the same sentence, so the invariant does not give the some-ness -- the row gained a
+  -- block instead of losing one, and both `inv` lets came out. That block did print this row's real goal,
+  -- which its own block had not: `known.if-eq.hit ≡ member_keys (pairs_under (byte_rows (take
+  -- known.i.result known.in-Dict.field-0))) known.args.root.now`. The some-ness is a side condition of
+  -- that equation.
+  -- ATTEMPT 2 (j216-B3b.log): `byte_rows`, `take`, `pairs_under`, `member_keys` and `entries_ok` put in
+  -- reach with the invariant. Same three terms, same sentence, compared term by term with j214-LIBKG.log;
+  -- removed again. The invariant itself stayed -- citing it did move something in this row:
+  -- `2 ^ this_target.target.are_powers.0` left the unopened list and `length known.in-Dict.field-0` arrived.
+  -- ATTEMPT BUDGET SPENT on both rows: neither attempt produced a new named instruction to follow, so a
+  -- third `grind` of the same text is the forbidden kind. What is owed is not a hypothesis but a route
+  -- lemma over `byte_rows`/`take` at the loop's index carrying the rows' shape (every row a `Bytes`), in
+  -- the snoc form -- the same append-split family `walk_into-returns` owes, one shape for both rows.
   grind (known, known.loop-i.invariant)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
@@ -2796,7 +2863,29 @@ has_layer_root-returns known =
 -- layers_ok-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1027`);
 -- the name and type are the checker's paste text, unchanged.
 pub layers_ok-loop-i-preserved {𝓁} : layers_ok-loop-i-preserved-goal {𝓁}
-layers_ok-loop-i-preserved known = grind (known)
+layers_ok-loop-i-preserved known =
+  -- F-D, with `layers_ok-loop-i-preserved`: the same unopened term
+  -- `byte_rows (take known.i.result known.in-Dict.field-0)` and the same goal, verbatim,
+  -- `some (byte_rows (take known.i.result known.in-Dict.field-0)) ≡ true` with `known.i.result` = `1`
+  -- (j214-LIBKG.log), both blocks adding "nor every instance of a hypothesis that holds for all values
+  -- of a variable".
+  -- ATTEMPT 1 (j215-B3.log) named that instance as a `let inv : some (byte_rows (take known.i.result
+  -- known.in-Dict.field-0)) ≡ true = grind (known, known.loop-i.invariant) in`, in the shape the closed
+  -- `every_child_ok` row above uses. It did not prove: `inv` became an obligation of its own with the same
+  -- three terms and the same sentence, so the invariant does not give the some-ness -- the row gained a
+  -- block instead of losing one, and both `inv` lets came out. That block did print this row's real goal,
+  -- which its own block had not: `known.if-eq.hit ≡ member_keys (pairs_under (byte_rows (take
+  -- known.i.result known.in-Dict.field-0))) known.args.root.now`. The some-ness is a side condition of
+  -- that equation.
+  -- ATTEMPT 2 (j216-B3b.log): `byte_rows`, `take`, `pairs_under`, `member_keys` and `entries_ok` put in
+  -- reach with the invariant. Same three terms, same sentence, compared term by term with j214-LIBKG.log;
+  -- removed again. The invariant itself stayed -- citing it did move something in this row:
+  -- `2 ^ this_target.target.are_powers.0` left the unopened list and `length known.in-Dict.field-0` arrived.
+  -- ATTEMPT BUDGET SPENT on both rows: neither attempt produced a new named instruction to follow, so a
+  -- third `grind` of the same text is the forbidden kind. What is owed is not a hypothesis but a route
+  -- lemma over `byte_rows`/`take` at the loop's index carrying the rows' shape (every row a `Bytes`), in
+  -- the snoc form -- the same append-split family `walk_into-returns` owes, one shape for both rows.
+  grind (known, known.loop-i.invariant)
 
 -- paths_eq-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1066`);
 -- the name and type are the checker's paste text, unchanged.
