@@ -317,15 +317,23 @@ abbrev pub path_one : Value → Bool
 path_one (Bytes bs) = v1_component_ok bs
 path_one _ = false
 
-abbrev pub v1_path_ok : List Value → Bool
-v1_path_ok [] = false
-v1_path_ok (x ∷ rest) = path_one x && v1_path_ok rest
-
--- The same test without BEP 3's non-emptiness: a walk's accumulator has accepted the components it has
--- read, and says nothing yet about the ones it has not.
+-- The same fold with no emptiness refusal: a walk's accumulator has accepted the components it has
+-- read, and says nothing yet about the ones it has not. `v1_path_ok` below is this at a non-empty list.
 abbrev pub all_path_one : List Value → Bool
 all_path_one [] = true
 all_path_one (x ∷ rest) = path_one x && all_path_one rest
+
+-- Non-empty, and every component acceptable: `src/core/ntx_torrent.c:346-355` refuses the empty list, refuses a
+-- non-string or unacceptable component in the loop, and finally refuses `out[0] == 0`. It is *not* a fold of the
+-- predicate over the list with a `false` base -- the old clause `v1_path_ok (x ∷ rest) = path_one x &&
+-- v1_path_ok rest` made the function constantly false (a one-component path reduced to `path_one x && false`),
+-- which is why `path_ok`'s own `ensures` could not be proved: the code returns `true` for a single acceptable
+-- component, the spec asked for `false`. It is `all_path_one` above with the emptiness refusal the code makes
+-- first, which is what BEP 3's "(a zero length list is an error case)" asks for.
+abbrev pub v1_path_ok : List Value → Bool
+v1_path_ok [] = false
+v1_path_ok (x ∷ rest) = path_one x && all_path_one rest
+
 
 abbrev pub bytes_of : Value → List ℕ
 bytes_of (Bytes bs) = bs
