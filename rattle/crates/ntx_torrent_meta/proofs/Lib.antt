@@ -29,8 +29,9 @@ from std.List use append-nil, append_assoc, map, reverse
 from std.Path use ap, subst, sym, ◌∙◌
 
 from Rattle.ntx_torrent_meta.crate.needs use
-    addr_end-returns-then-first-ps-goal, align_ok-returns-then-off-ne0-goal, drop_padding-returns-goal, files_eq-returns-then-not-file_eq-goal, has_layer_root-loop-i-preserved-goal, hybrid_ok-returns-else-addr_end-goal, layers_ok-returns-then-not-layer_row_ok-goal, leaf_file-in_bounds-prefix-goal, paths_eq-returns-then-not-eq-goal, tree_root-returns-then-len-ne1-goal, v1_body-returns-else-sum_lengths-goal, v2_body-returns-else-tree_files-goal, validate-returns-clause-some-goal, walk_child_into-overflow_sub-result-goal, walk_into-overflow_sub-fuel-goal, webseeds-returns-goal,
-    dir_ok-overflow_sub-fuel-goal, has_empty_key-returns-goal, path_ok-returns-goal, props_rows_ok-loop-i-preserved-goal, v1_entries-returns-in-None-goal, v1_entry-returns-goal,
+    dir_ok-returns-then-not-child_ok-goal, walk_into-returns-then-not-walk_child_into-goal, leaf_file-loop-i-preserved-goal,
+    addr_end-returns-then-first-ps-goal, align_ok-returns-then-off-ne0-goal, drop_padding-returns-goal, files_eq-returns-then-not-file_eq-goal, has_layer_root-loop-i-preserved-goal, hybrid_ok-returns-else-addr_end-goal, layers_ok-returns-then-not-layer_row_ok-goal, leaf_file-in_bounds-prefix-goal, paths_eq-returns-then-not-eq-goal, tree_root-returns-then-len-ne1-goal, v1_body-returns-else-sum_lengths-goal, v2_body-returns-else-tree_files-goal, validate-returns-clause-some-goal, walk_child_into-overflow_sub-result-goal, webseeds-returns-goal,
+    has_empty_key-returns-goal, path_ok-returns-goal, props_rows_ok-loop-i-preserved-goal, v1_entries-returns-in-None-goal, v1_entry-returns-goal,
     align_ok-nonzero_rem-off-goal, 
     big_count-returns-then-length-ps-goal, child_ok-returns-then-has_empty_key-goal, 
     clean_key-loop-i-preserved-goal, digits_ok-loop-i-preserved-goal, dir_ok-loop-i-init-goal, 
@@ -2280,9 +2281,6 @@ props_rows_ok-loop-i-preserved known =
 -- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
 -- itself prints for this function (`goal overflow_sub-fuel, line 607`), so the obligation is a named,
 -- checkable fact instead of an absence. First attempt cites only the arm's own record.
-pub dir_ok-overflow_sub-fuel {𝓁} : dir_ok-overflow_sub-fuel-goal {𝓁}
-dir_ok-overflow_sub-fuel known =
-  grind (known, known.ranges, known.if-fuel-eq0.is)
 
 
 -- JOB 1 batch 2, in file order. First attempt for each is `grind (known)` alone: it cannot raise a
@@ -2351,8 +2349,6 @@ walk_child_into-overflow_sub-result known = grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- walk_into (`goal overflow_sub-fuel, line 730`) is named in the file, not in an absence.
-pub walk_into-overflow_sub-fuel {𝓁} : walk_into-overflow_sub-fuel-goal {𝓁}
-walk_into-overflow_sub-fuel known = grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- tree_root (`goal returns-then-len-ne1, line 771`) is named in the file, not in an absence.
@@ -2371,6 +2367,19 @@ has_layer_root-loop-i-preserved known = grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- tests-every_field_of_every_row (`goal ?, line ?`) is named in the file, not in an absence.
+
+
+-- dir_ok-returns-then-not-child_ok is the obligation the checker prints for this function (`goal goal ..., 616`).
+pub dir_ok-returns-then-not-child_ok {𝓁} : dir_ok-returns-then-not-child_ok-goal {𝓁}
+dir_ok-returns-then-not-child_ok known = grind (known)
+
+-- walk_into-returns-then-not-walk_child_into is the obligation the checker prints for this function (`goal goal ..., 757`).
+pub walk_into-returns-then-not-walk_child_into {𝓁} : walk_into-returns-then-not-walk_child_into-goal {𝓁}
+walk_into-returns-then-not-walk_child_into known = grind (known)
+
+-- leaf_file-loop-i-preserved is the obligation the checker prints for this function (`goal goal ..., 666`).
+pub leaf_file-loop-i-preserved {𝓁} : leaf_file-loop-i-preserved-goal {𝓁}
+leaf_file-loop-i-preserved known = grind (known)
 
 pub ruleset default_tactic =
   (auto, with_elements, with_lists, with_powers, take-zero, drop-length-nil, append-nil-right,

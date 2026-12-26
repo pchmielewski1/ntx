@@ -585,8 +585,9 @@ fn child_ok(fuel: usize, v: &Value) -> bool
 ///
 /// The fuel is the spec's fuel and a dictionary level costs three of it -- one for the step over a row in
 /// `specs.every_child_ok`, one for the child's own question in `specs.tree_child_ok`, one for that
-/// predicate's call of `specs.dir_ok` -- so this loop asks about a child at `fuel - 2` (the third is
-/// `child_ok`'s `fuel - 1`) and keeps `specs.every_child_ok (fuel - 1)` of what it has checked so far. The
+/// predicate's call of `specs.dir_ok` -- so this loop asks about a child two below its own fuel (the third is
+/// `child_ok`'s `fuel - 1`), written as `f` and `child_fuel` below so that each subtraction is bounded by a
+/// refusal the checker can see, and keeps `specs.every_child_ok (fuel - 1)` of what it has checked so far. The
 /// boundary is measured, not assumed: `dir_ok 118` accepts forty levels of dictionary and `dir_ok 117`
 /// refuses them, which is `3 * 40 - 2` (`deep-dir-forty`, `deep-dir-forty-below`).
 #[total]
@@ -603,8 +604,15 @@ fn dir_ok(fuel: usize, v: &Value) -> bool
         return false;
     }
     let mut i = 0;
+    // The child's fuel, written so its bound is visible: `fuel != 0` is all the refusal above
+    // gives, and `fuel - 2` needs `2 <= fuel`. `f` is bounded by that refusal; `child_fuel` then
+    // subtracts only when `f != 0`. Same value as `fuel - 2` at `fuel >= 2`, and 0 at `fuel == 1`
+    // where `specs.dir_ok 1` asks its children as leaves (`specs.every_child_ok zero` asks
+    // `specs.child_ok_zero`, which is what `child_ok 0` answers).
+    let f = fuel - 1;
+    let child_fuel = if f == 0 { 0 } else { f - 1 };
     while i < rows.len() {
-        if !key_ok(rows[i].0.as_slice()) || !child_ok(fuel - 2, &rows[i].1) {
+        if !key_ok(rows[i].0.as_slice()) || !child_ok(child_fuel, &rows[i].1) {
             return false;
         }
         i += 1;
@@ -696,7 +704,15 @@ fn walk_child_into(
         };
     }
     match v {
-        Value::Dict(_) => walk_into(fuel - 1, v, prefix, out),
+        // `specs.walk zero` is None and `specs.walk_child_zero` is None for a dictionary, so a
+        // dictionary at spent fuel is refused: the same answer, written where its bound is visible.
+        Value::Dict(_) => {
+            if fuel == 0 {
+                false
+            } else {
+                walk_into(fuel - 1, v, prefix, out)
+            }
+        }
         _ => false,
     }
 }
@@ -704,8 +720,11 @@ fn walk_child_into(
 /// The walk over one directory's entries, in the dictionary's own order. Each child gets its own copy of the
 /// prefix, because each appends its own sanitised key to it. The fuel is the spec's, and a dictionary level
 /// costs three of it -- one for `specs.rows_go`'s step over a row, one for the child in `specs.walk_child`,
-/// one for that predicate's call of `specs.walk` -- so a child is asked about at `fuel - 2` (the third is
-/// `walk_child_into`'s `fuel - 1`), the way `child_ok` is asked about in `dir_ok`.
+/// one for that predicate's call of `specs.walk` -- so a child is asked about two below its own fuel (the
+/// third is `walk_child_into`'s `fuel - 1`), written as `f` and `child_fuel` below so that each subtraction
+/// is bounded by a refusal the checker can see, the way `child_ok` is asked about in `dir_ok`. At `fuel == 1`
+/// the child is asked at 0, which is what `specs.walk 1` does: `specs.rows_go zero` asks
+/// `specs.walk_child_zero`, and that is `walk_child_into`'s own answer at spent fuel.
 #[total]
 fn walk_into(fuel: usize, v: &Value, prefix: &[Vec<u8>], out: &mut Vec<FileMeta>) -> bool
     ensures {
@@ -725,9 +744,16 @@ fn walk_into(fuel: usize, v: &Value, prefix: &[Vec<u8>], out: &mut Vec<FileMeta>
         return false;
     };
     let mut i = 0;
+    // The child's fuel, written so its bound is visible: `fuel != 0` is all the refusal above
+    // gives, and `fuel - 2` needs `2 <= fuel`. `f` is bounded by that refusal; `child_fuel` then
+    // subtracts only when `f != 0`. Same value as `fuel - 2` at `fuel >= 2`, and 0 at `fuel == 1`
+    // where `specs.walk 1` asks its children as leaves (`specs.rows_go zero` asks
+    // `specs.walk_child_zero`, which is what `walk_child_into 0` answers).
+    let f = fuel - 1;
+    let child_fuel = if f == 0 { 0 } else { f - 1 };
     while i < rows.len() {
         let here = new_path(rows[i].0.as_slice(), prefix);
-        if !walk_child_into(fuel - 2, &rows[i].1, here.as_slice(), out) {
+        if !walk_child_into(child_fuel, &rows[i].1, here.as_slice(), out) {
             return false;
         }
         i += 1;
