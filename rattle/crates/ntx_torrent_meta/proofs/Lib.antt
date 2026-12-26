@@ -10,6 +10,7 @@ from native.List use
     get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-eq_default,
     get_or-take, length-append, length-drop, length-take, length-take_of_le, lengths, take-append,
     take-append-drop, take-length, take-suc, take-take, take_of_length-le
+from native.Bridge use le_prop
 from native.Decide use ℕ_discrete
 from native.Nat use add-mod, add-mul, div-add-mod, div-eq_of_lt, div-eq_of_lt-le, div-zero, le_trans, mod-add-div,
     mod-add-div', mod-eq_of_lt, mul-div-le, mod-eq-zero_of_dvd, mod-lt, mod-mod, mul-le-mul_left, mul-one, suc-mul
@@ -28,6 +29,8 @@ from std.List use append-nil, append_assoc, map, reverse
 from std.Path use ap, subst, sym, ◌∙◌
 
 from Rattle.ntx_torrent_meta.crate.needs use
+    addr_end-returns-then-first-ps-goal, align_ok-returns-then-off-ne0-goal, drop_padding-returns-goal, files_eq-returns-then-not-file_eq-goal, has_layer_root-loop-i-preserved-goal, hybrid_ok-returns-else-addr_end-goal, layers_ok-returns-then-not-layer_row_ok-goal, leaf_file-in_bounds-prefix-goal, paths_eq-returns-then-not-eq-goal, tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled-goal, tree_root-returns-then-len-ne1-goal, v1_body-returns-else-sum_lengths-goal, v2_body-returns-else-tree_files-goal, validate-returns-clause-some-goal, walk_child_into-overflow_sub-result-goal, walk_into-overflow_sub-fuel-goal, webseeds-returns-goal,
+    dir_ok-overflow_sub-fuel-goal, has_empty_key-returns-goal, path_ok-returns-goal, props_rows_ok-loop-i-preserved-goal, v1_entries-returns-in-None-goal, v1_entry-returns-goal,
     align_ok-nonzero_rem-off-goal, 
     big_count-returns-then-length-ps-goal, child_ok-returns-then-has_empty_key-goal, 
     clean_key-loop-i-preserved-goal, digits_ok-loop-i-preserved-goal, dir_ok-loop-i-init-goal, 
@@ -2210,6 +2213,167 @@ walk_into-loop-i-preserved known =
         (grind (known, known.loop-i.invariant, known.walk_child_into.ensures.value,
           known.if-not-walk_child_into.is, files_meta_eqb-join, le, rows_go, rows_go_join, spec_files,
           file_metas_of, files_meta_eqb, append_assoc, append-nil-right, with_lists))))
+
+
+-- JOB 1 batch 1, in file order. Each of these six obligations used to be closed by ruleset
+-- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
+-- itself prints for this function (`goal returns, line 316`), so the obligation is a named,
+-- checkable fact instead of an absence. First attempt cites only the arm's own record.
+pub path_ok-returns {𝓁} : path_ok-returns-goal {𝓁}
+unfolding v1_path_ok all_path_one
+path_ok-returns known =
+  let all : take known.loop-i.i known.args.xs.now ≡ known.args.xs.now =
+    grind (known, known.len.ensures.value, known.loop-i-test, take-all) in
+  grind (known, known.loop-i.invariant, all)
+
+-- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
+-- itself prints for this function (`goal returns, line 353`), so the obligation is a named,
+-- checkable fact instead of an absence. First attempt cites only the arm's own record.
+pub v1_entry-returns {𝓁} : v1_entry-returns-goal {𝓁}
+unfolding v1_entry path_bytes v1_path_ok opt_file_eqb file_eqb
+v1_entry-returns known =
+  grind (known, known.dict_nat-len.ensures.value, known.dict_get-cs.ensures.value,
+    known.path_components.ensures.value, known.as_slice.ensures.value, known.as_slice-2.ensures.value,
+    known.path_ok.ensures.value, known.target-width, known.wide_words, known.pointer_size,
+    get_list-view, list-view-back, le_prop)
+
+-- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
+-- itself prints for this function (`goal loop-i-preserved-2, line 369`), so the obligation is a named,
+-- checkable fact instead of an absence. First attempt cites only the arm's own record.
+pub v1_entries-returns-in-None {𝓁} : v1_entries-returns-in-None-goal {𝓁}
+v1_entries-returns-in-None known =
+  let i = known.loop-i.i in
+  let xs = known.args.xs.now in
+  let at : get_elem? xs i ≡ Some (get_or xs i (Bytes [])) =
+    got-at Value xs (Bytes []) i (omega (known)) in
+  let step : take (i + 1) xs ≡ take i xs ++ [ get_or xs i (Bytes []) ] =
+    take-step-Value xs i (omega (known)) in
+  grind (known, known.loop-i.invariant, at, step, known.in-None, known.not-then-kept,
+    known.new-out.ensures.value, known.v1_entry.ensures.value, v1_entries-app, v1_entries_kept-app,
+    file_metas_of-app, append-nil-right)
+
+-- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
+-- itself prints for this function (`goal returns, line 474`), so the obligation is a named,
+-- checkable fact instead of an absence. First attempt cites only the arm's own record.
+pub has_empty_key-returns {𝓁} : has_empty_key-returns-goal {𝓁}
+has_empty_key-returns known =
+  let all : take known.loop-i.i known.in-Dict.field-0 ≡ known.in-Dict.field-0 =
+    grind (known, known.len.ensures.value, known.loop-i-test, take-all) in
+  grind (known, known.loop-i.invariant, all, any_row, has_empty_key, is_dict, get_rows,
+    dict-view-back)
+
+-- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
+-- itself prints for this function (`goal loop-i-preserved, line 489`), so the obligation is a named,
+-- checkable fact instead of an absence. First attempt cites only the arm's own record.
+pub props_rows_ok-loop-i-preserved {𝓁} : props_rows_ok-loop-i-preserved-goal {𝓁}
+unfolding props_only_two
+props_rows_ok-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let rows = known.in-Dict.field-0 in
+  let at : get_elem? rows i ≡ Some (get_or rows i ([] , Bytes [])) =
+    got-at (List ℕ × Value) rows ([] , Bytes []) i (omega (known)) in
+  let step : take (i + 1) rows ≡ take i rows ++ [ get_or rows i ([] , Bytes []) ] =
+    take-step-Pair rows i (omega (known)) in
+  let step2 : take known.i.result rows ≡ take i rows ++ [ get_or rows i ([] , Bytes []) ] =
+    grind (known.i.is, step) in
+  grind (known, known.i.is, known.loop-i.invariant, at, step, step2, props_only_two)
+
+-- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
+-- itself prints for this function (`goal overflow_sub-fuel, line 607`), so the obligation is a named,
+-- checkable fact instead of an absence. First attempt cites only the arm's own record.
+pub dir_ok-overflow_sub-fuel {𝓁} : dir_ok-overflow_sub-fuel-goal {𝓁}
+dir_ok-overflow_sub-fuel known =
+  grind (known, known.ranges, known.if-fuel-eq0.is, le_prop)
+
+
+-- JOB 1 batch 2, in file order. First attempt for each is `grind (known)` alone: it cannot raise a
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- layers_ok (`goal returns-then-not-layer_row_ok, line 1006`) is named in the file, not in an absence.
+pub layers_ok-returns-then-not-layer_row_ok {𝓁} : layers_ok-returns-then-not-layer_row_ok-goal {𝓁}
+layers_ok-returns-then-not-layer_row_ok known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- paths_eq (`goal returns-then-not-eq, line 1042`) is named in the file, not in an absence.
+pub paths_eq-returns-then-not-eq {𝓁} : paths_eq-returns-then-not-eq-goal {𝓁}
+paths_eq-returns-then-not-eq known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- files_eq (`goal returns-then-not-file_eq, line 1076`) is named in the file, not in an absence.
+pub files_eq-returns-then-not-file_eq {𝓁} : files_eq-returns-then-not-file_eq-goal {𝓁}
+files_eq-returns-then-not-file_eq known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- drop_padding (`goal returns, line 1101`) is named in the file, not in an absence.
+pub drop_padding-returns {𝓁} : drop_padding-returns-goal {𝓁}
+drop_padding-returns known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- align_ok (`goal returns-then-off-ne0, line 1142`) is named in the file, not in an absence.
+pub align_ok-returns-then-off-ne0 {𝓁} : align_ok-returns-then-off-ne0-goal {𝓁}
+align_ok-returns-then-off-ne0 known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- tests-the_c_divergences_are_the_labelled_rows (`goal overflow_add-labelled, line 116`) is named in the file, not in an absence.
+pub tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled {𝓁} : tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled-goal {𝓁}
+tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- hybrid_ok (`goal returns-else-addr_end, line 1198`) is named in the file, not in an absence.
+pub hybrid_ok-returns-else-addr_end {𝓁} : hybrid_ok-returns-else-addr_end-goal {𝓁}
+hybrid_ok-returns-else-addr_end known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- webseeds (`goal returns, line 1300`) is named in the file, not in an absence.
+pub webseeds-returns {𝓁} : webseeds-returns-goal {𝓁}
+webseeds-returns known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- v1_body (`goal returns-else-sum_lengths, line 1377`) is named in the file, not in an absence.
+pub v1_body-returns-else-sum_lengths {𝓁} : v1_body-returns-else-sum_lengths-goal {𝓁}
+v1_body-returns-else-sum_lengths known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- v2_body (`goal returns-else-tree_files, line 1395`) is named in the file, not in an absence.
+pub v2_body-returns-else-tree_files {𝓁} : v2_body-returns-else-tree_files-goal {𝓁}
+v2_body-returns-else-tree_files known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- validate (`goal returns-clause-some, line 1482`) is named in the file, not in an absence.
+pub validate-returns-clause-some {𝓁} : validate-returns-clause-some-goal {𝓁}
+validate-returns-clause-some known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- leaf_file (`goal in_bounds-prefix, line 659`) is named in the file, not in an absence.
+pub leaf_file-in_bounds-prefix {𝓁} : leaf_file-in_bounds-prefix-goal {𝓁}
+leaf_file-in_bounds-prefix known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- walk_child_into (`goal overflow_sub-result, line 699`) is named in the file, not in an absence.
+pub walk_child_into-overflow_sub-result {𝓁} : walk_child_into-overflow_sub-result-goal {𝓁}
+walk_child_into-overflow_sub-result known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- walk_into (`goal overflow_sub-fuel, line 730`) is named in the file, not in an absence.
+pub walk_into-overflow_sub-fuel {𝓁} : walk_into-overflow_sub-fuel-goal {𝓁}
+walk_into-overflow_sub-fuel known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- tree_root (`goal returns-then-len-ne1, line 771`) is named in the file, not in an absence.
+pub tree_root-returns-then-len-ne1 {𝓁} : tree_root-returns-then-len-ne1-goal {𝓁}
+tree_root-returns-then-len-ne1 known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- addr_end (`goal returns-then-first-ps, line 855`) is named in the file, not in an absence.
+pub addr_end-returns-then-first-ps {𝓁} : addr_end-returns-then-first-ps-goal {𝓁}
+addr_end-returns-then-first-ps known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- has_layer_root (`goal loop-i-preserved, line 976`) is named in the file, not in an absence.
+pub has_layer_root-loop-i-preserved {𝓁} : has_layer_root-loop-i-preserved-goal {𝓁}
+has_layer_root-loop-i-preserved known = grind (known)
+
+-- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
+-- tests-every_field_of_every_row (`goal ?, line ?`) is named in the file, not in an absence.
 
 pub ruleset default_tactic =
   (auto, with_elements, with_lists, with_powers, take-zero, drop-length-nil, append-nil-right,
