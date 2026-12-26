@@ -2042,8 +2042,9 @@ v1_body-returns-else-v1_table known =
 -- `files_of` and `acceptable` read one test now, and this row is what that buys: a torrent whose table the
 -- validator cannot build is a torrent `acceptable` refuses, whichever format its version says it is in. Both
 -- dispatch on `meta_version_of` (specs/Lib.antt:871 and :1017) because the C picks the format by the version
--- alone -- src/core/ntx_torrent.c:707-709 and :672 -- and each body then builds its own table, the tree at
--- :480-481 and the v1 list at :390-393. While `files_of` keyed on `some (get info k_file_tree)` instead, the
+-- alone -- src/core/ntx_torrent.c:707-711 and :672 -- and each body then builds its own table, the tree at
+-- src/core/ntx_torrent.c:480-481 and the v1 sum at src/core/ntx_store.c:252-273, called from
+-- src/core/ntx_torrent.c:198. While `files_of` keyed on `some (get info k_file_tree)` instead, the
 -- row was false and `grind` answered it with a counterexample (j168-ROW76b.log:2018): BEP 3 keys, a
 -- non-dictionary `file tree`, no `meta version`. `both-info` below is that torrent as two checked facts, and
 -- reverting either dispatch turns this lemma and `mv0-both-table` red, which is the falsification.
@@ -2238,7 +2239,7 @@ deep-acceptable = refl
 -- §meta version: one file `a` of 100 bytes with a §pieces root, §piece length 16384 (so one piece,
 -- which is why `piece layers` may be empty), and no BEP 3 keys at all. The table says the version-2
 -- one is accepted and the version-1 and version-0 ones are not, because the C dispatches on the
--- number and nothing else: src/core/ntx_torrent.c:707,
+-- number and nothing else: src/core/ntx_torrent.c:707-711,
 --   `if (mv == 0) { if (tt_validate_v1(t, info_dict, info_len) != 0) return -1; }
 --    else if (tt_validate_v2(t, info_dict, info_len, piece_layers) != 0) return -1;`
 -- and the same test at src/core/ntx_torrent.c:672, `if (mv == 0) return tt_validate_v1(t, info, info_n);`.

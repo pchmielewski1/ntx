@@ -198,8 +198,8 @@ fn new_path(k: &[u8], xs: &[Vec<u8>]) -> Vec<Vec<u8>>
 
 
 /// `v`'s value under `key`, as a byte string, `None` when the key is absent or holds anything else. The C's
-/// `ntx_be_dict_get` followed by a `->t != NTX_BE_STR` test on its result (`src/core/ntx_torrent.c:186` and `:192` for
-/// `pieces`, `src/core/ntx_torrent_v2.c:72-74` for `pieces root`).
+/// `ntx_be_dict_get` followed by a `->t != NTX_BE_STR` test on its result, as the C does at
+/// src/core/ntx_torrent.c:186 and :192 for `pieces`, src/core/ntx_torrent_v2.c:72-74 for `pieces root`.
 #[total]
 fn dict_bytes(v: &Value, key: &[u8]) -> Option<Vec<u8>>
     ensures { result ≡ specs.get_bytes v.now key.now }
@@ -428,8 +428,9 @@ fn key_ok(k: &[u8]) -> bool
 }
 
 /// `.` becomes `_`, `..` becomes `__`, and a `/` inside a component becomes `_`. BEP 52 keeps the name as
-/// written; this is src/core/ntx_torrent_v2.c:33-47, and :49-62, `join_path`, is what folds the result into a path. Sanitising
-/// rather than refusing here is the controller's ruling and what the C does.
+/// written; `sanitize_component` (src/core/ntx_torrent_v2.c:33-47) does that, and `join_path` (:49-62)
+/// folds the result into a path. Sanitising rather than refusing here is the controller's ruling and
+/// what the C does.
 #[total]
 fn clean_key(k: &[u8]) -> Vec<u8>
     ensures { result ≡ specs.clean_key k.now }
@@ -1358,7 +1359,7 @@ fn webseeds(whole: &Value) -> Vec<Vec<u8>>
 }
 
 /// The file table, whichever format the torrent is in -- and the version number picks which one, never the
-/// presence of `file tree`. It is the same test `acceptable` below reads, src/core/ntx_torrent.c:707-709:
+/// presence of `file tree`. It is the same test `acceptable` below reads, src/core/ntx_torrent.c:707-711:
 ///   `if (mv == 0) {
 ///       if (tt_validate_v1(t, info_dict, info_len) != 0) return -1;
 ///   } else if (tt_validate_v2(t, info_dict, info_len, piece_layers) != 0) {
@@ -1366,8 +1367,11 @@ fn webseeds(whole: &Value) -> Vec<Vec<u8>>
 ///   }`
 /// and the same test at :672, `if (mv == 0) return tt_validate_v1(t, info, info_n);`. The C has no table
 /// reader keyed on `file tree` at all: `tt_validate_v2` requires the tree dictionary
-/// (src/core/ntx_torrent.c:480-481) and walks it into its own table, `tt_validate_v1` builds its own from
-/// `files` or `length` (:390-393). This clause used to read `has_key(info, K_FILE_TREE)`, which let it and
+/// (src/core/ntx_torrent.c:480-481) and walks it into its own table, while `tt_validate_v1`
+/// (src/core/ntx_torrent.c:172) reads `files` and `length` only through `ntx_store_size_of`
+/// (src/core/ntx_store.c:252-273 -- `length` at src/core/ntx_store.c:253, `files` at :258, each entry's
+/// `length` at :263, its wrap refusal at :265, the call being src/core/ntx_torrent.c:198). This clause
+/// used to read `has_key(info, K_FILE_TREE)`, which let it and
 /// `acceptable` disagree about a torrent carrying both a tree and BEP 3 keys -- F3, pinned by `mv0-both-*`
 /// in proofs/Lib.antt.
 #[total]
@@ -1388,7 +1392,7 @@ fn files_of(info: &Value, name: &[u8]) -> Option<Vec<FileMeta>>
 
 /// The two bodies, in the order BEP 52 §meta version says to check them: version, then name, then piece
 /// length, then the format's own rules -- and it is the version number that picks the body, not the presence
-/// of `file tree`, as src/core/ntx_torrent.c:707 and :672 do. Every `false` here is a rule; specs/Lib.antt
+/// of `file tree`, as src/core/ntx_torrent.c:707-711 and :672 do. Every `false` here is a rule; specs/Lib.antt
 /// carries the sentence it comes from above the clause that reads it.
 #[total]
 fn acceptable(info: &Value, whole: &Value) -> bool
@@ -1411,7 +1415,7 @@ fn acceptable(info: &Value, whole: &Value) -> bool
         return false;
     }
     // The version number decides, never the presence of `file tree`, as the C's only test does:
-    // src/core/ntx_torrent.c:707's `if (mv == 0) { ... tt_validate_v1 ... } else if (tt_validate_v2 ...)`,
+    // src/core/ntx_torrent.c:707-711's `if (mv == 0) { ... tt_validate_v1 ... } else if (tt_validate_v2 ...)`,
     // and the same shape at :672. `meta version` 1 or absent is BEP 3 whatever keys the dictionary has.
     if mv == 2 {
         return v2_body(info, whole, name.as_slice(), ps);
