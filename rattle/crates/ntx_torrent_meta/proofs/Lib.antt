@@ -877,7 +877,7 @@ path_is_padding-returns-then-len-ne2 known =
                     get_list-other known.args.fe.now k_path w (grind (e, e2)) (grind (e2)))
               | Dict kvs ↦ λ e2. grind (e, e2, known, known.dict_get-cs.ensures.value,
                     get_list-other known.args.fe.now k_path w (grind (e, e2)) (grind (e2)))
-              | VList xs ↦ λ e2. λ known.
+              | VList xs ↦ λ e2.
                   -- Three levers tried against this arm, none of which bites, so it is left as the other three
                   -- are and the finding is written down instead. (a) `grind` will not split
                   -- `length (path_bytes (get_list fe k_path))`: not a variable, and `is_padding_path` has
@@ -1583,7 +1583,19 @@ layers_ok-returns-else-deref known =
     | Some w ↦ elim w as (λ k.
           (Some k ≡ lookup (entries_of known.args.whole.now) k_piece_layers)
             → layers_ok-returns-else-deref-goal {𝓁})
-        [ Dict kvs ↦ λ e1. λ known. grind (e1, g0, known, g0, known, known.loop-i.invariant, known.loop-j.invariant, every_big-cong, entries_ok-cong, big_count-cong, files_meta_eqb-to-files_eqb, lookup-nil, lookup-cons, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0)
+        [ Dict kvs ↦ λ e1. λ known.
+              -- No congruence for `entries_ok` here: with the dictionary the code matched named by
+              -- `layer_pairs-rows`, the goal's `entries_ok (pairs_under (layer_pairs whole))` and the loop
+              -- invariant's `entries_ok (pairs_under (byte_rows (take i rows)))` are one term once
+              -- `take-all` has collapsed the prefix, so there is nothing to transport along.
+              let hv : get known.args.whole.now k_piece_layers
+                  ≡ Some (Dict (Value-Dict-pair-list-back known.in-Dict.field-0)) =
+                grind (known.in-Some.is, known.in-Dict.is, known.dict_get-rows.ensures.value,
+                  known.deref-v.ensures.value, dict-view-back known.in-Dict.field-0) in
+              grind (e1, g0, known, known.loop-i.invariant, known.loop-j.invariant, every_big-cong, big_count-cong,
+                files_meta_eqb-to-files_eqb, lookup-nil, lookup-cons, known.layers_present.ensures.value,
+                known.dict_get-rows.ensures.value, get_list_cases, dict-view-back known.in-Dict.field-0,
+                layer_pairs-rows known.args.whole.now known.in-Dict.field-0 hv, take-all (List ℕ × Value))
         | Bytes bs ↦ λ e1. λ known.
               -- `layer_pairs whole` is `byte_rows (rows_of whole k_piece_layers)`, and the loop invariant
               -- speaks of `byte_rows (take i rows)`: without one equation naming the dictionary the code
