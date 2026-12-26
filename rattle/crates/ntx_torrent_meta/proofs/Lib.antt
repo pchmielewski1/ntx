@@ -1623,7 +1623,7 @@ has_layer_root-returns-else-deref known =
               -- `take-all` the invariant's `byte_rows (take i rows)` and `member_of-rows`'s
               -- `byte_rows rows` stay in different classes -- `grind` says it will not take an instance of a
               -- hypothesis that holds for all values of a variable.
-              grind (g0, e1, av, br is_dict-Int x, is_dict-Dict known.in-Dict.field-0, member_of-not-dict known.args.whole.now (Int x) known.args.root.now (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, member_of-rows known.args.whole.now known.in-Dict.field-0
+              grind (g0, e1, av, br, is_dict-Int x, is_dict-Dict known.in-Dict.field-0, member_of-not-dict known.args.whole.now (Int x) known.args.root.now (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, member_of-rows known.args.whole.now known.in-Dict.field-0
                 known.args.root.now hv, known, known.loop-i.invariant, known.deref-v.ensures.value,
                 known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
                 known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
@@ -1694,7 +1694,7 @@ layers_ok-returns-else-deref known =
                   ≡ Some (Dict (Value-Dict-pair-list-back known.in-Dict.field-0)) =
                 grind (known.in-Some.is, known.in-Dict.is, known.dict_get-rows.ensures.value,
                   known.deref-v.ensures.value, dict-view-back known.in-Dict.field-0) in
-              grind (g0, e1, is_dict-Int x is_dict-Dict known.in-Dict.field-0, layer_pairs-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, layer_pairs-rows known.args.whole.now known.in-Dict.field-0 hv, known,
+              grind (g0, e1, is_dict-Int x, is_dict-Dict known.in-Dict.field-0, layer_pairs-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, layer_pairs-rows known.args.whole.now known.in-Dict.field-0 hv, known,
                 known.loop-i.invariant, known.layers_present.ensures.value, known.deref-v.ensures.value,
                 known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
                 known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
