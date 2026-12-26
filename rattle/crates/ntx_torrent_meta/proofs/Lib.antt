@@ -697,23 +697,31 @@ every_big-cong rows (g ∷ xs) (f ∷ ys) ps pr =
   let h : spec_eqb g f ≡ true = files_eqb-cons-head g f xs ys pr in
   grind (every_big-cong rows xs ys ps (files_eqb-cons-tail g f xs ys pr), spec_eqb-length g f h,
     spec_eqb-root g f h)
+pub spec_eqb-of-true : (x y : SpecFile) → spec_eqb x y ≡ true → x ≡ y
+unfolding spec_eqb spec_path spec_length spec_root
+spec_eqb-of-true (p , l , r) (p1 , l1 , r1) pr =
+  let h : p ≡ p1 = paths_eqb-of-true p p1 (grind (pr)) in
+  let k : r ≡ r1 = opt_eqb-of-true r r1 (grind (pr)) in
+  grind (h, k, eqb-eq-true_iff l l1)
+
+pub files_eqb-of-true : (xs ys : List SpecFile) → files_eqb xs ys ≡ true → xs ≡ ys
+unfolding files_eqb
+files_eqb-of-true [] [] pr = refl
+files_eqb-of-true [] (y ∷ ys) pr = grind (pr)
+files_eqb-of-true (x ∷ xs) [] pr = grind (pr)
+files_eqb-of-true (x ∷ xs) (y ∷ ys) pr =
+  let h : x ≡ y = spec_eqb-of-true x y (grind (pr)) in
+  let t : xs ≡ ys = files_eqb-of-true xs ys (grind (pr)) in
+  grind (h, t)
 
 pub entries_ok-cong : (rows : List (List ℕ × List ℕ)) (xs ys : List SpecFile) (ps : ℕ) →
     files_eqb xs ys ≡ true → entries_ok rows xs ps ≡ entries_ok rows ys ps
 unfolding entries_ok row_ok layer_len_ok big_count files_eqb spec_eqb spec_length spec_root
-entries_ok-cong rows [] [] ps pr = grind
-entries_ok-cong rows [] (f ∷ ys) ps pr = grind (pr, get_list_cases)
-entries_ok-cong rows (g ∷ xs) [] ps pr = grind (pr, get_list_cases)
+entries_ok-cong rows [] [] ps pr = refl
+entries_ok-cong rows [] (f ∷ ys) ps pr = grind (pr)
+entries_ok-cong rows (g ∷ xs) [] ps pr = grind (pr)
 entries_ok-cong rows (g ∷ xs) (f ∷ ys) ps pr =
-  let h : spec_eqb g f ≡ true = files_eqb-cons-head g f xs ys pr in
-  let t : files_eqb xs ys ≡ true = files_eqb-cons-tail g f xs ys pr in
-  let head : (k : List ℕ) → big_count k (g ∷ xs) ps ≡ big_count k (f ∷ ys) ps =
-    λ k. big_count-cong k (g ∷ xs) (f ∷ ys) ps pr in
-  let len : spec_length g ≡ spec_length f = spec_eqb-length g f h in
-  let root : spec_root g ≡ spec_root f = spec_eqb-root g f h in
-  let step : entries_ok rows xs ps ≡ entries_ok rows ys ps = entries_ok-cong rows xs ys ps t in
-  grind only (step, head, len, root, h, big_count-cong _ xs ys ps t, entries_ok, row_ok,
-    layer_len_ok, big_count, files_eqb, spec_eqb)
+  ap (λ (k : List SpecFile). entries_ok rows k ps) (files_eqb-of-true (g ∷ xs) (f ∷ ys) pr)
 
 pub walk_child-empty : (fuel : ℕ) (v : Value) (prefix : List (List ℕ)) →
     has_empty_key v ≡ true →
@@ -1546,6 +1554,8 @@ unfolding is_dict
 is_dict-Dict rows = refl
 
 
+
+
 pub has_layer_root-returns-else-deref {𝓁} : has_layer_root-returns-else-deref-goal {𝓁}
 unfolding member_of byte_rows get_rows entries_of get the lookup dict_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of Value-Dict-pair-list-back Value-Dict-pair-list-view rows_of
 has_layer_root-returns-else-deref known =
@@ -1613,7 +1623,7 @@ has_layer_root-returns-else-deref known =
               -- `take-all` the invariant's `byte_rows (take i rows)` and `member_of-rows`'s
               -- `byte_rows rows` stay in different classes -- `grind` says it will not take an instance of a
               -- hypothesis that holds for all values of a variable.
-              grind (g0, e1, av, br, is_dict-Int x, is_dict-Dict known.in-Dict.field-0, member_of-not-dict known.args.whole.now (Int x) known.args.root.now (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, member_of-rows known.args.whole.now known.in-Dict.field-0
+              grind (g0, e1, av, br is_dict-Int x, is_dict-Dict known.in-Dict.field-0, member_of-not-dict known.args.whole.now (Int x) known.args.root.now (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, member_of-rows known.args.whole.now known.in-Dict.field-0
                 known.args.root.now hv, known, known.loop-i.invariant, known.deref-v.ensures.value,
                 known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
                 known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
@@ -1684,7 +1694,7 @@ layers_ok-returns-else-deref known =
                   ≡ Some (Dict (Value-Dict-pair-list-back known.in-Dict.field-0)) =
                 grind (known.in-Some.is, known.in-Dict.is, known.dict_get-rows.ensures.value,
                   known.deref-v.ensures.value, dict-view-back known.in-Dict.field-0) in
-              grind (g0, e1, is_dict-Int x, is_dict-Dict known.in-Dict.field-0, layer_pairs-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, layer_pairs-rows known.args.whole.now known.in-Dict.field-0 hv, known,
+              grind (g0, e1, is_dict-Int x is_dict-Dict known.in-Dict.field-0, layer_pairs-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, layer_pairs-rows known.args.whole.now known.in-Dict.field-0 hv, known,
                 known.loop-i.invariant, known.layers_present.ensures.value, known.deref-v.ensures.value,
                 known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
                 known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
@@ -2209,7 +2219,7 @@ pub ruleset default_tactic =
    files_meta_eqb-of-metas, spec_files-some, v1_entries-app, v1_entries_kept-app,
    map-app, spec-drop_padding-app, lookup-cons, file_metas_of-app, file_metas_of-single, big_count-app, keep_bytes-Bytes-single,
    sum_go-cong, sum_files-cong, np_files-cong, addr_end-cong,
-   big_count-cong, drop_padding-cong, has_root-cong, every_big-cong, entries_ok-cong,
+   big_count-cong, drop_padding-cong, has_root-cong, every_big-cong, 
    lookup-nil, lookup-app, spec_eqb-of-self, path_bytes-Bytes-single, keep_bytes-other-single, append-nil, append_assoc, elements, lengths, at_take, take_next,
    drop_next, drop-take, at_set, at_set_same, at_set_other, at_bound, at_back, at_front, has_some,
    get_or, get_or-append, get_or-append_right, get_or-take, get_or-drop, get_or-eq_default,
