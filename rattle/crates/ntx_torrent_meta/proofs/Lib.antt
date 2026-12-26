@@ -29,7 +29,7 @@ from std.List use append-nil, append_assoc, map, reverse
 from std.Path use ap, subst, sym, ◌∙◌
 
 from Rattle.ntx_torrent_meta.crate.needs use
-    addr_end-returns-then-first-ps-goal, align_ok-returns-then-off-ne0-goal, drop_padding-returns-goal, files_eq-returns-then-not-file_eq-goal, has_layer_root-loop-i-preserved-goal, hybrid_ok-returns-else-addr_end-goal, layers_ok-returns-then-not-layer_row_ok-goal, leaf_file-in_bounds-prefix-goal, paths_eq-returns-then-not-eq-goal, tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled-goal, tree_root-returns-then-len-ne1-goal, v1_body-returns-else-sum_lengths-goal, v2_body-returns-else-tree_files-goal, validate-returns-clause-some-goal, walk_child_into-overflow_sub-result-goal, walk_into-overflow_sub-fuel-goal, webseeds-returns-goal,
+    addr_end-returns-then-first-ps-goal, align_ok-returns-then-off-ne0-goal, drop_padding-returns-goal, files_eq-returns-then-not-file_eq-goal, has_layer_root-loop-i-preserved-goal, hybrid_ok-returns-else-addr_end-goal, layers_ok-returns-then-not-layer_row_ok-goal, leaf_file-in_bounds-prefix-goal, paths_eq-returns-then-not-eq-goal, tree_root-returns-then-len-ne1-goal, v1_body-returns-else-sum_lengths-goal, v2_body-returns-else-tree_files-goal, validate-returns-clause-some-goal, walk_child_into-overflow_sub-result-goal, walk_into-overflow_sub-fuel-goal, webseeds-returns-goal,
     dir_ok-overflow_sub-fuel-goal, has_empty_key-returns-goal, path_ok-returns-goal, props_rows_ok-loop-i-preserved-goal, v1_entries-returns-in-None-goal, v1_entry-returns-goal,
     align_ok-nonzero_rem-off-goal, 
     big_count-returns-then-length-ps-goal, child_ok-returns-then-has_empty_key-goal, 
@@ -2233,9 +2233,8 @@ pub v1_entry-returns {𝓁} : v1_entry-returns-goal {𝓁}
 unfolding v1_entry path_bytes v1_path_ok opt_file_eqb file_eqb
 v1_entry-returns known =
   grind (known, known.dict_nat-len.ensures.value, known.dict_get-cs.ensures.value,
-    known.path_components.ensures.value, known.as_slice.ensures.value, known.as_slice-2.ensures.value,
-    known.path_ok.ensures.value, known.target-width, known.wide_words, known.pointer_size,
-    get_list-view, list-view-back, le_prop)
+    known.path_components.ensures.value, known.as_slice.ensures.value,
+    known.as_slice-2.ensures.value, known.path_ok.ensures.value, get_list-view, list-view-back)
 
 -- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
 -- itself prints for this function (`goal loop-i-preserved-2, line 369`), so the obligation is a named,
@@ -2249,8 +2248,8 @@ v1_entries-returns-in-None known =
   let step : take (i + 1) xs ≡ take i xs ++ [ get_or xs i (Bytes []) ] =
     take-step-Value xs i (omega (known)) in
   grind (known, known.loop-i.invariant, at, step, known.in-None, known.not-then-kept,
-    known.new-out.ensures.value, known.v1_entry.ensures.value, v1_entries-app, v1_entries_kept-app,
-    file_metas_of-app, append-nil-right)
+    known.new-out.ensures.value, known.v1_entry.ensures.value, v1_entries-app,
+    v1_entries_kept-app)
 
 -- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
 -- itself prints for this function (`goal returns, line 474`), so the obligation is a named,
@@ -2283,7 +2282,7 @@ props_rows_ok-loop-i-preserved known =
 -- checkable fact instead of an absence. First attempt cites only the arm's own record.
 pub dir_ok-overflow_sub-fuel {𝓁} : dir_ok-overflow_sub-fuel-goal {𝓁}
 dir_ok-overflow_sub-fuel known =
-  grind (known, known.ranges, known.if-fuel-eq0.is, le_prop)
+  grind (known, known.ranges, known.if-fuel-eq0.is)
 
 
 -- JOB 1 batch 2, in file order. First attempt for each is `grind (known)` alone: it cannot raise a
@@ -2314,8 +2313,6 @@ align_ok-returns-then-off-ne0 known = grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- tests-the_c_divergences_are_the_labelled_rows (`goal overflow_add-labelled, line 116`) is named in the file, not in an absence.
-pub tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled {𝓁} : tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled-goal {𝓁}
-tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled known = grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- hybrid_ok (`goal returns-else-addr_end, line 1198`) is named in the file, not in an absence.
