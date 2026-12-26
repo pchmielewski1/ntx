@@ -765,6 +765,21 @@ unfolding files_meta_eqb file_metas_of file_eqb
 files_meta_eqb-of-metas [] = grind
 files_meta_eqb-of-metas (g ∷ rest) = grind (files_meta_eqb-of-metas rest, file_eqb-of-self g)
 
+-- The comparison the *code* answers with and the comparison the *spec* asks for. `files_eq`'s contract is
+-- `files_eqb2 a b`, which is `files_meta_eqb (file_metas_of a) b` (`specs/Lib.antt:1050`) -- it reads a
+-- `FileMeta` through `file_eqb` -- while `tables_agree` and `hybrid_ok` ask for `files_eqb`, which reads a
+-- `SpecFile` through `spec_eqb`. The two look at the same three fields, so they agree, but nothing in the file
+-- said so: every arm that has to move from a callee's `files_eqb2` to a spec's `files_eqb` was stuck on
+-- `file_metas_of <slice>`, which is exactly what `grind` reports it will not look into.
+pub files_meta_eqb-metas : (am bm : List FileMeta) →
+    files_meta_eqb (file_metas_of am) bm ≡ files_eqb (file_metas_of am) (file_metas_of bm)
+unfolding files_meta_eqb files_eqb file_eqb spec_eqb file_metas_of
+files_meta_eqb-metas [] [] = refl
+files_meta_eqb-metas [] (y ∷ rest) = refl
+files_meta_eqb-metas (x ∷ rest) [] = refl
+files_meta_eqb-metas (x ∷ rest) (y ∷ rest2) =
+  grind (files_meta_eqb-metas rest rest2, files_meta_eqb-of-metas, file_eqb-of-self, file_eqb-of-self y)
+
 pub spec_files-some : (a b : List SpecFile) →
     spec_files (Some a) ++ spec_files (Some b) ≡ spec_files (Some (a ++ b))
 spec_files-some a b = refl
@@ -1694,8 +1709,19 @@ tables_agree-returns known =
         let sl = b.as_slice.ensures.value in
         let sl2 = b.as_slice-in-Some.ensures.value in
         let dp = b.drop_padding.ensures.value in
-        grind (us2, us, fe, sl, sl2, dp, b.in-Some.is, b.value-is, b,
-          tables_agree, v1_files_kept, files_eqb, files_eqb2, files_meta_eqb,
+        -- `fe` reads `b.files_eq.result = files_eqb2 b.as_slice.result.now
+        -- b.as_slice-in-Some.result.now` (the checker printed that type), `dp` is the `drop_padding` call's
+        -- contract `files_meta_eqb (drop_padding (file_metas_of fs.now)) b.drop_padding.result = true`, and the
+        -- spec's `tables_agree` asks for `files_eqb ... (drop_padding (file_metas_of fs.now))`. One instance of
+        -- `files_meta_eqb-to-files_eqb` turns `dp` into the `files_eqb` the goal is written in; the second is
+        -- left to unification because the arm does not know in advance whether the table compares equal.
+        let dpe = files_meta_eqb-to-files_eqb (drop_padding (file_metas_of known.args.fs.now))
+          b.drop_padding.result dp in
+        grind (us2, us, fe, sl, sl2, dp, dpe,
+          files_meta_eqb-to-files_eqb (file_metas_of b.as_slice.result.now) b.as_slice-in-Some.result.now,
+          files_eqb-sym, files_eqb-trans,
+          b.in-Some.is, b.value-is, b,
+          files_meta_eqb-metas, tables_agree, v1_files_kept, files_eqb, files_eqb2, files_meta_eqb,
           drop_padding, file_metas_of, with_lists) ]
 
 pub align_ok-nonzero_rem-off {𝓁} : align_ok-nonzero_rem-off-goal {𝓁}
@@ -1740,11 +1766,30 @@ hybrid_ok-returns known =
   -- the bridge has to be the generated contract record, cited bare as
   -- `FileMeta-impl-Clone-clone-ensures-as-written` is elsewhere in this file. Its `requires { 0 < ps }`
   -- discharges from `known`'s own `requires`.
-  grind (known, known.after-match-dict_get, known.np_files-np, known.addr_end-last, known.in-Some,
+  -- The two u64 guards, said: `known.np_files-np` and `known.addr_end-last` are *call records* (the checker
+  -- prints `record {result, ensures : record {value : np_files-ensures-as-written ...}}`), so citing them bare
+  -- hands grind nothing and `np_files (file_metas_of fs.now) ps` stays unexamined; `.ensures.value` is the
+  -- equation, stated untyped because restating a contract's right-hand side invites a second error.
+  let ne = known.np_files-np.ensures.value in
+  let ae = known.addr_end-last.ensures.value in
+  -- Said, not split (the shape that closed `big_count`). Both guards are `cond (ltb U64_MAX (np_files …)) None
+  -- (Some (np_files …))` over a *stuck* `np_files (file_metas_of fs.now) ps`, and grind reports it never looks
+  -- into that term, so the value of the guard is stated instead: the code matched a `Some` out of both calls
+  -- (`known.in-Some`, `known.in-Some-addr_end`), which is what rules the `None` branch out.
+  let nv : np_files_some (file_metas_of known.args.fs.now) known.args.ps
+      ≡ Some (np_files (file_metas_of known.args.fs.now) known.args.ps) =
+    grind (np_files_some, ne, ae, known.in-Some, known.in-Some-addr_end, known.np_files-np,
+      known.addr_end-last) in
+  let av : addr_end_some (file_metas_of known.args.fs.now) known.args.ps
+      ≡ Some (addr_end (file_metas_of known.args.fs.now) known.args.ps) =
+    grind (addr_end_some, ne, ae, known.in-Some, known.in-Some-addr_end, known.np_files-np,
+      known.addr_end-last) in
+  grind (known, known.after-match-dict_get, known.np_files-np, known.addr_end-last, ne, ae, nv, av,
+  known.in-Some,
   known.in-Some-addr_end, known.if-not-tables_agree.is, known.if-n-np.is, known.if-v1_total-last.is,
   align_ok-ensures-as-written,
   sum_files-cong, drop_padding-cong, files_eqb-sym, files_eqb-trans, is_eq, np_files, addr_end,
-  align_go, total_of, v1_all, tables_agree,
+  align_go, total_of, v1_all, tables_agree, files_meta_eqb-metas,
   known.dict_get.ensures.value, known.tables_agree.ensures.value,
   known.v1_total.ensures.value,
   get-lookup known.args.info.now k_length, get-lookup known.args.info.now k_files,
