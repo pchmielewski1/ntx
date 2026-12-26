@@ -57,7 +57,7 @@ from Rattle.ntx_torrent_meta.contracts use
 -- Rattle.ntx_torrent_meta.crate.contracts use X-ensures-as-written)". Importing the contract record is legal
 -- and different from putting its name on an `unfolding` line, which does nothing.
 from Rattle.ntx_torrent_meta.crate.contracts use
-    has_layer_root-ensures-as-written, hybrid_ok-ensures-as-written, layers_ok-ensures-as-written,
+    K_PIECE_LAYERS-value, has_layer_root-ensures-as-written, hybrid_ok-ensures-as-written, layers_ok-ensures-as-written,
     path_is_padding-ensures-as-written, props_rows_ok-ensures-as-written, tables_agree-ensures-as-written,
 
 from Rattle.alloc.crate.declarations use alloc-Global-Value, vec-Vec-Value
@@ -1502,6 +1502,14 @@ big_count-returns-then-length-ps known =
 pub has_layer_root-returns-else-deref {𝓁} : has_layer_root-returns-else-deref-goal {𝓁}
 unfolding member_of byte_rows get_rows entries_of get the lookup dict_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of Value-Dict-pair-list-back Value-Dict-pair-list-view rows_of
 has_layer_root-returns-else-deref known =
+  -- The key the code reaches for and the key the spec reaches for are the same twelve bytes written twice:
+  -- `src/lib.rt:64` has `const K_PIECE_LAYERS: &[u8] = b"piece layers"`, which compiles to the generated
+  -- `K_PIECE_LAYERS-value {𝓁}.now`, while `specs/Lib.antt:175-176` spells the same bytes as the numeral list
+  -- `k_piece_layers`. They are different terms to `grind`, so every fact this arm has about
+  -- `lookup (entries_of whole) (K_PIECE_LAYERS-value {𝓁}).now` sits in a class apart from the goal's
+  -- `get whole k_piece_layers`, which is why `byte_rows (get_rows (the (get whole k_piece_layers)))` was
+  -- named as unexamined. Said once, outside the `elim`, so every arm has it.
+  let kl : (K_PIECE_LAYERS-value {𝓁}).now ≡ k_piece_layers = refl in
   let g0 : get known.args.whole.now k_piece_layers ≡ lookup (entries_of known.args.whole.now) k_piece_layers = get-lookup known.args.whole.now k_piece_layers in
   -- The arms have to be told which case they are in. An `elim` arm is handed no equation about its
   -- scrutinee, so the `None` arm -- the code's `let Some(Value::Dict(rows)) = dict_get(…) else return false`
@@ -1569,6 +1577,14 @@ has_layer_root-returns-else-deref known =
 pub layers_ok-returns-else-deref {𝓁} : layers_ok-returns-else-deref-goal {𝓁}
 unfolding layers_ok_whole layer_len_ok big_count entries_ok every_big layers_present member_keys byte_rows get_rows entries_of get the lookup dict_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entry_len every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_int get_list get_nat has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_pairs leaf_file leaf_ok length_ok lens_go matches member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of Value-Dict-pair-list-back Value-Dict-pair-list-view rows_of
 layers_ok-returns-else-deref known =
+  -- The key the code reaches for and the key the spec reaches for are the same twelve bytes written twice:
+  -- `src/lib.rt:64` has `const K_PIECE_LAYERS: &[u8] = b"piece layers"`, which compiles to the generated
+  -- `K_PIECE_LAYERS-value {𝓁}.now`, while `specs/Lib.antt:175-176` spells the same bytes as the numeral list
+  -- `k_piece_layers`. They are different terms to `grind`, so every fact this arm has about
+  -- `lookup (entries_of whole) (K_PIECE_LAYERS-value {𝓁}).now` sits in a class apart from the goal's
+  -- `get whole k_piece_layers`, which is why `byte_rows (get_rows (the (get whole k_piece_layers)))` was
+  -- named as unexamined. Said once, outside the `elim`, so every arm has it.
+  let kl : (K_PIECE_LAYERS-value {𝓁}).now ≡ k_piece_layers = refl in
   let g0 : get known.args.whole.now k_piece_layers ≡ lookup (entries_of known.args.whole.now) k_piece_layers = get-lookup known.args.whole.now k_piece_layers in
   -- The arms have to be told which case they are in. An `elim` arm is handed no equation about its
   -- scrutinee, so the `None` arm -- the code's `let Some(Value::Dict(rows)) = dict_get(…) else return false`
