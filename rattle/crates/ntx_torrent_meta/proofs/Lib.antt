@@ -2713,12 +2713,63 @@ leaf_file-returns known =
   -- the `Int` the spec's `nat_of` then turns into that number, so the row's next step is naming
   -- `get element-value-2.value.1 (K_LENGTH-value {..}).now` together with `dict_nat`'s own view of
   -- it, which is a shape the `dict-view-back` family covers and this round did not reach.
+  -- HANDED OVER after five attempts, with the checker's model. The trail, so nobody walks it twice; the two
+  -- named terms this round added (`q` and `f`) are gone again, because the row did not close and a `let` that
+  -- nothing downstream uses is a declaration without a witness.
+  --   (1) `q : get known.element-value-2.value.1 (K_LENGTH-value {𝓁}).now ≡ Some (Int (pos
+  --       known.in-Some.field-0))` CHECKS (j209-B2c.log has no block for it; the model itself reads
+  --       `get_int ... = Some (pos known.in-Some.field-0)`), and the row still named the same two terms.
+  --   (2) `f` as a record, `Some (record {path = ...; length = ...; pieces_root = ...})`, was rejected --
+  --       "`path` is not a field of `SpecFile` -- its fields are `0`, `1`, `2` -- computed, `SpecFile` reads
+  --       `List (List ℕ) × ℕ × Option (List ℕ)`" -- because `leaf_file` answers `Option SpecFile`
+  --       (specs/Lib.antt:578) and specs/Lib.antt:584 builds the triple.
+  --   (3) the triple, `Some (drop_empty (reverse (drop i prefix)) , known.in-Some.field-0 ,
+  --       known.if-len-eq0.root)`, failed on one atom, verbatim (j209-B2c.log:2744): "the goal fails, where
+  --       it asks for `root_of x'.1 ≡ known.if-len-eq0.root`" at `known.if-len-eq0.root` = `None`,
+  --       `props_of known.args.node.now` = `Some x'.1`, `known.in-Some.field-0` = `1`.
+  --   (4) citing `known.if-len-eq0.ensures.value`: "record `...leaf_file-known-33` has no field `ensures` --
+  --       its fields are `root`, `branch`" (j210-B2d.log:2737).
+  --   (5) citing `known.dict_bytes.ensures.value`: "record
+  --       `Rattle.ntx_torrent_meta.crate.needs.leaf_file-known-33` has no field `dict_bytes`"
+  --       (j211-B2e.log:2744); the fields that can be named there are `before`, `loop-i-test`,
+  --       `ranges-loop-i`, `at-loop-i-init`, `loop-i`, `ranges-if-len-eq0`, `new-path`, `len-i`,
+  --       `if-len-eq0`, `ranges-len`, `in-Some`, `dict_nat-len`, `at-in_bounds-value-2`, `element-value-2`,
+  --       `deref-props`, `if-not-is_empty`, `at-in_bounds-value`, `element-value`, `ranges-value-field-0`,
+  --       `is_empty`, `deref`, `if-len-ne1`, `len`, `ranges-rows`, `in-Dict`, `this-call`, `args`, `target`,
+  --       `target-width`, `wide_words`, `ranges`.
+  -- So what is left is the root, and only the root. The read the model shows --
+  -- `dict_bytes-ensures-as-written {𝓁} record {} this-call record {now = known.element-value-2.value.1}
+  -- (K_PIECES_ROOT-value {𝓁}) result` -- stands inside `known.if-len-eq0`'s `branch : Eit {𝓁, 0, 𝓁} ...`,
+  -- so reaching it is a projection through that sum rather than a field of `known`. The step that would pay
+  -- for itself first is a lemma of its own over plain variables: `root_of props ≡ get_bytes props
+  -- k_pieces_root` whenever `get_nat props k_length` is a non-zero number (specs/Lib.antt:569-571), which is
+  -- the shape the branch's own `root-is` can then be pinned to.
   grind (known, p, known.dict_nat-len.ensures.value, leaf_file, drop_empty, reverse, get_rows)
 
 -- walk_into-returns is the obligation the checker prints for this function (`goal returns, line 761`);
 -- the name and type are the checker's paste text, unchanged.
 pub walk_into-returns {𝓁} : walk_into-returns-goal {𝓁}
 walk_into-returns known = grind (known)
+  -- THREE ATTEMPTS, all "no proof", so this row is handed over with the checker's model rather than ground
+  -- on further. Its goal, verbatim (j209-B2c.log:2761):
+  --   the goal fails, where it asks for `list_eq file_eqb (file_metas_of known.args.out.old ++ spec_files
+  --   (walk known.args.fuel (Some known.args.v.now) known.args.prefix.now)) known.args.out.new ≡ true`
+  --   at `... = false`, `known.args.fuel` = `1`, `known.args.v.now` = `Dict (Value-Dict-pair-list-back
+  --   known.in-Dict.field-0)`, `is_dict known.args.v.now` = `true`, `known.loop-i.i` = `0`,
+  --   `length known.in-Dict.field-0` = `0`, `known.args.fuel - 1` = `0`, `known.len.result` = `0`
+  -- (1) a `let` saying the append is `known.args.out.new` is ill-typed: "expected type `List SpecFile`, but
+  --     this has type `vec-Vec-Value FileMeta-Value alloc-Global-Value`" -- the two sides of
+  --     `list_eq file_eqb` live in `List (List (List ℕ) × ℕ × Option (List ℕ))` and `List FileMeta`
+  --     (j207-B2.log:2746). (2) Saying it against `file_metas_of known.args.out.new` instead is not a fact
+  --     yet: "whether `file_metas_of known.args.out.old ++ spec_files (walk ...)` is `file_metas_of
+  --     known.args.out.new`" with `some (walk known.args.fuel (Some known.args.v.now)
+  --     known.args.prefix.now)` = `false` (j208-B2b.log:2756) -- the walk is only known to have succeeded
+  --     under this row's own premise, so the equation is a route lemma, not a `let`. Citing the loop
+  --     invariant showed its shape, which is the goal at index `i` with `rows_go (fuel - 1) (take i rows)
+  --     prefix` in the walk's place, so (3) putting `walk`, `rows_go`, `rows_go_join`, `get_rows`,
+  --     `is_dict` and `some` in reach so the exit index reduces was still answered as above.
+  -- Next step is therefore a lemma of its own about `walk`/`rows_go` at the exit index -- the append-split
+  -- family, in the snoc form only -- not a fifth `grind` on this row.
 
 -- addr_end-overflow_mul-base is the obligation the checker prints for this function (`goal overflow_mul-base, line 883`);
 -- the name and type are the checker's paste text, unchanged.
