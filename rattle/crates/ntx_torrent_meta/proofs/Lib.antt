@@ -2166,6 +2166,24 @@ deep-dir-forty-below = refl
 pub deep-walk : some (tree_files_of FUEL deep-info) ≡ true
 deep-walk = refl
 
+
+
+-- The wrap refusal src/core/ntx_torrent.c:286 makes, pinned as a fact rather than left to one obligation:
+-- two `files` entries of 1 and 2^64-1 bytes reach the step where the running offset is 1 and the next length
+-- is 2^64-1, whose sum is 2^64. C stops there (`if ((uint64_t)flen->i > UINT64_MAX - off) { /* sum wraps
+-- 2^64 */ ok = 0; break; }`). `ps` is 1 so BEP 47's alignment question (1 % 1 is 0) cannot be the reason for
+-- the answer, and the only clause left that says `false` is the wrap. Deleting that clause of `specs.align_go`
+-- turns this red; reverting the guard at src/lib.rt:1170 turns `align_ok-overflow_add-off` red, which is the
+-- other half of the claim - this fact is the spec's side, and `align_ok`'s `ensures` is what joins the code
+-- to it, exactly as `deep-dir-forty` and `deep-acceptable` pin the tree walk's boundary from the spec side.
+abbrev pub wrap-files : List Value
+wrap-files =
+  [ Dict (dict_of [ (k_length , Int (pos 1)) ]) , Dict (dict_of [ (k_length , Int (pos 18446744073709551615)) ]) ]
+
+pub align-wrap-refused : align_go wrap-files 1 zero ≡ false
+unfolding align_go entry_len get lookup dict_of
+align-wrap-refused = refl
+
 pub deep-acceptable : acceptable deep-info deep-whole ≡ true
 deep-acceptable = refl
 

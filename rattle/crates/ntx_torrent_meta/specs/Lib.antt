@@ -920,9 +920,17 @@ lens_go (x ∷ rest) = entry_len x + lens_go rest
 -- padding files are the ones §Upgrade Path requires.
 abbrev pub align_go : List Value → ℕ → ℕ → Bool
 align_go [] _ _ = true
+-- The running offset is a `uint64_t` in C and it refuses before it wraps:
+-- src/core/ntx_torrent.c:286, inside the same walk over `files`, is
+--   `if ((uint64_t)flen->i > UINT64_MAX - off) { /* sum wraps 2^64 */ ok = 0; break; }`
+-- so a `files` list whose lengths carry the total past 2^64 is refused rather than wrapped. The same
+-- refusal is at src/core/ntx_store.c:265 and src/core/ntx_torrent_v2.c:84. Without this clause the walk
+-- would accept a torrent the C stops, and `off` would come back around to a small number.
 align_go (x ∷ rest) ps off =
-  cond (eqb off zero) (align_go rest ps (off + entry_len x))
-    (cond (eqb (off % ps) zero) (align_go rest ps (off + entry_len x)) false)
+  cond (leb (entry_len x) (U64_MAX - off))
+    (cond (eqb off zero) (align_go rest ps (off + entry_len x))
+      (cond (eqb (off % ps) zero) (align_go rest ps (off + entry_len x)) false))
+    false
 
 -- BEP 52 §Upgrade Path: "the 'pieces' field and 'files' or 'length' in the info dictionary must be
 -- generated to describe the same data in the same order", "they must validate that the content (file

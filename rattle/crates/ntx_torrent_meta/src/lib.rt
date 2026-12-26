@@ -1167,6 +1167,12 @@ fn align_ok(files: &[Value], ps: u64) -> bool
         if off != 0 && off % ps != 0 {
             return false;
         }
+        // src/core/ntx_torrent.c:286 refuses this sum before it wraps --
+        // `if ((uint64_t)flen->i > UINT64_MAX - off) { /* sum wraps 2^64 */ ok = 0; break; }` -- so the
+        // running offset is never the wrapped one. Same shape at src/core/ntx_store.c:265.
+        if entry_length(&files[i]) > U64_MAX - off {
+            return false;
+        }
         off += entry_length(&files[i]);
         i += 1;
     }
