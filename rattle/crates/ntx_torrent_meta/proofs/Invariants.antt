@@ -15,6 +15,7 @@ from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.ntx_torrent_meta.crate.given use
     addr_end-given, align_ok-given, big_count-given, child_ok-given, clean_key-given, copy_bytes-given,
     new_path-given, dir_ok-given, digits_ok-given, drop_padding-given, files_eq-given, has_byte-given,
+    new_path-given, dir_ok-given, digits_ok-given, drop_padding-given, files_eq-given, has_byte-given, rows_eq-given,
     has_empty_key-given, has_layer_root-given, layers_ok-given, leaf_file-given, np_files-given,
     num_pieces-given, path_components-given, path_ok-given, paths_eq-given, props_rows_ok-given,
     sum_lengths-given,
@@ -24,7 +25,7 @@ from Rattle.ntx_torrent_meta.crate.given use
 from Rattle.ntx_torrent_meta.specs use
     align_go, all_path_one, any_row, byte_rows, paths_eqb, drop_empty, end_go, entries_ok, every_big, every_child_ok, every_row_ok, file_metas_of,
     files_eqb2, files_meta_eqb, has_root, keep_bytes, lens_go, member_keys, more_digits, pairs_under,
-    path_bytes, props_only_two, rows_go, slash_under, some, spec_files, sum_files, sum_go, v1_entries_kept,
+    path_bytes, props_only_two, row_eqb, rows_eqb, rows_go, slash_under, some, spec_files, sum_files, sum_go, v1_entries_kept,
     addr_end as spec-addr_end, big_count as spec-big_count, drop_padding as spec-drop_padding,
     has_byte as spec-has_byte, np_files as spec-np_files, v1_entries as spec-v1_entries
 
@@ -244,6 +245,18 @@ files_eq = record {
   loop-i = λ now.
       now.i ≤ length now.a.now × now.i ≤ length now.b.now
     × files_eqb2 (take now.i now.a.now) (take now.i now.b.now) ≡ true;
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+-- `rows_eq` (src/lib.rt:1118) walks two tables the way `files_eq` above does and stops at the first row whose
+-- path or length differs, so its invariant is the same fold over the prefix, in `rows_eqb` rather than
+-- `files_eqb2`: the v1 side has no §pieces root to agree about (specs/Lib.antt:931-938), which is why the
+-- hybrid table comparison is written this way at all.
+abbrev pub rows_eq {𝓁} : rows_eq-given {𝓁, _}
+rows_eq = record {
+  loop-i = λ now.
+      now.i ≤ length now.a.now × now.i ≤ length now.b.now
+    × rows_eqb (take now.i (file_metas_of now.a.now)) (take now.i (file_metas_of now.b.now)) ≡ true;
   loop-i-measure = λ now. length now.a - now.i;
 }
 

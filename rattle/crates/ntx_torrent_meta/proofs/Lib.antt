@@ -37,6 +37,9 @@ from Rattle.ntx_torrent_meta.crate.needs use
     big_count-returns-then-length-ps-goal, child_ok-returns-then-has_empty_key-goal, 
     clean_key-loop-i-preserved-goal, digits_ok-loop-i-preserved-goal, dir_ok-loop-i-init-goal, 
     drop_padding-loop-i-preserved-goal, files_eq-returns-then-len-len-goal, 
+    drop_padding-loop-i-preserved-goal, files_eq-returns-then-len-len-goal,
+    rows_eq-loop-i-preserved-goal, rows_eq-returns-goal, rows_eq-returns-then-len-len-goal,
+    rows_eq-returns-then-length-length-goal, 
     has_empty_key-loop-i-preserved-goal, has_layer_root-returns-else-deref-goal, 
     hybrid_ok-returns-goal, layers_ok-returns-else-deref-goal, 
     leaf_file-returns-then-not-is_empty-goal, 
@@ -88,7 +91,7 @@ from Rattle.ntx_torrent_meta.specs use
     np_files, np_files_some, addr_end_some, 
     num_pieces_of, only_empty_row, opt_eqb, opt_file_eqb, opt_files_eqb, opt_none, pad_path, 
     pairs_under, path_bytes, path_one, paths_eqb, piece_count, piece_length_of, pow2, private_of, props_of, 
-    props_ok, props_ok_node, props_only_two, root_is_single, root_of, root_ok, root_shape, row_ok, rows_go, 
+    props_ok, props_ok_node, props_only_two, root_is_single, root_of, root_ok, root_shape, row_eqb, rows_eqb, row_ok, rows_go, 
     slash_under, some, spec_eqb, spec_files, spec_length, spec_path, spec_root, sum_files, sum_go, 
     tables_agree, the, total_of, tree_child_ok, tree_files_of, tree_ok, tree_root_of, v1_all, 
     v1_body, v1_component_ok, v1_entries, v1_entries_kept, v1_entry, v1_files_kept, v1_files_of, 
@@ -481,6 +484,41 @@ files_eqb-len-ne [] (y ∷ ys) pr = refl
 files_eqb-len-ne (x ∷ xs) [] pr = refl
 files_eqb-len-ne (x ∷ xs) (y ∷ ys) pr =
   grind (files_eqb-len-ne xs ys (eqb-suc-false _ _ pr))
+
+-- The two facts about `rows_eqb` (specs/Lib.antt:931-938) that the `rows_eq` walk needs, each the shape
+-- its `files_eqb` twin already has in this file (`files_eqb-len-ne` above, `files_eqb2-snoc` higher up): a
+-- length mismatch answers `false`, and one more row on each side is one more `row_eqb`.
+pub rows_eqb-len-ne : (xs ys : List SpecFile) →
+    eqb (length xs) (length ys) ≡ false → rows_eqb xs ys ≡ false
+unfolding rows_eqb
+rows_eqb-len-ne [] [] pr = grind (pr)
+rows_eqb-len-ne [] (y ∷ ys) pr = refl
+rows_eqb-len-ne (x ∷ xs) [] pr = refl
+rows_eqb-len-ne (x ∷ xs) (y ∷ ys) pr =
+  grind (rows_eqb-len-ne xs ys (eqb-suc-false _ _ pr))
+
+
+
+pub rows_eqb-snoc : (a b : List SpecFile) (x y : SpecFile) →
+    rows_eqb (a ++ [ x ]) (b ++ [ y ]) ≡ rows_eqb a b && row_eqb x y
+unfolding rows_eqb
+rows_eqb-snoc [] [] x y = grind
+rows_eqb-snoc [] (y′ ∷ b) x y = grind
+rows_eqb-snoc (x′ ∷ a) [] x y = grind
+rows_eqb-snoc (x′ ∷ a) (y′ ∷ b) x y = grind (rows_eqb-snoc a b x y)
+
+-- A row the two tables disagree about anywhere makes the fold `false`, whatever the rows around it say: the
+-- shape `props_only_two-bad-nil` has for `props_only_two`, needed here because `rows_eq` walks with an index
+-- and the row it stopped on is named by `get_elem?`, not by a prefix.
+pub rows_eqb-bad-row : (xs ys : List SpecFile) (i : ℕ) (x y : SpecFile) →
+    get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y → row_eqb x y ≡ false → rows_eqb xs ys ≡ false
+unfolding rows_eqb row_eqb
+rows_eqb-bad-row [] ys i x y h h2 h3 = grind (h, get_elem?-eq-none)
+rows_eqb-bad-row (u ∷ us) [] zero x y h h2 h3 = grind (h, get_elem?-eq-none)
+rows_eqb-bad-row (u ∷ us) [] (suc i) x y h h2 h3 = grind (h2, get_elem?-eq-none)
+rows_eqb-bad-row (u ∷ us) (v ∷ vs) zero x y h h2 h3 = grind (h, h2, h3)
+rows_eqb-bad-row (u ∷ us) (v ∷ vs) (suc i) x y h h2 h3 =
+  grind (rows_eqb-bad-row us vs i x y (grind (h)) (grind (h2)) h3, h, h2, h3)
 
 pub files_eqb2-len-ne : (a b : List FileMeta) →
     eqb (length a) (length b) ≡ false → files_eqb2 a b ≡ false
@@ -1809,7 +1847,7 @@ drop_padding-loop-i-preserved known =
             known.as_slice.ensures.value) ]
 
 pub tables_agree-returns {𝓁} : tables_agree-returns-goal {𝓁}
-unfolding tables_agree files_eqb drop_padding v1_files_kept v1_entries v1_entry get get_list get_nat get_int lookup entries_of nonneg nat_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nilp np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
+unfolding tables_agree files_eqb drop_padding v1_files_kept v1_entries v1_entry get get_list get_nat get_int lookup entries_of nonneg nat_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb2 files_match files_meta_eqb files_of first_empty_row get_bytes get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nilp np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_eqb rows_eqb row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
 tables_agree-returns known =
   -- The code's `match v1_table (info, name, true)`, so the arm witness is the match's own record and the
   -- table's shape comes from the callee's contract, never from a spec-level `elim`: an `elim` on
@@ -1836,29 +1874,26 @@ tables_agree-returns known =
         let us2 : v1_files_kept known.args.info.now known.args.name.now
             ≡ Some (file_metas_of b.in-Some.field-0) = rw (sym (v1_table-kept _ _)) us in
         -- Untyped lets on purpose: these are the callee contracts, and restating their right-hand sides is
-        -- how this file gets a second error for a mistyped equation. The two tail calls this arm makes --
-        -- `files_eq (a.as_slice(), drop_padding (fs).as_slice())` and `drop_padding (fs.as_slice())` -- are
-        -- the only things that say what the table is: `files_eq` answers with
-        -- `files_meta_eqb (file_metas_of a) b` (`specs/Lib.antt:1050`) while the spec's `tables_agree` asks
-        -- for `files_eqb`, which is what `files_meta_eqb-to-files_eqb` is for.
-        let fe = b.files_eq.ensures.value in
+        -- how this file gets a second error for a mistyped equation. The two tail calls this arm makes are
+        let fe = b.rows_eq.ensures.value in
         let sl = b.as_slice.ensures.value in
         let sl2 = b.as_slice-in-Some.ensures.value in
         let dp = b.drop_padding.ensures.value in
-        -- `fe` reads `b.files_eq.result = files_eqb2 b.as_slice.result.now
-        -- b.as_slice-in-Some.result.now` (the checker printed that type), `dp` is the `drop_padding` call's
-        -- contract `files_meta_eqb (drop_padding (file_metas_of fs.now)) b.drop_padding.result = true`, and the
-        -- spec's `tables_agree` asks for `files_eqb ... (drop_padding (file_metas_of fs.now))`. One instance of
-        -- `files_meta_eqb-to-files_eqb` turns `dp` into the `files_eqb` the goal is written in; the second is
-        -- left to unification because the arm does not know in advance whether the table compares equal.
-        let dpe = files_meta_eqb-to-files_eqb (drop_padding (file_metas_of known.args.fs.now))
-          b.drop_padding.result dp in
-        grind (us2, us, fe, sl, sl2, dp, dpe,
-          files_meta_eqb-to-files_eqb (file_metas_of b.as_slice.result.now) b.as_slice-in-Some.result.now,
-          files_eqb-sym, files_eqb-trans,
+        -- `fe` is the `rows_eq` call's contract, `b.rows_eq.result ≡ rows_eqb (file_metas_of
+        -- b.as_slice.result.now) (file_metas_of b.as_slice-in-Some.result.now)`, and `dp` is the
+        -- `drop_padding` call's contract `files_meta_eqb (drop_padding (file_metas_of fs.now))
+        -- b.drop_padding.result`. `files_meta_eqb-of-eqb` turns that into the identity the goal needs, since
+        -- the spec compares against `drop_padding (file_metas_of fs.now)` while the code compares against its
+        -- own vector; `us2` supplies the v1 side the same way. This arm used to call `files_eq`, which answers
+        -- in `files_eqb` and needed two `files_meta_eqb-to-files_eqb` instances to reach the spec at all: the
+        -- root it compares is the one `v1_entry` cannot fill (specs/Lib.antt:377), so it was never the
+        -- comparison BEP 52 asks for here.
+        let dpm : drop_padding (file_metas_of known.args.fs.now)
+            ≡ file_metas_of b.drop_padding.result = files_meta_eqb-of-eqb _ _ dp in
+        grind (us2, us, fe, sl, sl2, dp, dpm, files_meta_eqb-of-eqb,
+          
           b.in-Some.is, b.value-is, b,
-          files_meta_eqb-metas, tables_agree, v1_files_kept, files_eqb, files_eqb2, files_meta_eqb,
-          drop_padding, file_metas_of, with_lists) ]
+          rows_eqb, row_eqb, tables_agree, v1_files_kept, drop_padding, file_metas_of, with_lists) ]
 
 pub align_ok-nonzero_rem-off {𝓁} : align_ok-nonzero_rem-off-goal {𝓁}
 unfolding align_go lens_go entry_len FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb files_of first_empty_row get get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file leaf_ok length_ok matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok rows_go slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_child_ok tree_files_of tree_ok tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta walk walk_child webseeds_of
@@ -2061,7 +2096,7 @@ pub mv0-both-no-table : files_of both-info [ 0x62, 0x6f, 0x74, 0x68 ] ≡ None
 mv0-both-no-table = refl
 
 pub validate-returns-else-files_of-clause-none {𝓁} : validate-returns-else-files_of-clause-none-goal {𝓁}
-unfolding get lookup entries_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb first_empty_row get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta webseeds_of
+unfolding get lookup entries_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_eqb2 file_metas_of files_eqb files_eqb2 files_match files_meta_eqb first_empty_row get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits name_of name_or n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta webseeds_of
 validate-returns-else-files_of-clause-none known =
   -- The floor. What closed this was `files_of-none-then-acceptable-false`, and it closed it because
   -- `files_of` and `acceptable` used to read the same `some (get info k_file_tree)`. Deleting that lemma is
@@ -2250,6 +2285,57 @@ pub mv2-tree-accepted :
     acceptable (mv-info-at 2 [ 0x6f, 0x6e, 0x65, 0x70, 0x69, 0x65, 0x63, 0x65 ])
                (mv-whole (mv-info-at 2 [ 0x6f, 0x6e, 0x65, 0x70, 0x69, 0x65, 0x63, 0x65 ])) ≡ true
 mv2-tree-accepted = refl
+
+-- ---- the hybrid row, over the fixture's own bytes -----------------------------------------------
+--
+-- Row `fixture-hybrid_ok` (rattle/testdata/torrent.rt row 2, whose torrent is test/t_bep52_meta.c:216's
+-- `hybrid-set`), byte for byte: BEP 52's tree holding one file `hello.txt` of 50000 bytes with its
+-- §pieces root, §meta version 2, §piece length 16384 (four pieces), the four v1 §pieces hashes, and
+-- the `piece layers` the fixture ships -- 128 bytes under that root, one node per piece. Its v1 half is
+-- BEP 3's single-file form, `length` and `name` and no `files`, so `v1_files_of` builds one row and
+-- `v1_entry` gives it the `None` root that `spec_eqb` could never match against the tree's `Some`. The
+-- table says the torrent is accepted (`accept = true`) and we refused it. The two facts below are the pin
+-- over the fixture's own bytes. Putting `spec_eqb` back where `tables_agree` now uses `rows_eqb`
+-- (specs/Lib.antt:943) turns both red -- `refl` then answers "computed as far as they go, the two types are
+-- `Path Bool false true` (expected) and `Path Bool false false` (found)", i.e. the fold computes `false` on
+-- bytes the table calls acceptable -- and `tables_agree-ensures-as-written` with it, which is the
+-- falsification (j189-FALSIFY-R1.log).
+abbrev pub hyb-name : List ℕ
+hyb-name = [ 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x2e, 0x74, 0x78, 0x74 ]
+
+abbrev pub hyb-root : List ℕ
+hyb-root = [ 0x81, 0xa1, 0xb7, 0x4a, 0xe9, 0xcc, 0xef, 0xe6, 0xf2, 0xee, 0xed, 0xbc, 0x15, 0x29, 0xf1, 0x57, 0x46, 0x30, 0xad, 0x41, 0xe3, 0x0e, 0xc5, 0x09, 0x6c, 0xed, 0x70, 0x5d, 0xc7, 0x72, 0x66, 0x99 ]
+
+abbrev pub hyb-pieces : List ℕ
+hyb-pieces = [ 0xa1, 0x4d, 0x23, 0x32, 0x83, 0x7d, 0x8c, 0x8b, 0xbc, 0xa6, 0x4c, 0x04, 0x19, 0x19, 0xfb, 0xf6, 0x21, 0x8f, 0x7b, 0xd1, 0xcb, 0x7b, 0xe1, 0x0a, 0x21, 0x3a, 0x38, 0x8e, 0xeb, 0xdf, 0xf8, 0x89, 0x6d, 0x9c, 0xa1, 0x41, 0xbc, 0xe4, 0xba, 0xc8, 0x80, 0x5d, 0x4e, 0x4a, 0xf3, 0xee, 0xe1, 0x44, 0x30, 0x9c, 0x39, 0x52, 0xdb, 0x0f, 0xdf, 0x72, 0xdc, 0x67, 0x12, 0xab, 0x69, 0xfb, 0xbe, 0x7e, 0xdf, 0x88, 0x2d, 0xce, 0xae, 0xe5, 0xa2, 0xb3, 0x46, 0xa8, 0x67, 0x55, 0x09, 0xe1, 0x8f, 0xba ]
+
+abbrev pub hyb-layers : List ℕ
+hyb-layers = [ 0x90, 0xc7, 0xeb, 0x9d, 0xb7, 0xc4, 0xdf, 0xb7, 0x98, 0xa6, 0xa9, 0xf2, 0x33, 0x42, 0xaf, 0xbe, 0x34, 0x56, 0x6e, 0xb9, 0x93, 0xfd, 0xa4, 0xce, 0x32, 0x0d, 0xf3, 0x84, 0xb0, 0xfa, 0x57, 0xaf, 0xbb, 0x4a, 0xee, 0x3c, 0x5e, 0xd9, 0x1e, 0xdc, 0x07, 0x4a, 0x69, 0xdd, 0x74, 0x34, 0x4e, 0x07, 0x3f, 0x55, 0x23, 0x59, 0x4f, 0xbb, 0xc7, 0x49, 0x48, 0x82, 0x69, 0x76, 0xec, 0x8f, 0x20, 0x89, 0x7f, 0xba, 0xe2, 0xdb, 0xe4, 0x09, 0x0c, 0x31, 0x74, 0xb8, 0xcf, 0x59, 0xf6, 0x39, 0xea, 0x49, 0x2d, 0x78, 0xcd, 0xf5, 0x30, 0xb2, 0x65, 0x47, 0x96, 0xaf, 0x34, 0xa8, 0x94, 0x78, 0x3f, 0x8f, 0x9a, 0xb7, 0x26, 0x31, 0x39, 0x1a, 0xed, 0x64, 0xdf, 0x4a, 0xd4, 0x49, 0x9a, 0xc4, 0x3a, 0xab, 0xc1, 0x85, 0xfb, 0xf8, 0xb2, 0x06, 0x28, 0xe0, 0xa2, 0x31, 0x88, 0x4f, 0x7d, 0xd7, 0xab, 0xf8 ]
+
+abbrev pub hyb-props : Value
+hyb-props = Dict (dict_of [ (k_length , Int (pos 50000)) , (k_pieces_root , Bytes hyb-root) ])
+
+abbrev pub hyb-tree : Value
+hyb-tree = Dict (dict_of [ (hyb-name , Dict (dict_of [ ([] , hyb-props) ])) ])
+
+abbrev pub hyb-info : Value
+hyb-info = Dict (dict_of [ (k_file_tree , hyb-tree) , (k_length , Int (pos 50000))
+                         , (k_meta_version , Int (pos 2)) , (k_name , Bytes hyb-name)
+                         , (k_piece_length , Int (pos 16384)) , (k_pieces , Bytes hyb-pieces) ])
+
+abbrev pub hyb-whole : Value
+hyb-whole = Dict (dict_of [ ([ 0x69, 0x6e, 0x66, 0x6f ] , hyb-info)
+                          , (k_piece_layers , Dict (dict_of [ (hyb-root , Bytes hyb-layers) ])) ])
+
+-- The table `tree_files_of` builds for that tree, in the shape `tables_agree` wants its third argument.
+abbrev pub hyb-tfiles : List SpecFile
+hyb-tfiles = elim (tree_files_of FUEL hyb-info) [ None ↦ [] | Some tf ↦ tf ]
+
+pub hyb-tables_agree : tables_agree hyb-info (name_or hyb-info) hyb-tfiles ≡ true
+hyb-tables_agree = refl
+
+pub hyb-acceptable : acceptable hyb-info hyb-whole ≡ true
+hyb-acceptable = refl
 
 -- ---- The two goals at the fuel boundary ---------------------------------------------------------
 --
@@ -2670,6 +2756,97 @@ files_eq-loop-i-preserved known =
   let h : files_eqb2 (take i a) (take i b) ≡ true = grind (known.loop-i.invariant) in
   grind (known, known.i.is, known.loop-i.invariant, at-a, at-b, step-a, step-b, step2-a, step2-b, h,
     files_eqb2, files_eqb2-snoc)
+
+-- `rows_eq` (src/lib.rt:1118) is `files_eq` without the §pieces root, so its two obligations are the same
+-- shape: a length mismatch answers `false` before the walk starts, and one turn of the walk keeps or drops
+-- one row. `file_metas_of` answers row by row, which is what lets the invariant be about the spec fold.
+pub rows_eq-returns-then-len-len {𝓁} : rows_eq-returns-then-len-len-goal {𝓁}
+unfolding rows_eqb row_eqb paths_eqb file_metas_of
+rows_eq-returns-then-len-len known =
+  let ne : eqb (length (file_metas_of known.args.a.now)) (length (file_metas_of known.args.b.now)) ≡ false =
+    grind (file_metas_of-length, known) in
+  let f : rows_eqb (file_metas_of known.args.a.now) (file_metas_of known.args.b.now) ≡ false =
+    rows_eqb-len-ne _ _ ne in
+  grind (known, f)
+
+-- The walk refused on the row it reached: its two lengths differ, so the fold has a row to disagree about.
+-- `known` names the row through `get_elem? args.a.now loop-i.i`, while the fold runs over `file_metas_of`, so
+-- the row has to be named there too -- `at-a` and `at-b`, one per table, in the triple `row_eqb` reads.
+pub rows_eq-returns-then-length-length {𝓁} : rows_eq-returns-then-length-length-goal {𝓁}
+unfolding rows_eqb row_eqb file_metas_of paths_eqb
+rows_eq-returns-then-length-length known =
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let i = known.loop-i.i in
+  let e = known.element-a.value in
+  let f = known.element-b.value in
+  let ra : SpecFile = (e.path , e.length , e.pieces_root) in
+  let rb : SpecFile = (f.path , f.length , f.pieces_root) in
+  let lta : i < length (file_metas_of a) = omega (file_metas_of-length a, known) in
+  let ltb : i < length (file_metas_of b) = omega (file_metas_of-length b, known) in
+  let at-a : get_elem? (file_metas_of a) i ≡ Some ra =
+    grind (known, got-at FileMeta a no-file i (omega (known)),
+      got-at SpecFile (file_metas_of a) (no-file.path , no-file.length , no-file.pieces_root) i lta,
+      get_or-file_metas_of a i) in
+  let at-b : get_elem? (file_metas_of b) i ≡ Some rb =
+    grind (known, got-at FileMeta b no-file i (omega (known)),
+      got-at SpecFile (file_metas_of b) (no-file.path , no-file.length , no-file.pieces_root) i ltb,
+      get_or-file_metas_of b i) in
+  let ne : row_eqb ra rb ≡ false = grind (known) in
+  grind (rows_eqb-bad-row (file_metas_of a) (file_metas_of b) i ra rb at-a at-b ne, known)
+
+-- The exit that answers `true`: the walk ran to the end of both tables, so the invariant has covered every
+-- row. `loop-i-test` says the index reached `a`'s length and the invariant says it never passed `b`'s, so
+-- both `take`s are the whole table and the invariant is the contract itself.
+pub rows_eq-returns {𝓁} : rows_eq-returns-goal {𝓁}
+unfolding rows_eqb row_eqb file_metas_of
+rows_eq-returns known =
+  let ma : List SpecFile = file_metas_of known.args.a.now in
+  let mb : List SpecFile = file_metas_of known.args.b.now in
+  let i = known.loop-i.i in
+  let fa : take i ma ≡ ma =
+    take_of_length-le ma (omega (known, known.loop-i.invariant, file_metas_of-length known.args.a.now)) in
+  let fb : take i mb ≡ mb =
+    take_of_length-le mb (omega (known, known.loop-i.invariant, file_metas_of-length known.args.b.now)) in
+  grind (known, known.loop-i.invariant, fa, fb, file_metas_of-length known.args.a.now,
+    file_metas_of-length known.args.b.now, rows_eqb, row_eqb, file_metas_of)
+
+pub rows_eq-loop-i-preserved {𝓁} : rows_eq-loop-i-preserved-goal {𝓁}
+unfolding rows_eqb row_eqb file_metas_of
+rows_eq-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let ma : List SpecFile = file_metas_of known.args.a.now in
+  let mb : List SpecFile = file_metas_of known.args.b.now in
+  let e = known.element-a.value in
+  let f = known.element-b.value in
+  let ra : SpecFile = (e.path , e.length , e.pieces_root) in
+  let rb : SpecFile = (f.path , f.length , f.pieces_root) in
+  let ir : known.i.result ≡ i + 1 = grind (known) in
+  let lt-a : i < length ma = omega (file_metas_of-length known.args.a.now, known) in
+  let lt-b : i < length mb = omega (file_metas_of-length known.args.b.now, known) in
+  -- The row the turn reads, named twice: `known` sees the `FileMeta` the index landed on, the invariant sees
+  -- the row of `file_metas_of` it corresponds to. `at-a`/`at-b` are the second naming, and each is the pair
+  -- `got-at` the file list plus `got-at` the row list, exactly as `drop_padding-loop-i-preserved` does.
+  let at-a : get_elem? ma i ≡ Some ra =
+    grind (known, got-at FileMeta known.args.a.now no-file i (omega (known)),
+      got-at SpecFile ma (no-file.path , no-file.length , no-file.pieces_root) i lt-a,
+      get_or-file_metas_of known.args.a.now i) in
+  let at-b : get_elem? mb i ≡ Some rb =
+    grind (known, got-at FileMeta known.args.b.now no-file i (omega (known)),
+      got-at SpecFile mb (no-file.path , no-file.length , no-file.pieces_root) i lt-b,
+      get_or-file_metas_of known.args.b.now i) in
+  let step-a : take known.i.result ma ≡ take i ma ++ [ ra ] =
+    grind (known, ir, at-a, take_next ma i at-a,
+      get_or-file_metas_of known.args.a.now i) in
+  let step-b : take known.i.result mb ≡ take i mb ++ [ rb ] =
+    grind (known, ir, at-b, take_next mb i at-b,
+      get_or-file_metas_of known.args.b.now i) in
+  let h : rows_eqb (take i ma) (take i mb) ≡ true = grind (known.loop-i.invariant) in
+  -- One row more on each side: `rows_eqb-snoc` splits the appended row off, and the loop guard is exactly the
+  -- `paths_eq` and the length test that `row_eqb` asks for.
+  let g : row_eqb ra rb ≡ true = grind (known, known.paths_eq.ensures.value, paths_eqb) in
+  grind (known, known.i.is, known.loop-i.invariant, ir, h, at-a, at-b, step-a, step-b, g,
+    rows_eqb-snoc (take i ma) (take i mb) ra rb, rows_eqb, row_eqb, file_metas_of, paths_eqb)
 
 -- align_ok-overflow_add-off is the obligation the checker prints for this function (`goal overflow_add-off, line 1170`);
 -- the name and type are the checker's paste text, unchanged.

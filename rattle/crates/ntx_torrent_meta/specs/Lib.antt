@@ -902,10 +902,31 @@ drop_padding [] = []
 drop_padding (f ∷ rest) =
   cond (is_padding_path (spec_path f)) (drop_padding rest) (f ∷ drop_padding rest)
 
+-- `tables_agree` compares two things per row, path and length, and cannot compare the third: `v1_entry`
+-- (:377-386) always builds `None` there, because BEP 3's `pieces` is one hash per piece of the whole
+-- torrent rather than one root per file, so a v1 row has no root at all, while a v2 tree leaf always
+-- carries `Some root` (BEP 52 §4; C requires it at src/core/ntx_torrent_v2.c:73-77). Reading the root here
+-- refused every hybrid torrent: `spec_eqb` (:289-291) reads it, and row `fixture-hybrid_ok`
+-- (rattle/testdata/torrent.rt row 2, whose torrent is test/t_bep52_meta.c:216's `hybrid-set`) was refused
+-- until this table was run. C compares path and length and nothing else per row -- src/core/ntx_torrent.c:417
+--   `if (strcmp(paths[i], files[j].path) != 0 || lens[i] != files[j].len) { ok = 0; break; }`
+-- -- and its own v1 rows have no root to compare either (src/core/ntx_torrent.c:290-292 fills `specs[i].path`,
+-- `.start` and `.len` only). The other two §Upgrade Path checks, the hash count and the byte total, are
+-- `hybrid_ok`'s own conjuncts below and are already asked separately. Roots stay compared where both sides
+-- have one: `spec_eqb` and `files_eqb` are untouched.
+abbrev pub row_eqb : SpecFile → SpecFile → Bool
+row_eqb (p , l , _) (p₁ , l₁ , _) = paths_eqb p p₁ && eqb l l₁
+
+-- `files_eqb` (:293-296) with `row_eqb` in `spec_eqb`'s place: the same fold, with the roots left out.
+abbrev pub rows_eqb : List SpecFile → List SpecFile → Bool
+rows_eqb [] [] = true
+rows_eqb (x ∷ xs) (y ∷ ys) = row_eqb x y && rows_eqb xs ys
+rows_eqb _ _ = false
+
 abbrev pub tables_agree : Value → List ℕ → List SpecFile → Bool
 tables_agree info name treefiles =
   elim (v1_files_kept info name)
-    [ None ↦ false | Some a ↦ files_eqb a (drop_padding treefiles) ]
+    [ None ↦ false | Some a ↦ rows_eqb a (drop_padding treefiles) ]
 
 abbrev pub entry_len : Value → ℕ
 entry_len fe = elim (get_nat fe k_length) [ None ↦ zero | Some len ↦ len ]

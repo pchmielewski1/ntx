@@ -1106,6 +1106,31 @@ fn files_eq(a: &[FileMeta], b: &[FileMeta]) -> bool
     true
 }
 
+/// Two file tables compared by path and length only, in order. This is what BEP 52 §Upgrade Path
+/// actually compares per row: src/core/ntx_torrent.c:417
+///   `if (strcmp(paths[i], files[j].path) != 0 || lens[i] != files[j].len) { ok = 0; break; }`
+/// names the two fields and no third, and the C's own v1 row has no root to name (src/core/ntx_torrent.c:290-292
+/// fills `specs[i].path`, `.start` and `.len`). `files_eq` above compares the §pieces root too, which
+/// is right for tree against tree and impossible for a hybrid: BEP 3 has one hash per piece of the whole
+/// torrent, not one root per file, so `v1_entry` (specs/Lib.antt:377) always leaves that field `None`. See
+/// `tables_agree` below, the only caller.
+#[total]
+fn rows_eq(a: &[FileMeta], b: &[FileMeta]) -> bool
+    ensures { result ≡ specs.rows_eqb (specs.file_metas_of a.now) (specs.file_metas_of b.now) }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if !paths_eq(a[i].path.as_slice(), b[i].path.as_slice()) || a[i].length != b[i].length {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// The tree's table with BEP 47's padding files set aside, which is what §Upgrade Path compares: "a
 /// multifile torrent must use BEP 47 padding files to achieve identical alignment", so the padding is the
 /// one thing the two tables are allowed to differ by. mirrors the `ntx_torrent.c:380` skip, widened to the
@@ -1149,7 +1174,7 @@ fn tables_agree(info: &Value, name: &[u8], fs: &[FileMeta]) -> bool
 {
     match v1_table(info, name, true) {
         None => false,
-        Some(a) => files_eq(a.as_slice(), drop_padding(fs).as_slice()),
+        Some(a) => rows_eq(a.as_slice(), drop_padding(fs).as_slice()),
     }
 }
 
