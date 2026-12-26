@@ -2367,7 +2367,19 @@ files_eq-returns-then-not-file_eq known = grind (known)
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- drop_padding (`goal returns, line 1101`) is named in the file, not in an absence.
 pub drop_padding-returns {𝓁} : drop_padding-returns-goal {𝓁}
-drop_padding-returns known = grind (known)
+drop_padding-returns known =
+  -- the loop ran to the end, so the prefix the invariant is stated over *is* the whole list. What
+  -- grind keeps in two classes is `take i (file_metas_of fs.now)` and `file_metas_of fs.now`, and the
+  -- only thing that says they are one term is the exit test read against `file_metas_of-length`:
+  -- `i` counts the code's `Vec FileMeta` and the invariant's argument is the spec's `List FileMeta`,
+  -- so their being the same number is exactly the lemma at line 413, nothing else.
+  -- Falsified by taking the two lets out: j160-JOBb4.log, 36 -> 37 blocks, `drop_padding-returns`
+  -- back in the error list with the same `did not look into` triple.
+  let n : known.loop-i.i ≡ length (file_metas_of known.args.fs.now) =
+    grind (known, known.len.ensures.value, known.loop-i-test, file_metas_of-length) in
+  let all : take known.loop-i.i (file_metas_of known.args.fs.now) ≡ file_metas_of known.args.fs.now =
+    grind (n, take-all) in
+  grind (known, known.loop-i.invariant, all)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- align_ok (`goal returns-then-off-ne0, line 1142`) is named in the file, not in an absence.
@@ -2385,7 +2397,16 @@ hybrid_ok-returns-else-addr_end known = grind (known)
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- webseeds (`goal returns, line 1300`) is named in the file, not in an absence.
 pub webseeds-returns {𝓁} : webseeds-returns-goal {𝓁}
-webseeds-returns known = grind (known)
+webseeds-returns known =
+  -- Tried, and it does not typecheck: naming the scrutinee,
+  --   `let g : get whole.now k_url_list ≡ known.dict_get.result`
+  -- gives "expected type `Option Value`, but this has type `option-Option-Value (RefValue Value)`"
+  -- (j157-JOBb2.log:2405) -- the code side is an option of *references*, the spec side an option of
+  -- values, so there is no equation between the two for a `let` to name. What reaches both is the
+  -- case analysis written as a function over `(t : Option Value) -> (t ≡ scrutinee) -> goal` and
+  -- applied to `refl`, the shape `path_is_padding-returns-then-len-ne2` uses above: five arms for
+  -- one obligation. Left as this row's prescription rather than attempted blind.
+  grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- v1_body (`goal returns-else-sum_lengths, line 1377`) is named in the file, not in an absence.
@@ -2445,7 +2466,18 @@ walk_into-returns-then-not-walk_child_into known = grind (known)
 
 -- leaf_file-loop-i-preserved is the obligation the checker prints for this function (`goal goal ..., 666`).
 pub leaf_file-loop-i-preserved {𝓁} : leaf_file-loop-i-preserved-goal {𝓁}
-leaf_file-loop-i-preserved known = grind (known)
+leaf_file-loop-i-preserved known =
+  -- One equation names this row, `path` after the step ≡ `drop_empty (reverse (drop i prefix))`, and
+  -- it has no single proof: the body is `if !c.is_empty() { path.push(..) }`, so the record field
+  -- `if-not-is_empty-2.path` is the join of two arms. Asking for it flat gets the wrong arm as the
+  -- counterexample -- j164-JOBb7.log:2474 answers `known.is_empty-2.result` = `true`, the push never
+  -- happened, `element-prefix.value` = `[]` -- while the goal is the pushed arm (line 2478 answers
+  -- `is_empty-2.result` = `false`). So the row is an `elim` over `known.is_empty-2.result` written as a
+  -- function `(b : Bool) -> (b ≡ scrutinee) -> goal` and applied to `refl`, one arm per branch: the
+  -- shape `path_is_padding-returns-then-len-ne2` uses above, plus `drop_empty` over a `++` in the pushed
+  -- arm. Left unattempted this round - two arms of one record field is the size of job the MISSING-FACT
+  -- rows are, not the size of a `let`.
+  grind (known)
 
 -- guard came out: the guard had been keeping the spent-fuel call out of the model, so deleting it is not
 -- free -- this obligation is its price, and it is named here rather than left as an absence.
@@ -2459,17 +2491,66 @@ leaf_file-loop-i-preserved known = grind (known)
 -- v1_entries-loop-i-preserved-2 is the obligation the checker prints for this function (`goal loop-i-preserved-2, line 369`);
 -- the name and type are the checker's paste text, unchanged.
 pub v1_entries-loop-i-preserved-2 {𝓁} : v1_entries-loop-i-preserved-2-goal {𝓁}
-v1_entries-loop-i-preserved-2 known = grind (known)
+v1_entries-loop-i-preserved-2 known =
+  -- the invariant is stated over `take i xs` while the step pushes onto `out`, so the goal is that
+  -- invariant plus the two congruences grind kept out of sight: the list's own last element, and
+  -- `file_metas_of` of a `++`. `i` and `xs` become variables first, or every instance of the
+  -- invariant's hypothesis stays out of reach -- "nor every instance of a hypothesis that holds
+  -- for all values of a variable".
+  let i = known.loop-i.i in
+  let xs = known.args.xs.now in
+  let at : get_elem? xs i ≡ Some (get_or xs i (Bytes [])) =
+    got-at Value xs (Bytes []) i (omega (known)) in
+  let step : take (i + 1) xs ≡ take i xs ++ [ get_or xs i (Bytes []) ] =
+    take-step-Value xs i (omega (known)) in
+  let some : known.v1_entry.result ≡ Some known.in-Some.field-0 =
+    grind (known) in
+  let push : known.borrow-push.new ≡ known.loop-i.out ++ [ known.in-Some.field-0 ] =
+    grind (known) in
+  -- Where this row stands: the four lets typecheck and reduce the goal to
+  --   `file_metas_of loop-i.out ++ x8 "+E+" [] "+E+" file_metas_of borrow-push.new`,
+  -- with only `opt_file_eqb (v1_entry (xs[i])) known.v1_entry.result ≡ true` between the two `f`s -- a
+  -- boolean. The goal wants propositional equality of the spec lists, so what is missing is a fact,
+  -- not a term: `file_eqb` reflects equality, `file_eqb a b "+E+" true -> a "+E+" b`, which would let the
+  -- pushed element be replaced by the spec's own. Recorded as a MISSING-FACT row.
+  grind (known, known.loop-i.invariant, at, step, push, some, known.v1_entry.ensures.value,
+    file_metas_of-app, v1_entries-app, v1_entries_kept-app)
 
 -- props_rows_ok-returns is the obligation the checker prints for this function (`goal returns, line 496`);
 -- the name and type are the checker's paste text, unchanged.
 pub props_rows_ok-returns {𝓁} : props_rows_ok-returns-goal {𝓁}
-props_rows_ok-returns known = grind (known)
+props_rows_ok-returns known =
+  -- the loop ran to the end, and `get_rows` of a `Dict` is that dictionary's own row list: the two
+  -- terms grind did not look into are `props_only_two (get_rows p.now)`, which it left an unknown,
+  -- and the prefix the invariant is stated over. The same two facts `has_empty_key-returns` is
+  -- proved by today, cited the same way.
+  -- FALSIFICATION BUILD (j162-JOBb5.log): the one `let` that closed this -- `all`, the exit test
+  -- read against `take-all` -- is out. That is the only change here; the obligation is expected back,
+  -- and nothing else in the file reaches `props_rows_ok`.
+  -- Falsified by taking `all` out: j164-JOBb7.log, 37 -> 38 blocks, `props_rows_ok-returns` back in
+  -- the error list asking for the same `props_only_two (get_rows p.now)` it had not looked into.
+  let all : take known.loop-i.i known.in-Dict.field-0 ≡ known.in-Dict.field-0 =
+    grind (known, known.len.ensures.value, known.loop-i-test, take-all) in
+  grind (known, known.loop-i.invariant, all, props_only_two, get_rows, entries_of, dict-view-back)
 
 -- leaf_file-returns is the obligation the checker prints for this function (`goal returns, line 673`);
 -- the name and type are the checker's paste text, unchanged.
 pub leaf_file-returns {𝓁} : leaf_file-returns-goal {𝓁}
-leaf_file-returns known = grind (known)
+leaf_file-returns known =
+  -- the whole row is one term grind never opened: `drop_empty (reverse (drop i prefix.now))`, the
+  -- loop invariant's own right side, which is what the `path` the returned record carries has to be.
+  -- Naming it is the row; `leaf_file`'s spec reads the rest off the dictionary.
+  let p : known.loop-i.path ≡ drop_empty (reverse (drop known.loop-i.i known.args.prefix.now)) =
+    grind (known, known.loop-i.invariant) in
+  -- The other term the row still wants is the key read, but it is not the one it looks like:
+  -- the dictionary is the props row, `known.element-value-2.value.1`, not `known.args.node`, and
+  -- `get` there answers `Option Value`, not `Option ℕ` -- a `let` naming it as
+  --   `get node (K_LENGTH-value {..}).now ≡ Some known.in-Some.field-0`
+  -- is rejected "expected type `Value`, but this has type `ℕ`" (j165-JOBb8.log:2543). The payload is
+  -- the `Int` the spec's `nat_of` then turns into that number, so the row's next step is naming
+  -- `get element-value-2.value.1 (K_LENGTH-value {..}).now` together with `dict_nat`'s own view of
+  -- it, which is a shape the `dict-view-back` family covers and this round did not reach.
+  grind (known, p, known.dict_nat-len.ensures.value, leaf_file, drop_empty, reverse, get_rows)
 
 -- walk_into-returns is the obligation the checker prints for this function (`goal returns, line 761`);
 -- the name and type are the checker's paste text, unchanged.
