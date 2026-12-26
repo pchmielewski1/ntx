@@ -55,8 +55,12 @@ DECL = re.compile(
     # The keyword and its modifier, in either order: the crates write both `pub abbrev x :` and
     # `abbrev pub x :` (proofs/Invariants/ForTests/Tests.antt:13), and a declaration this misses turns a
     # proved obligation into a reported MISSING.
+    # The name uses the same alphabet as the import side, for the same reason: the checker prints
+    # obligation names with `!` in them, so `pub tests-…-assert!cast-piece_length-then-eq {𝓁} : …` is a
+    # declaration. A `[\w.\-']+` here misses it and turns a declared obligation into a false MISSING -- the
+    # mirror of the truncation bug above, found by the implementer rather than by me (Task 9, 2026-12-26).
     r"^\s*(?:(?:pub|mutual|partial)\s+)*(?:abbrev|theorem|lemma|mod|inductive|structure|record|def)?"
-    r"\s*(?:(?:pub|mutual|partial)\s+)*([A-Za-z_][\w.\-']*)\s*[:=({]"
+    r"\s*(?:(?:pub|mutual|partial)\s+)*([A-Za-z_][^\s,;:=()\[\]{}|;<>*+/%\\]*)\s*[:=({]"
 )
 
 
