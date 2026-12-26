@@ -215,6 +215,10 @@ pub take-step-FileMeta : (xs : List FileMeta) (i : ℕ) → i < length xs →
     take (i + 1) xs ≡ take i xs ++ [ get_or xs i no-file ]
 take-step-FileMeta xs i lt = take_next xs i (get_elem?-eq-get_or xs no-file lt)
 
+pub take-step-Paths : (xs : List (List ℕ)) (i : ℕ) → i < length xs →
+    take (i + 1) xs ≡ take i xs ++ [ get_or xs i [] ]
+take-step-Paths xs i lt = take_next xs i (get_elem?-eq-get_or xs [] lt)
+
 pub more_digits-app : (xs ys : List ℕ) →
     more_digits (xs ++ ys) ≡ more_digits xs && more_digits ys
 unfolding more_digits
@@ -289,6 +293,38 @@ any_row-app (x ∷ xs) ys = grind (any_row-app xs ys)
 -- The scan's test splits over an append: a walk's accumulator has accepted the rows it has walked, and
 -- the row it is about to accept is a one-element second part. Stated over plain lists, so the loop
 -- invariant is one append on instead of re-derived each arm.
+
+
+
+
+-- The two congruences the equality loops need, in the shape the loop invariant can hand them: what has been
+-- checked is a prefix on both sides and the pair about to be checked is a one-element second part. The
+-- hypothesis is the invariant itself (`... ≡ true`), not a length equation -- with a length equation the
+-- mismatched arms need `length` to reduce, and grind would not: `paths_eqb-app [] (y  ∷  ys) xs' ys'` was a
+-- counterexample the checker pinned (`xs' = []  ∷  []`, both sides disagreeing), because appending unequal
+-- tails to unequal prefixes is exactly what is not sound. Here the false arms are structural: `paths_eqb []
+-- (y  ∷  ys) = false` and `files_meta_eqb [] (y  ∷  ys) = false` refuse them by their own clauses
+-- (specs/Lib.antt:284-287, :1024-1027).
+pub paths_eqb-snoc : (xs ys : List (List ℕ)) (x y : List ℕ) →
+  paths_eqb xs ys ≡ true → paths_eqb (xs ++ [ x ]) (ys ++ [ y ]) ≡ paths_eqb xs ys && list_eq eqb x y
+unfolding paths_eqb list_eq
+paths_eqb-snoc [] [] x y h = grind
+paths_eqb-snoc [] (y' ∷ ys) x y h = grind (h)
+paths_eqb-snoc (x' ∷ xs) [] x y h = grind (h)
+paths_eqb-snoc (x' ∷ xs) (y' ∷ ys) x y h = grind (paths_eqb-snoc xs ys x y)
+
+-- `files_eqb2 a b` is `files_meta_eqb (file_metas_of a) b` (specs/Lib.antt:1053-1059): the left list is
+-- converted to spec files and the right one is not, so the two sides are not symmetric and the same care
+-- applies. `file_metas_of (x  ∷  rest)` is a `::` on the specs side, which is what makes the false arms
+-- structural here too.
+pub files_eqb2-snoc : (a b : List FileMeta) (x y : FileMeta) →
+  files_eqb2 a b ≡ true → files_eqb2 (a ++ [ x ]) (b ++ [ y ]) ≡ files_eqb2 a b && file_eqb2 x y
+unfolding files_eqb2 file_metas_of files_meta_eqb
+files_eqb2-snoc [] [] x y h = grind
+files_eqb2-snoc [] (y' ∷ b) x y h = grind (h)
+files_eqb2-snoc (x' ∷ a) [] x y h = grind (h)
+files_eqb2-snoc (x' ∷ a) (y' ∷ b) x y h = grind (files_eqb2-snoc a b x y)
+
 pub props_only_two-app : (xs ys : List (List ℕ × Value)) →
   props_only_two (xs ++ ys) ≡ props_only_two xs && props_only_two ys
 unfolding props_only_two
@@ -2440,12 +2476,37 @@ layers_ok-loop-i-preserved known = grind (known)
 -- paths_eq-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1066`);
 -- the name and type are the checker's paste text, unchanged.
 pub paths_eq-loop-i-preserved {𝓁} : paths_eq-loop-i-preserved-goal {𝓁}
-paths_eq-loop-i-preserved known = grind (known)
+unfolding paths_eqb
+paths_eq-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let at-a : get_elem? a i ≡ Some (get_or a i []) = got-at (List ℕ) a [] i (omega (known)) in
+  let at-b : get_elem? b i ≡ Some (get_or b i []) = got-at (List ℕ) b [] i (omega (known)) in
+  let step-a : take (i + 1) a ≡ take i a ++ [ get_or a i [] ] = take-step-Paths a i (omega (known)) in
+  let step-b : take (i + 1) b ≡ take i b ++ [ get_or b i [] ] = take-step-Paths b i (omega (known)) in
+  let step2-a : take known.i.result a ≡ take i a ++ [ get_or a i [] ] = grind (known.i.is, step-a) in
+  let step2-b : take known.i.result b ≡ take i b ++ [ get_or b i [] ] = grind (known.i.is, step-b) in
+  grind (known, known.i.is, known.loop-i.invariant, at-a, at-b, step-a, step-b, step2-a, step2-b,
+    paths_eqb, paths_eqb-snoc)
 
 -- files_eq-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1100`);
 -- the name and type are the checker's paste text, unchanged.
 pub files_eq-loop-i-preserved {𝓁} : files_eq-loop-i-preserved-goal {𝓁}
-files_eq-loop-i-preserved known = grind (known)
+unfolding files_eqb2 file_metas_of files_meta_eqb
+files_eq-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let at-a : get_elem? a i ≡ Some (get_or a i no-file) = got-at FileMeta a no-file i (omega (known)) in
+  let at-b : get_elem? b i ≡ Some (get_or b i no-file) = got-at FileMeta b no-file i (omega (known)) in
+  let step-a : take (i + 1) a ≡ take i a ++ [ get_or a i no-file ] = take-step-FileMeta a i (omega (known)) in
+  let step-b : take (i + 1) b ≡ take i b ++ [ get_or b i no-file ] = take-step-FileMeta b i (omega (known)) in
+  let step2-a : take known.i.result a ≡ take i a ++ [ get_or a i no-file ] = grind (known.i.is, step-a) in
+  let step2-b : take known.i.result b ≡ take i b ++ [ get_or b i no-file ] = grind (known.i.is, step-b) in
+  let h : files_eqb2 (take i a) (take i b) ≡ true = grind (known.loop-i.invariant) in
+  grind (known, known.i.is, known.loop-i.invariant, at-a, at-b, step-a, step-b, step2-a, step2-b, h,
+    files_eqb2, files_eqb2-snoc)
 
 -- align_ok-overflow_add-off is the obligation the checker prints for this function (`goal overflow_add-off, line 1170`);
 -- the name and type are the checker's paste text, unchanged.
