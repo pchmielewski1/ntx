@@ -33,6 +33,11 @@ DECL_AT = re.compile(r"^\s*(?:pub\s+)?([A-Za-z0-9_.!?'\-]+)\s*(?:\{[^}]*\})?\s*(
 UNRESOLVED = re.compile(
     r"is not in scope|cannot be named from here|has no field|no such (?:module|field|item)"
     r"|not found|was not used so far|is private|unresolved"
+    # Task 9 round 23: a whole class sat outside this list. `module Y has no Z that can be named from here`
+    # -- the wording a failed `from ... use` in a proofs file or a crate.needs import produces -- matched
+    # none of the above, so a run with two rows silently dropped printed `unresolved-name errors 0`.
+    r"|has no [^`]{0,80} that can be named from here|is no child of"
+    r"|crate\.needs|Rattle\.testdata"
 )
 PARSE = re.compile(
     r"starts at column|still open|expected token|unexpected token|parse error"
