@@ -370,3 +370,12 @@ digest_384-returns known =
       ∙ sym (get_or-take 48 known.digest_512_with_iv-full.result n 0 (omega lt)) in
   ext_get_or 0 known.loop-i.out full (omega (known.ranges-loop-i.out-length, len)) each
     ∙ ap (λ h. take 48 h) known.digest_512_with_iv-full.ensures.value
+
+-- §6.4.2's digest line at SHA-512's own initial value, which is the public entry's whole job: `digest_512`
+-- is `digest_512_with_iv` at `IV_512` and `final_bits` is `final_bits_of` at `iv_512`, so the contract is one
+-- equation over the line above. This is the `ensures` ntx_hmac (ntx_hmac/src/lib.rt:93,
+-- "let hashed = ntx_sha512::digest_512(key);") relies on three times, and it was imported from `crate.needs`
+-- with no declaration anywhere, so the checker never demanded it.
+pub digest_512-returns {𝓁} : digest_512-returns-goal {𝓁}
+digest_512-returns known =
+  grind (known)
