@@ -19,7 +19,7 @@ from native.List use
     take-append-drop, take-length, take-suc, take-take, take_of_length-le
 from native.Bridge use le_prop
 from native.Decide use ℕ_discrete
-from native.Nat use add-mod, add-mul, div-add-mod, div-eq_of_lt, div-eq_of_lt-le, div-zero, le_trans, mod-add-div,
+from native.Nat use add-mod, add-mul, mul-add, div-add-mod, div-eq_of_lt, div-eq_of_lt-le, div-zero, le_trans, mod-add-div,
     mod-add-div', mod-eq_of_lt, mul-div-le, mod-eq-zero_of_dvd, mod-lt, mod-mod, mul-le-mul_left, mul-one, suc-mul
 from native.Bool use eqb-eq-true_iff, is_eq, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
 from Prim.Native.Nat use compare, pred, suc, zero
@@ -38,7 +38,8 @@ from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.ntx_torrent_meta.crate.needs use
     v1_entries-loop-i-preserved-2-goal, props_rows_ok-returns-goal, leaf_file-returns-goal, walk_into-returns-goal, addr_end-overflow_mul-base-goal, has_layer_root-returns-goal, layers_ok-loop-i-preserved-goal, paths_eq-loop-i-preserved-goal, align_ok-overflow_add-off-goal, v1_body-returns-then-n_hashes-ceil_div-goal, v2_body-returns-then-is_empty-goal,
     dir_ok-returns-then-not-child_ok-goal, walk_into-returns-then-not-walk_child_into-goal, leaf_file-loop-i-preserved-goal,
-    addr_end-returns-then-first-ps-goal, align_ok-returns-then-off-ne0-goal, drop_padding-returns-goal, has_layer_root-loop-i-preserved-goal, hybrid_ok-returns-else-addr_end-goal, layers_ok-returns-then-not-layer_row_ok-goal, leaf_file-in_bounds-prefix-goal, paths_eq-returns-then-not-eq-goal, tree_root-returns-then-len-ne1-goal, v1_body-returns-else-sum_lengths-goal, v2_body-returns-else-tree_files-goal, validate-returns-clause-some-goal, walk_child_into-overflow_sub-result-goal, webseeds-returns-goal,
+    addr_end-returns-then-first-ps-goal, addr_end-loop-i-preserved-goal,
+    align_ok-loop-i-preserved-goal, align_ok-returns-then-off-ne0-goal, drop_padding-returns-goal, has_layer_root-loop-i-preserved-goal, hybrid_ok-returns-else-addr_end-goal, layers_ok-returns-then-not-layer_row_ok-goal, leaf_file-in_bounds-prefix-goal, paths_eq-returns-then-not-eq-goal, tree_root-returns-then-len-ne1-goal, v1_body-returns-else-sum_lengths-goal, v2_body-returns-else-tree_files-goal, validate-returns-clause-some-goal, walk_child_into-overflow_sub-result-goal, webseeds-returns-goal,
     has_empty_key-returns-goal, path_ok-returns-goal, props_rows_ok-loop-i-preserved-goal, v1_entries-returns-in-None-goal, v1_entry-returns-goal,
     align_ok-nonzero_rem-off-goal, 
     big_count-returns-then-length-ps-goal, child_ok-returns-then-has_empty_key-goal, 
@@ -95,7 +96,7 @@ from Rattle.ntx_torrent_meta.specs use
     if_v2, is_dict, is_dot, is_dotdot, is_padding_entry, is_padding_path, k_announce, k_attr, 
     k_file_tree, k_files, k_length, k_meta_version, k_path, k_name, k_pad, k_piece_layers, k_piece_length, k_pieces, 
     k_pieces_root, k_private, k_url_list, keep_bytes, key_ok, layer_len_ok, layer_pairs, 
-    layers_ok_whole, layers_present, leaf_file, leaf_ok, length_ok, lens_go, matches, member_keys, rows_of, 
+    layers_ok_whole, layers_present, leaf_file, leaf_ok, length_ok, lens_go, root_bytes, matches, member_keys, rows_of, 
     member_of, meta_files, meta_version_of, more_digits, n_hashes, name_of, name_or, nat_of, nilp, nonneg,
     np_files, np_files_some, addr_end_some, 
     num_pieces_of, only_empty_row, opt_eqb, opt_file_eqb, opt_files_eqb, opt_none, pad_path, 
@@ -2706,12 +2707,146 @@ webseeds-returns known =
   -- proved an arm, so it is not this row's shape -- unlike `leaf_file-loop-i-preserved`, whose `true` arm closed
   -- under the same treatment. Its obstacle stays the one named first: `get known.args.whole.now k_url_list`
   -- untied to `known.after-match-dict_get.out`, with `length known.after-match-dict_get.out = 0`.
+  -- errors.md:26 follow-up, tried (j360/j362): `rw (known.dict_get.ensures.value)` does not even
+  -- elaborate -- the verdict build's own words (j362-FINAL, the gate's UNRECOGNIZED KIND pair):
+  --   `rw` needs a homogeneous path `e : a ≡ b` for an equation; this has type
+  --   `dict_get-ensures-as-written {𝓁} record {} known.this-call known.args.whole …`
+  -- The call's fact is a contract RECORD, not an equation, so the table's rewrite has nothing to
+  -- rewrite with: its `sum-snoc _ _` slot is where a spec-side equation lemma belongs, and webseeds
+  -- has none -- `webseeds_of` is defined by the same match the code performs, over `get whole
+  -- k_url_list`, which the arm only ever sees as the reference-typed `known.dict_get.result`
+  -- (`expected type `Option Value`, but this has type `option-Option-Value (RefValue Value)``,
+  -- j157 quoted above). This row needs the spec-side case lemma over a plain `Option Value`,
+  -- `webseeds_of w ≡ …` by the three arms -- a route lemma, not a rewrite.
   grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- v1_body (`goal returns-else-sum_lengths, line 1377`) is named in the file, not in an absence.
 pub v1_body-returns-else-sum_lengths {𝓁} : v1_body-returns-else-sum_lengths-goal {𝓁}
 v1_body-returns-else-sum_lengths known = grind (known)
+
+-- ---- Group B route lemmas (Job 32) ---------------------------------------------------------------
+
+-- The four refusals of Job 31 all named the same absence: a fold the loop walks does not open because
+-- the loop's list is `take n xs`, and no lemma relates the fold to the prefix. These are those lemmas,
+-- each over plain variables, each proved on its own before any row cites it.
+
+pub ceil_div-bound : (a b : ℕ) → ceil_div a b * b ≤ a + b
+unfolding ceil_div
+ceil_div-bound a b = grind
+
+pub np_files-app : (xs : List SpecFile) (f : SpecFile) (ps : ℕ) →
+    np_files (xs ++ [ f ]) ps ≡ np_files xs ps + ceil_div (spec_length f) ps
+unfolding np_files
+np_files-app [] f ps = grind
+np_files-app (g ∷ xs) f ps =
+  grind (np_files-app xs f ps)
+
+-- The fold's own recursion, for the append-one shape. The step case keeps the prefix's `np_files` whole:
+-- expanding it burned grind's instance budget (j324-FINAL: 473 model terms).
+-- The F1 take-step for the fold `addr_end`'s loop-i invariant walks (`byte_rows-take-step`'s shape):
+-- the turn that looked at `xs[i]` extends the prefix's piece count by that file's own ceiling.
+pub np_files-take-step : (xs : List FileMeta) (i : ℕ) (e : FileMeta) (ps : ℕ) →
+    get_elem? xs i ≡ Some e →
+      np_files (file_metas_of (take (i + 1) xs)) ps
+        ≡ np_files (file_metas_of (take i xs)) ps + ceil_div e.length ps
+np_files-take-step xs i e ps at =
+  rw (take_next xs i at)
+    (rw (file_metas_of-app (take i xs) [ e ])
+      (grind (file_metas_of, spec_length, np_files, np_files-app)))
+
+-- `end_go`'s fold hygiene: the prefix runs first, carrying `end`, and the suffix then sees the
+-- prefix's piece count. This is the term the addr_end @893/@899 and loop-i refusals named as the one
+-- they did not look into (`end_go (file_metas_of (drop …)) ps first end ≡ addr_end …`).
+pub end_go-append : (xs ys : List SpecFile) (ps first end : ℕ) →
+    end_go (xs ++ ys) ps first end ≡
+      end_go ys ps (first + np_files xs ps) (end_go xs ps first end)
+unfolding end_go np_files
+end_go-append [] ys ps first end = grind
+end_go-append (x ∷ xs) ys ps first end =
+  grind (end_go-append xs ys ps (first + ceil_div (spec_length x) ps)
+      (cond (ltb zero (spec_length x)) (first * ps + spec_length x) end))
+
+-- Group B: the invariant obligation `addr_end` printed for itself (`goal loop-i-preserved, line 877`,
+-- j283-FINAL.log). The turn's own witnesses: `i.result ≡ i + 1`, the row it read at `element-fs`, and
+-- `np_files-take-step`, the fold's take-step. The shape is `dir_ok-loop-i-preserved`'s above.
+pub addr_end-loop-i-preserved {𝓁} : addr_end-loop-i-preserved-goal {𝓁}
+unfolding end_go file_metas_of np_files
+addr_end-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let st : np_files (file_metas_of (take (i + 1) known.args.fs.now)) known.args.ps
+      ≡ np_files (file_metas_of (take i known.args.fs.now)) known.args.ps
+          + ceil_div known.element-fs.value.length known.args.ps =
+    np_files-take-step known.args.fs.now i known.element-fs.value known.args.ps
+      known.element-fs.is in
+  -- The turn's row, seen from the front: the invariant's `end` clause folds over `drop i`, and this
+  -- turn consumed exactly `element-fs.value` off that front.
+  let dt : file_metas_of (drop i known.args.fs.now)
+      ≡ (known.element-fs.value.path , known.element-fs.value.length
+          , known.element-fs.value.pieces_root)
+        ∷ file_metas_of (drop (i + 1) known.args.fs.now) =
+    ap file_metas_of (drop_next known.args.fs.now i known.element-fs.is) in
+  grind (known, known.loop-i.invariant, known.first.is, st, dt,
+    known.ceil_div-c.ensures.value, known.len.ensures.value, known.loop-i-test)
+
+-- pin: proved, uncited by design. `layers_ok-loop-j-preserved`'s refusal (j352-dev) keeps the invariant's own
+-- `every_big (pairs_under (byte_rows in-Dict.field-0)) (take loop-j.j (file_metas_of fs.now)) ps`
+-- free of the arm — cited the moment that clause is nameable from the arm's field list (j350 prints
+-- `j`, `element-fs`, `if-length-ps`, `in-Some`, `layers_present`, `dict_get-rows`, `loop-j` and no
+-- pieces-root witness), which is the frozen `get`/`lookup` class.
+pub every_big-app : (rows : List (List ℕ × List ℕ)) (xs : List SpecFile) (f : SpecFile) (ps : ℕ) →
+    every_big rows (xs ++ [ f ]) ps ≡ (every_big rows xs ps && every_big rows [ f ] ps)
+unfolding every_big
+every_big-app rows [] f ps = grind
+every_big-app rows (g ∷ xs) f ps =
+  grind (every_big-app rows xs f ps)
+
+pub lens_go-app : (xs : List Value) (e : Value) →
+    lens_go (xs ++ [ e ]) ≡ lens_go xs + entry_len e
+unfolding lens_go
+lens_go-app [] e = grind
+lens_go-app (x ∷ xs) e = grind (lens_go-app xs e)
+
+-- The F1 take-step for `align_ok`'s loop-i invariant (`byte_rows-take-step`'s shape, `dir_ok`'s use):
+-- the turn that looked at `xs[i]` extends the running offset by that entry's own length.
+pub lens_go-take-step : (xs : List Value) (i : ℕ) (e : Value) →
+    get_elem? xs i ≡ Some e →
+      lens_go (take (i + 1) xs) ≡ lens_go (take i xs) + entry_len e
+lens_go-take-step xs i e at =
+  rw (take_next xs i at) (rw (lens_go-app (take i xs) e) (grind (lens_go, entry_len)))
+
+-- pin: proved, uncited by design. the same row's index transport; the refusal showed `element-fs` reaches the
+-- SpecFile side through it (no error there), so this tie survives the frozen class.
+pub get_elem?-file_metas_of : (xs : List FileMeta) (i : ℕ) (fm : FileMeta) →
+    get_elem? xs i ≡ Some fm →
+      get_elem? (file_metas_of xs) i ≡ Some (fm.path , fm.length , fm.pieces_root)
+unfolding file_metas_of
+get_elem?-file_metas_of [] i fm at = grind (at)
+get_elem?-file_metas_of (x ∷ xs) zero fm at = grind (at)
+get_elem?-file_metas_of (x ∷ xs) (suc i) fm at =
+  get_elem?-file_metas_of xs i fm (grind (at))
+
+-- pin: proved, uncited by design. the same row's take-step; the split it enables is what made the refusal above
+-- precise — the prefix conjunct, not the singleton, is the free one.
+pub every_big-take-step : (rows : List (List ℕ × List ℕ)) (xs : List FileMeta) (i : ℕ) (f : SpecFile)
+    (ps : ℕ) → get_elem? (file_metas_of xs) i ≡ Some f →
+      every_big rows (take (i + 1) (file_metas_of xs)) ps
+        ≡ (every_big rows (take i (file_metas_of xs)) ps && every_big rows [ f ] ps)
+every_big-take-step rows xs i f ps at =
+  rw (take_next (file_metas_of xs) i at)
+    (rw (every_big-app rows (take i (file_metas_of xs)) f ps) (grind (every_big)))
+
+pub align_go-app : (xs : List Value) (fe : Value) (ps off : ℕ) →
+    align_go (xs ++ [ fe ]) ps off ≡
+      (align_go xs ps off &&
+        cond (leb (entry_len fe) (U64_MAX - (off + lens_go xs)))
+          (cond (eqb (off + lens_go xs) zero) true
+            (cond (eqb ((off + lens_go xs) % ps) zero) true false))
+          false)
+unfolding align_go
+align_go-app [] fe ps off = grind
+align_go-app (x ∷ xs) fe ps off =
+  grind (align_go-app xs fe ps (off + entry_len x))
 
 -- Group B: the open goal `v1_body` printed for itself (`goal returns, line 1445`).
 pub v1_body-returns {𝓁} : v1_body-returns-goal {𝓁}
@@ -2837,6 +2972,16 @@ addr_end_some-trailing-empty-file = refl
 
 pub addr_end-returns-then-first-ps {𝓁} : addr_end-returns-then-first-ps-goal {𝓁}
 addr_end-returns-then-first-ps known = grind (known)
+  -- errors.md:26 follow-up, tried (j359-dev): the table's `rw known.CALL.ensures.value (lemma _ _)`
+  -- with the arm's only call fact, `rw (known.len.ensures.value)`, refused at the rewrite itself --
+  --   `rw`: no occurrence of the path's left endpoint in the goal. … Looked for `known.len.result`
+  --   in the goal `addr_end-ensures-as-written {𝓁} record {} known.this-call known.args.fs
+  --   known.args.ps (option-Option-make-None {𝓁} ℕ)`
+  -- i.e. the goal speaks only the contract record, and no arm equation reaches it: what closes this is
+  -- the `addr_end` lower bound over plain variables -- `np_files pre ps * ps + spec_length f ≤
+  -- addr_end (pre ++ f ∷ post) ps` at 0 < ps, 0 < spec_length f -- which the guard's own position
+  -- (inside `if len > 0`, src/lib.rt:888) makes true, and which the Job-31 measured model kills in the
+  -- upper direction (`addr_end fs ps = 18446744073709551616`, j338-dev). Route lemma, not a rewrite.
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- has_layer_root (`goal loop-i-preserved, line 976`) is named in the file, not in an absence.
@@ -3339,3 +3484,20 @@ pub ruleset default_tactic =
    drop-drop, add-mod, div-add-mod, mod-add-div, mod-eq_of_lt, mod-eq-zero_of_dvd, mod-lt, mod-mod,
    mul-le-mul_left, le_trans, div-eq_of_lt, eqb-eq-true_iff, leb-eq-true_iff, ltb-eq-true_iff,
    ltb-eq-false_iff, ceil_div-alt)
+
+pub align_ok-loop-i-preserved {𝓁} : align_ok-loop-i-preserved-goal {𝓁}
+unfolding align_go lens_go
+align_ok-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let st : align_go (take (i + 1) known.args.files.now) known.args.ps zero ≡ true =
+    rw (take_next known.args.files.now i known.element-files.is)
+      (rw (align_go-app (take i known.args.files.now) known.element-files.value known.args.ps zero)
+        (grind (known, known.loop-i.invariant, known.entry_length-2.ensures.value,
+          known.if-entry_length-off.is, known.not-then-off-ne0, known.len.ensures.value,
+          known.loop-i-test, align_go, lens_go, entry_len))) in
+  let lt : lens_go (take (i + 1) known.args.files.now)
+      ≡ lens_go (take i known.args.files.now) + entry_len known.element-files.value =
+    lens_go-take-step known.args.files.now i known.element-files.value known.element-files.is in
+  rw (known.i.is)
+    (grind (known, known.loop-i.invariant, known.off.is, known.entry_length-2.ensures.value,
+      st, lt))
