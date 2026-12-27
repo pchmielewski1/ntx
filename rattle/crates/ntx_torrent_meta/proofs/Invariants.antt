@@ -213,10 +213,10 @@ big_count = record {
   loop-i-measure = λ now. length now.fs - now.i;
 }
 
--- The `piece layers` walk (src/lib.rt:1009, "while i < rows.len() {") reads the pair-list that the `case` on
--- `dict_get`'s answer took apart at (src/lib.rt:1004, "let Some(Value::Dict(rows)) = dict_get(whole,
+-- The `piece layers` walk (src/lib.rt:1011, "while i < rows.len() {") reads the pair-list that the `case` on
+-- `dict_get`'s answer took apart at (src/lib.rt:1006, "let Some(Value::Dict(rows)) = dict_get(whole,
 -- K_PIECE_LAYERS) else {"), and refuses the whole dictionary the moment a value is not bytes, the guard at
--- (src/lib.rt:1010, "let Value::Bytes(v) = &rows[i].1 else {"). The checker's own name for that list in this
+-- (src/lib.rt:1012, "let Value::Bytes(v) = &rows[i].1 else {"). The checker's own name for that list in this
 -- loop's obligations is `known.in-Dict.field-0`: both rows' model dumps print it, and both print the goal
 -- asking `some (byte_rows (take known.i.result known.in-Dict.field-0)) ≡ true` (j259-FINAL.log, the blocks of
 -- `has_layer_root-loop-i-preserved` and `layers_ok-loop-i-preserved`).
@@ -248,8 +248,8 @@ has_layer_root = record {
   loop-i-measure = λ now. length now.rows - now.i;
 }
 
--- `layers_ok`'s first walk is the same dictionary read, (src/lib.rt:1034, "while i < rows.len() {") with the
--- same bytes guard at (src/lib.rt:1035, "let Value::Bytes(v) = &rows[i].1 else {"), so its some-ness conjunct
+-- `layers_ok`'s first walk is the same dictionary read, (src/lib.rt:1036, "while i < rows.len() {") with the
+-- same bytes guard at (src/lib.rt:1037, "let Value::Bytes(v) = &rows[i].1 else {"), so its some-ness conjunct
 -- moves to the same two terms for the same reason: one goal, verbatim, in both rows (j259-FINAL.log). The
 -- `entries_ok` conjunct and the whole `loop-j` invariant stay as they are -- `layers_ok-loop-j-preserved`
 -- proves today, and an edit there could only lose something.

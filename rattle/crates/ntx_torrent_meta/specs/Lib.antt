@@ -853,13 +853,26 @@ webseeds_of whole = elim (get whole k_url_list)
 -- a newer version than they can handle before performing other validations." Absent is BEP 3's format;
 -- `None` is the refusal. mirrors ntx_torrent_metainfo_version (src/core/ntx_torrent_meta.c:13, whose :24
 -- and :28 are the two refusals).
+-- The `meta version` read, gate for gate. The C has EXACTLY two refusals and one fall-through:
+-- `src/core/ntx_torrent_meta.c:24` `if (mvbe->t != NTX_BE_INT) {` → `return -1;`, and
+-- `src/core/ntx_torrent_meta.c:28` `if (mvbe->i > 2) {` → `return -1; /* unsupported meta version */`, then
+-- `src/core/ntx_torrent_meta.c:32-33` `if (mvbe->i == 2) mv = 2;` `}` with `:35` `return mv;` for `mv == 0`.
+-- So a NEGATIVE integer passes both gates and comes back as `0`, and `src/core/ntx_torrent.c:672`
+-- `if (mv == 0) return tt_validate_v1(t, info, info_n);` then ACCEPTS the torrent as v1. Until this round
+-- this function asked `get_nat`, which answers `None` for a negative, so `acceptable` came out false and the
+-- port refused a torrent the C accepts -- a peer-visible interop bug, dropped metadata over a field the C
+-- treats as a plain `0`. The three arms below are the C's three answers, and the middle arm's `nat_of` is the
+-- C's `mv`: `positive_part (negative n) ≡ 0` (`rattle/logic/semantics/integers/src/Proofs/Integer.antt:36`),
+-- so any `z ≤ MAX_META_VERSION` that is not `2` -- negative included -- gives `Some zero`, exactly as `mv = 0`
+-- does at `:32-33`. `ensures` untouched: `src/lib.rt`'s `meta_version` was changed with this, to the same
+-- three answers by constructor.
 abbrev pub meta_version_of : Value → Option ℕ
 meta_version_of info =
-  cond (some (get info k_meta_version))
-    (elim (get_nat info k_meta_version)
-      [ None ↦ None
-      | Some n ↦ cond (leb n MAX_META_VERSION) (Some (cond (eqb n 2) 2 zero)) None ] )
-    (Some zero)
+  elim (get info k_meta_version)
+    [ None ↦ Some zero
+    | Some (Int z) ↦ cond (ltb_ℤ (pos MAX_META_VERSION) z) None
+        (Some (cond (eqb (nat_of z) 2) 2 zero))
+    | Some _ ↦ None ]
 
 -- The same test as src/core/ntx_torrent.c:476's `(ps64 & (ps64 - 1)) != 0` refusal,
 -- and one bitwise answer rather than a walk, so no measure is needed for it.

@@ -87,7 +87,9 @@ const MIN_PIECE: u64 = 16384;
 /// A body cannot name `specs`, so they are here too, and `ROOT_IS_32` below keeps the two spellings together.
 const HASH: usize = 20;
 const ROOT: usize = 32;
-const MAX_MV: u64 = 2;
+// The C's own ceiling, `src/core/ntx_torrent_meta.c:28` `if (mvbe->i > 2) {`, read off the `i64` a
+// `Value::Int` carries so a negative reaches the accept arm instead of `dict_nat`'s `None`.
+const MAX_MV: i64 = 2;
 const U64_MAX: u64 = 18446744073709551615;
 
 /// Is `x` one of the bytes of `b`? The same linear scan as the C's `memchr` uses, and the body of every
@@ -1270,21 +1272,29 @@ fn hybrid_ok(info: &Value, name: &[u8], fs: &[FileMeta], ps: u64, n: u64) -> boo
 fn meta_version(info: &Value) -> Option<u64>
     ensures { result ≡ specs.meta_version_of info.now }
 {
-    if !has_key(info, K_META_VERSION) {
-        return Some(0);
-    }
-    match dict_nat(info, K_META_VERSION) {
-        None => None,
-        Some(n) => {
-            if n > MAX_MV {
+    // Three answers, one per C answer: absent -> `Some(0)`; not an int -> refuse
+    // (`src/core/ntx_torrent_meta.c:24` `if (mvbe->t != NTX_BE_INT) {` ... `return -1;`); an int above the
+    // ceiling -> refuse (`:28` `if (mvbe->i > 2) {` ... `return -1;`); any other int -> `2` only for `2`,
+    // else `0` (`:32-33` `if (mvbe->i == 2) mv = 2;` `}` / `:35` `return mv;`). The last case is the bug
+    // this arm fixes: `dict_nat` answered `None` for a NEGATIVE integer and the whole function refused, while
+    // the C fell through to `mv = 0` and `src/core/ntx_torrent.c:672`
+    // `if (mv == 0) return tt_validate_v1(t, info, info_n);` accepted the torrent as v1. Comparing on the
+    // `i64` the constructor carries is what makes a negative reach `Some(0)` here.
+    match dict_get(info, K_META_VERSION) {
+        None => Some(0),
+        Some(Value::Int(n)) => {
+            if *n > MAX_MV {
                 return None;
             }
-            if n == 2 {
+            if *n == 2 {
                 Some(2)
             } else {
                 Some(0)
             }
         }
+        // The C's first refusal, `src/core/ntx_torrent_meta.c:24` `if (mvbe->t != NTX_BE_INT) {`
+        // ... `return -1;`: a `Bytes`/`List`/`Dict` under the key is refused, not treated as absent.
+        Some(_) => None,
     }
 }
 

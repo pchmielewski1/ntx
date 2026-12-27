@@ -2240,9 +2240,16 @@ pub mv0-both-table :
 mv0-both-table = refl
 
 pub validate-returns-else-files_of-clause-none {𝓁} : validate-returns-else-files_of-clause-none-goal {𝓁}
-unfolding get lookup entries_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_metas_of files_eqb files_match files_meta_eqb first_empty_row get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits name_of name_or n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta webseeds_of
+unfolding get lookup entries_of FUEL HASH_LEN MAX_META_VERSION MAX_PIECE MIN_PIECE ROOT_LEN SpecFile U64_MAX addr_end
+-- B1 (the negative `meta version` fix, this round) put `ltb_ℤ`/`pos`/`nat_of` into `meta_version_of`, and
+-- this row -- closed before the fix -- went open again: `grind stopped at its own limit of depth in what it
+-- computes … these don't unfold here, and an `unfolding` line may name them: `RattleSpecs.ThisTarget
+-- .usize_bits`` (j479-VERDICT, caret `Lib.antt:2252:3`). `usize_bits` is not nameable-away in this crate
+-- (`usize_bits cannot be unfolded here`, j460-dev, the depth trio's own note), so the fix is the other half
+-- of the refusal's instruction: name the atoms the new arm introduced, exactly as `v1_table`'s row already
+-- names `get_nat get_int nonneg nat_of`. align_go all_digits all_path_one any_row attr_p big_count byte_rows bytes_of ceil_div ceil_total clean_key components_ok dir_ok drop_empty drop_padding end_go entries_ok entry_len every_big every_child_ok file_eqb file_metas_of files_eqb files_match files_meta_eqb first_empty_row get_bytes get_int get_list get_nat get_rows has_byte has_empty_key has_root hybrid_half hybrid_ok if_v1 if_v2 is_dict is_dot is_dotdot is_padding_entry is_padding_path k_announce k_attr k_file_tree k_files k_length k_meta_version k_path k_name k_pad k_piece_layers k_piece_length k_pieces k_pieces_root k_private k_url_list keep_bytes key_ok layer_len_ok layer_pairs layers_ok_whole layers_present leaf_file length_ok lens_go matches member_keys member_of meta_files meta_version_of more_digits name_of name_or n_hashes nat_of nilp nonneg np_files num_pieces_of only_empty_row opt_eqb opt_file_eqb opt_files_eqb opt_none pad_path path_bytes path_one paths_eqb piece_count piece_length_of pow2 private_of props_of props_ok props_only_two root_is_single root_of root_ok root_shape row_ok slash_under some spec_eqb spec_files spec_length spec_path spec_root sum_files sum_go tables_agree the total_of tree_root_of v1_all v1_body v1_component_ok v1_entries v1_entries_kept v1_entry v1_files_kept v1_files_of v1_path_ok v1_table v2_body v2_piece_len valid_meta webseeds_of
 validate-returns-else-files_of-clause-none known =
-  -- The clause is `validate`'s own `ensures none` (src/lib.rt:1520, `result ≡ None → specs.acceptable
+  -- The clause is `validate`'s own `ensures none` (src/lib.rt:1530, `result ≡ None → specs.acceptable
   -- info.now whole.now ≡ false`) read at the arm where `files_of` answers `None`. `files_of` now picks
   -- its table by the version too (specs/Lib.antt:871, its twin at src/lib.rt:1353), so that arm is one
   -- `acceptable` refuses, which is the lemma above the pins. `nm` is the name the two readers share:
@@ -3691,9 +3698,17 @@ leaf_file-returns known =
   -- `dict_bytes-ensures-as-written {𝓁} record {} this-call record {now = known.element-value-2.value.1}
   -- (K_PIECES_ROOT-value {𝓁}) result` -- stands inside `known.if-len-eq0`'s `branch : Eit {𝓁, 0, 𝓁} ...`,
   -- so reaching it is a projection through that sum rather than a field of `known`. The step that would pay
-  -- for itself first is a lemma of its own over plain variables: `root_of props ≡ get_bytes props
-  -- k_pieces_root` whenever `get_nat props k_length` is a non-zero number (specs/Lib.antt:569-571), which is
-  -- the shape the branch's own `root-is` can then be pinned to.
+  -- for itself first was a lemma of its own over plain variables: `root_of props ≡ get_bytes props
+  -- k_pieces_root` whenever `get_nat props k_length` is a non-zero number. That lemma is FALSE and was never
+  -- a route: a non-zero length with a 40-byte `pieces root` is exactly the input where `root_of` answers
+  -- `None` and `get_bytes` answers `Some <40 bytes>`. What is true of the corrected `root_of`
+  -- (specs/Lib.antt:583-586) is the gated form -- `root_of props ≡ Some r` only where `length r ≡ ROOT_LEN`,
+  -- else `None` -- because the code reads the root through `bs.as_array::<32>()` (`src/lib.rt:661`) and
+  -- `as_array` is `if self.len() != N { return None; }` (`library/core/src/slice/arrays.rt:17-18`), the C
+  -- agreeing at `src/core/ntx_torrent_v2.c:74` (`rv->sn != 32` refuses). Pinned by the gate lemma
+  -- `length r ≡ 40 → root_of props ≡ None`, proved in j476-dev, whose second half printed the falsity of the
+  -- old claim as a model (`len = 1`, `length r = 40`, `eqb (length r) ROOT_LEN = false`). The root is
+  -- therefore no longer this row's obstacle either: the first unopened term is still the path.
   -- ATTEMPT, tried and removed (j250-BRIDGE.log): the `get`/`get_int`/`get_nat` bridge over plain variables
   -- (`get v k ≡ Some (Int z) → get_nat v k ≡ cond (nonneg z) (Some (nat_of z)) None`; no `get_nat-returns`
   -- exists in this file, so a new statement was written). Cited bare it was refused -- "`get_nat-int` was not
@@ -3825,8 +3840,8 @@ layers_ok-loop-i-preserved known =
   --   premise. This file already does the same at `props_only_two-bad-nil` above, where a parenthesized
   --   `grind` discharges a premise of an applied lemma. ATTEMPT 4 is that shape, faithfully copied:
   --   `byte_rows-some-step` applied to the list the state does name (`in-Dict.field-0`, the one term the
-  --   The step this applies is the row's own: the walk at (src/lib.rt:1034, "while i < rows.len() {")
-  --   counts the same index the body reads: (src/lib.rt:1035, "let Value::Bytes(v) = &rows[i].1 else {")
+  --   The step this applies is the row's own: the walk at (src/lib.rt:1036, "while i < rows.len() {")
+  --   counts the same index the body reads: (src/lib.rt:1037, "let Value::Bytes(v) = &rows[i].1 else {")
   --   is the layers_ok loop's own step over the dictionary the `case` bound above.
   --   the model carries the element only as a value assignment, never as the `get_elem?` the lemma asks
   --   for. The invariant supplies the first premise and is passed twice: once cited, once to the tactic
