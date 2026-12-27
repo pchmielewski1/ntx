@@ -3059,6 +3059,33 @@ end_go-over-of-guard f fs ps first end hps h hf =
     (grind (h, le_trans))
     (grind (hf, ltb-eq-true_iff, mul-over-of-guard first ps hps h))
 
+-- The accumulator form the row can read. `addr_end`'s `None` arm fires at a file the loop has already
+-- reached, so the `first` the multiply sees is the accumulator `np_files pre ps`, not a cons-head variable --
+-- which is why `end_go-over-of-guard` came back `was not used so far` (j460-dev). One line: `addr_end-lower`
+-- makes the file's own contribution a lower bound on the whole fold, `mul-over-of-guard` puts that product
+-- past `U64_MAX` once the accumulator is past the quotient.
+-- pin: proved, uncited by design. Cited positionally on the row it is for, it came back inert: `error:
+-- `addr_end-over-of-guard` was not used so far: list it with the arguments that you mean, or list another
+-- lemma; to apply it backward from the goal, try `search` with it` (j463-dev), and the refusal's own
+-- `It did not look into` list names why -- `file_metas_of known.args.fs.now` is opaque to `grind`, so there
+-- is no `pre ++ [ f ] ++ post` for it to match, and `2 ^ this_target.target.are_powers.0` appeared in that
+-- list only after the cite was added. Nothing determines the arguments, so `_` cannot be filled. The
+-- explicit form needs a split of `file_metas_of known.args.fs.now` into `pre ++ [ f ] ++ post`: the record
+-- does name the code-side element (`known.element-fs.value`, with `get_elem? known.args.fs.now
+-- known.loop-i.i = Some known.element-fs.value`) and the closed invariant row states the accumulator as
+-- `np_files (file_metas_of (take i …)) known.args.ps`, but no field of this row equates the whole list with
+-- a prefix-plus-head-plus-rest. That split is `addr_end-over-of-take`, written during this job and left out
+-- of the tree because placing it above this declaration, whose proof it uses, is a forward reference:
+-- `error: `addr_end-over-of-guard` is not in scope` (j465-dev), which stops the file elaborating and so
+-- silences every row in it. Quoted in the report at `## Job 38`. Cited when it sits after this premise and
+-- measures green.
+
+pub addr_end-over-of-guard : (pre : List SpecFile) (f : SpecFile) (post : List SpecFile) (ps : ℕ) →
+    zero < ps → U64_MAX / ps < np_files pre ps → zero < spec_length f →
+    U64_MAX < addr_end (pre ++ [ f ] ++ post) ps
+addr_end-over-of-guard pre f post ps hps h hf =
+  grind (addr_end-lower pre f post ps hps hf, mul-over-of-guard (np_files pre ps) ps hps h)
+
 -- Group B: the invariant obligation `addr_end` printed for itself (`goal loop-i-preserved, line 877`,
 -- j283-FINAL.log). The turn's own witnesses: `i.result ≡ i + 1`, the row it read at `element-fs`, and
 -- `np_files-take-step`, the fold's take-step. The shape is `dir_ok-loop-i-preserved`'s above.
