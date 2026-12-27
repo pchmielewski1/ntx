@@ -10,6 +10,9 @@
 #[derive(Copy, Drop, Clone)]
 pub struct Kat { pub msg: &'static [u8], pub want: &'static [u8] }
 
+#[derive(Copy, Drop, Clone)]
+pub struct ShakeKat { pub msg: &'static [u8], pub want: &'static [u8] }
+
 pub const KATS: &[Kat] = &[
     // sha3-256-empty <- test/t_sha3_kat.c (digest from test/t_sha3_kat.c)
     Kat {
@@ -656,9 +659,6 @@ pub const KATS: &[Kat] = &[
         ],
     },
 ];
-
-#[derive(Copy, Drop, Clone)]
-pub struct ShakeKat { pub msg: &'static [u8], pub want: &'static [u8] }
 
 pub const SHAKE_KATS: &[ShakeKat] = &[
     // shake256-empty64 <- test/t_sha3_kat.c (digest from test/t_sha3_kat.c)
