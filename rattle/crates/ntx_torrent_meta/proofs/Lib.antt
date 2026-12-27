@@ -2256,6 +2256,25 @@ validate-returns-else-files_of-clause-none known =
   -- `acceptable`'s own arm had to find `name_of info`, and `validate` passed that same name to `files_of`.
   let nm : known.as_slice.result.now ≡ name_or known.args.info.now =
     grind (known, known.acceptable.ensures.value, name_of, name_or, cond) in
+  -- `grind only (…)` tried and refused, twice, this round; the row stays on the plain list. The second
+  -- refusal is the family's best sentence and says why `only` cannot work HERE: `error: list a lemma about
+  -- the terms that it did not look into; list the hypothesis that the call needs, or take `only` out --
+  -- under `only` the hypotheses are just those that the goal binds`, `grind` found no proof. It did not look
+  -- into `get known.args.info.now k_meta_version`, `110 ∷ []`, `entries_view field-0`, so these may not break
+  -- the goal: the goal fails, where it asks for `acceptable known.args.info.now known.args.whole.now ≡ false`
+  -- at `acceptable …` = `true`, `get … k_meta_version` = `None`, `meta_version_of …` = `Some 0`,
+  -- `known.acceptable.result` = `true`, `files_of known.args.info.now known.as_slice.result.now` = `Some x18`,
+  -- `known.files_of-files.result` = `Some x20`, `get … k_length` = `None`, `some (get … k_length)` = `false`,
+  -- `get … k_files` = `Some x16`, `some (get … k_files)` = `true`, and 23 more terms` (j484-dev, caret
+  -- `Lib.antt:2259:3`). Read it against what the row IS: the `ensures none` clause at the arm where `files_of`
+  -- answers `None` -- and `only` threw that premise away, since under `only` the hypotheses are only the ones
+  -- the goal binds and this premise is a field of the call record. Hence the model freely answers
+  -- `files_of … = Some x18`. The first attempt (j484's predecessor, j483-dev) died on the list rather than on
+  -- the goal: `error: `cond` was not used so far: list it with the arguments that you mean, or list another
+  -- lemma; to apply it backward from the goal, try `search` with it` -- an entry that fits nothing is an
+  -- error, not a no-op. No depth refusal was reached, so this row's true blocker is Ask 3's record wall, not
+  -- `usize_bits`: it reopened into the depth class by the compute the B1 constructor split added, and the
+  -- `only` experiment shows the premise, not the depth, is what it cannot do without.
   grind (known, files-of-none-then-acceptable-false known.args.info.now known.args.whole.now
     known.as_slice.result.now nm)
 
