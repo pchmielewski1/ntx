@@ -42,6 +42,24 @@ DECL_AT = re.compile(r"^\s*(?:pub\s+)?([A-Za-z0-9_.!?'\-]+)\s*(?:\{[^}]*\})?\s*(
 
 # A name the checker could not resolve. These land outside declaration ranges, so they must be counted
 # separately from the proof blocks.
+# The checker refuses an open obligation in a small, closed set of ways. Anything else it prints as `error:`
+# is not an obligation -- it is the file failing to elaborate -- and that class SILENCES obligations. Measured
+# on Task 9's j261-F1.log: one ill-typed invariant conjunct (a Nat projected as a record) took the build from
+# 30 errors / 60 blocks to 25 / 50, so ten rows stopped being reported, and a reader counting `found N errors`
+# would have called that progress. A falling block count is never a work measure while an unrecognized kind is
+# on screen: compare multisets with --diff, or revert and re-measure.
+OBLIGATION_KINDS = (
+    r"^list a lemma about the terms that it did not look into",
+    r"^`X` has goals that its tactic doesn" + chr(39) + "t prove",
+    r"^prove a part of the goal as a lemma of its own",
+)
+
+
+def is_obligation(block):
+    k = kind_of(block)
+    return any(re.match(pat, k) for pat in OBLIGATION_KINDS)
+
+
 UNRESOLVED = re.compile(
     r"is not in scope|cannot be named from here|has no field|no such (?:module|field|item)"
     r"|not found|was not used so far|is private|unresolved"
@@ -160,6 +178,7 @@ def report(log, root):
     # "has no field `bogus`" about terms that are perfectly in scope.
     parse = [b[0] for b in bl if PARSE.search(b[0])]
     unres = [b[0] for b in bl if UNRESOLVED.search(b[0])]
+    elab = [b[0] for b in bl if not is_obligation(b)]
     found = re.findall(r"found (\d+) error", text)
     failed, summaries = failed_names(bl)
     cited = citations(root)
@@ -169,6 +188,12 @@ def report(log, root):
     for k, n in kinds.most_common():
         print(f"   {n:>4}  {k}")
     print(f"   parse aborts {len(parse)}   unresolved-name errors {len(unres)}")
+    if elab:
+        print(f"   UNRECOGNIZED KIND {len(elab)}: not an obligation refusal, so this build's block count"
+              f" is NOT a work measure -- either the file does not elaborate (which silences the rows that"
+              f" depend on it) or the tactic was inert. Revert and re-measure, or --diff against the baseline.")
+        for e in elab[:6]:
+            print(f"     not an obligation: {e[:150]}")
     for p in parse[:5]:
         print(f"     parse: {p[:150]}")
     for u in unres[:5]:
@@ -180,7 +205,7 @@ def report(log, root):
             print(f"     {n}  failed at {where}  cited by {', '.join(sorted(sites)[:4])}")
     else:
         print("   poison: none (no proof cites a failing declaration)")
-    bad = bool(parse) or bool(unres) or bool(poison)
+    bad = bool(parse) or bool(unres) or bool(poison) or bool(elab)
     return bad, collections.Counter((kind_of(b), terms_of(b)) for b in bl)
 
 
