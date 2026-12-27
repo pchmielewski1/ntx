@@ -13,6 +13,10 @@ Why this exists, all of it learned the hard way in Task 9:
 
 Usage:
   gate_stats.py LOG...                 report each log (blocks, kinds, parse aborts, unresolved, poison)
+
+The failing-declaration names come from the log's own printed source lines, so that part is immune to
+edits. Poison reads the citation lists out of --crate's proof files, so a poison verdict is only valid
+for a log produced from the bytes now in the tree.
   gate_stats.py --diff OLD NEW         compare blocks as a multiset of (kind, unopened terms)
   gate_stats.py --crate DIR            directory whose proofs/** files the citations are read from
 Exit code: 1 if any parse abort, unresolved-name error, or poison citation is found.
@@ -26,6 +30,14 @@ import sys
 KIND = re.compile(r"^error:\s*(.*)")
 LOC = re.compile(r"--> (\S+?):(\d+):(\d+)")
 TERMISH = re.compile(r"`([^`]*)`")
+# Words that are tactics, not declarations. Without this list, a block whose printed line is the tactic itself
+# (`2677 |   grind (known, ...)`) recorded a failing declaration called `grind`, and a proof's `let x = grind
+# (known) in` recorded a citation of `grind` -- which together invented poison out of nothing.
+TACTICS = {
+    "grind", "omega", "unfolding", "refl", "elim", "rw", "ap", "induction", "absurd", "auto", "by", "with",
+    "with_elements", "with_lists", "with_powers", "repeat", "congruence",
+}
+
 DECL_AT = re.compile(r"^\s*(?:pub\s+)?([A-Za-z0-9_.!?'\-]+)\s*(?:\{[^}]*\})?\s*(?:\([^)]*\))?\s*[:=]")
 
 # A name the checker could not resolve. These land outside declaration ranges, so they must be counted
@@ -74,29 +86,44 @@ def terms_of(block):
     return tuple(sorted({t for t in TERMISH.findall("\n".join(block)) if len(t) < 90}))
 
 
-def failed_names(blocks, root):
-    """Declaration names whose own tactic failed, read from the source at each block's `-->` location."""
-    cache, names = {}, {}
+def failed_names(blocks):
+    """Declaration names whose own tactic failed, read from the log itself.
+
+    The checker prints the offending source line inside every block (`2650 | name known = grind (known)`),
+    so the name is taken from there -- not from the file at the `-->` location. Reading the file was wrong:
+    a comment-only commit moved the count 16 -> 15 with no tactic changed, and a wider window over-attributed
+    to whatever `pub` sat above. The log's own line is immune to edits and needs no file at all.
+    """
+    names, summaries = {}, {}
+    printed = re.compile(r"^\s*(\d+)\s*\|\s(.*)$")
     for b in blocks:
+        target, where = None, "?"
+        path_hint = "?" 
         for line in b:
             m = LOC.search(line)
-            if not m:
-                continue
-            path, ln = m.group(1), int(m.group(2))
-            p = pathlib.Path(root) / path if not path.startswith("/") else pathlib.Path(path)
-            if p not in cache:
-                try:
-                    cache[p] = p.read_text(encoding="utf-8", errors="replace").split("\n")
-                except OSError:
-                    cache[p] = []
-            src = cache[p]
-            # The `-->` line is the tactic's start; the declaration's name is at or above it.
-            for i in range(min(ln - 1, len(src) - 1), max(-1, ln - 1 - 8), -1):
-                d = DECL_AT.match(src[i])
-                if d and (d.group(1).endswith("-goal") is False):
-                    names.setdefault(d.group(1), f"{path}:{ln}")
+            if m:
+                target, path_hint = int(m.group(2)), m.group(1)
+        if target is None:
+            continue
+        where = f"{path_hint}:{target}"
+        for line in b:
+            m = printed.match(line)
+            if m and int(m.group(1)) == target:
+                text = m.group(2).strip()
+                # A code-side summary names the function whose contract is open. Citing a function is not a
+                # proof depending on an unproved lemma -- every proof cites the functions it talks about --
+                # so those are counted but never fed to the poison check.
+                if re.split(r"[\s(:=⦃{]|→", text, 1)[0] in TACTICS:
                     break
-    return names
+                bucket = summaries if text.startswith(("fn ", "data ", "record ")) else names
+                for kw in ("pub ", "fn ", "let ", "abbrev ", "data ", "record "):
+                    if text.startswith(kw):
+                        text = text[len(kw):]
+                name = re.split(r"[\s(:=⦃{]|→", text, 1)[0]
+                if name and not name.endswith("-goal") and name != "where":
+                    bucket.setdefault(name, where)
+                break
+    return names, summaries
 
 
 def citations(root):
@@ -112,12 +139,16 @@ def citations(root):
             for m in re.finditer(r"grind(?:\s+only)?\s*\(([^)]*)\)", body):
                 for part in m.group(1).split(","):
                     part = part.strip().split(".")[0].strip()
-                    if part and part != "known":
+                    if part and part != "known" and part not in TACTICS:
                         out[part].add(f"{p.name}:{n}")
             for m in re.finditer(r"\b(?:unfolding|elim|rw|ap|induction)\s+([A-Za-z0-9_.!?'\-]+)", body):
-                out[m.group(1).split(".")[0]].add(f"{p.name}:{n}")
+                name = m.group(1).split(".")[0]
+                if name not in TACTICS:
+                    out[name].add(f"{p.name}:{n}")
             for m in re.finditer(r"let\s+[^\s=]+\s*(?::[^=]+)?=\s*([A-Za-z0-9_.!?'\-]+)", body):
-                out[m.group(1).split(".")[0]].add(f"{p.name}:{n}")
+                name = m.group(1).split(".")[0]
+                if name not in TACTICS:
+                    out[name].add(f"{p.name}:{n}")
     return out
 
 
@@ -130,7 +161,7 @@ def report(log, root):
     parse = [b[0] for b in bl if PARSE.search(b[0])]
     unres = [b[0] for b in bl if UNRESOLVED.search(b[0])]
     found = re.findall(r"found (\d+) error", text)
-    failed = failed_names(bl, root)
+    failed, summaries = failed_names(bl)
     cited = citations(root)
     poison = {n: (where, cited[n]) for n, where in failed.items() if n in cited}
     print(f"== {log}")
@@ -142,7 +173,7 @@ def report(log, root):
         print(f"     parse: {p[:150]}")
     for u in unres[:5]:
         print(f"     unresolved: {u[:150]}")
-    print(f"   declarations that failed: {len(failed)}")
+    print(f"   proof declarations that failed: {len(failed)}   code-side summaries: {len(summaries)}")
     if poison:
         print(f"   POISON {len(poison)}: a proof cites a declaration that did not prove")
         for n, (where, sites) in sorted(poison.items()):
