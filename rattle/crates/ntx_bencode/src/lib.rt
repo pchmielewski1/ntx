@@ -408,6 +408,17 @@ fn scan(
 /// `if (!node || p.pos != n)` (src/proto/ntx_bencode.c:242). What is proved about the parse is the prefix
 /// parse, so the `n == length` clause of `specs.complete` is where that refusal is stated, and the `None`
 /// half is the one that says a refusal means there was nothing to find (Review Focus 3).
+/// The depth budget is the CALLER'S, and one number in this signature is outside this crate's reach:
+/// `max_depth` has to be at most 32 at every call site in the port, because the C parses with a hard 32 --
+/// `src/core/ntx_torrent.c:470 `if (ntx_be_parse(info_dict, info_len, &be, &consumed, 32, (size_t)(1u << 20)) != 0) return -1;```
+/// and `src/core/ntx_torrent_meta.c:16 `if (ntx_be_parse(info, n, &be, &consumed, 32, (size_t)(1u << 24)) != 0) return -1;``
+/// -- so a container nested past 32 is UNPARSABLE for the C and is never handed to a validator at all.
+/// The tree walks on the other side take no depth argument: `Rattle.ntx_torrent_meta.specs`' `tree_ok` and
+/// `walk` count fuel and refuse nothing on depth (`ntx_torrent_meta/specs/Lib.antt:146, `FUEL = U64_MAX``,
+/// which the code passes as `usize::MAX`). `decode(bytes, 32, …)` is therefore a CALLER OBLIGATION, not a
+/// caller choice: a caller that passes more than 32 accepts a torrent the C cannot even parse, and nothing
+/// in either crate will notice. Disclosed, never proved, by the Task 9 C-fidelity audit of 2026-12-27, which
+/// could not settle that fuel/depth correspondence on paper either; the mirror note sits at that `FUEL`.
 #[total]
 pub fn decode(bytes: &[u8], max_depth: usize, max_nodes: usize) -> Option<(Value, usize)>
     ensures some {

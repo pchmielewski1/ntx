@@ -135,8 +135,13 @@ U64_MAX = 18446744073709551615
 -- The depth budget for the two tree walks. `dir_ok` calls `every_child_ok` calls `tree_child_ok` calls
 -- `dir_ok`, and `walk` calls `rows_go` calls `walk_child` calls `walk`, so each of those takes a natural that
 -- falls by one per level -- the same device `Rattle.ntx_bencode.specs`'s `pval` and `ploop` use, for the same
--- reason. The code passes `usize::MAX`, which is this number, so the budget refuses nothing the format
--- allows; it is what makes the walk a function rather than a partial definition.
+-- reason. The code passes `usize::MAX`, which is this number, so the budget refuses nothing the format allows;
+-- it is what makes the walk a function rather than a partial definition. PINNED AGAINST THE C, 2026-12-27: this
+-- budget is safe only under a caller obligation this file cannot see. The C never hands these walks a tree
+-- nested past 32, because its parse refuses first -- `src/core/ntx_torrent.c:470 `if (ntx_be_parse(info_dict, info_len, &be, &consumed, 32, (size_t)(1u << 20)) != 0) return -1;``
+-- and `src/core/ntx_torrent_meta.c:16 `if (ntx_be_parse(info, n, &be, &consumed, 32, (size_t)(1u << 24)) != 0) return -1;``
+-- -- so a deeper `file tree` is unparsable for the C and unrefusable, while `tree_ok` and `walk` here refuse
+-- nothing on depth. The mirror note is at `crates/ntx_bencode/src/lib.rt`'s `decode`, which owns the depth argument.
 abbrev pub FUEL : ℕ
 FUEL = U64_MAX
 
