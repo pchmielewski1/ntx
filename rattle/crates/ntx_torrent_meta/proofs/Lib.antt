@@ -354,12 +354,16 @@ paths_eqb-snoc (x' ∷ xs) (y' ∷ ys) x y h = grind (paths_eqb-snoc xs ys x y)
 -- the `addr_end-trailing-empty-file` pair -- each one states, in the checker's own language, the obligation a
 -- row is missing, and none of them is load-bearing for any verdict.
 --
+-- pin: the audit's F2 fact, proved and uncited. Cited the moment `leaf_file-loop-i-preserved`'s `false` arm
+-- can name its own pre-body `xs` and `c`; until then it is the obligation written down, not dead weight.
 pub drop_empty-app1 : (xs : List (List ℕ)) (c : List ℕ) →
     drop_empty (xs ++ [ c ]) ≡ cond (nilp c) (drop_empty xs) (drop_empty xs ++ [ c ])
 unfolding drop_empty nilp
 drop_empty-app1 [] c = grind
 drop_empty-app1 (x ∷ xs) c = grind (drop_empty-app1 xs c)
 
+-- pin: the audit's F1 take-step, proved and uncited; the equation `byte_rows-some-step` below rests on, kept
+-- separate so each of the two is checkable on its own. Cited the day a row can name its index and its list.
 pub byte_rows-take-step : (xs : List (List ℕ × Value)) (i : ℕ)
     (r : List (List ℕ × List ℕ)) (k : List ℕ) (bs : List ℕ) →
     byte_rows (take i xs) ≡ Some r →
@@ -377,6 +381,8 @@ byte_rows-take-step (x ∷ xs) (suc i) r k bs h h2 =
 -- premises a loop record would have to hand it -- some-ness at the previous index, and the row the step read
 -- being `Bytes`. No existentials, so the only thing standing between it and a closed row is the row's ability
 -- to name its own goal's terms, which it does not have (see above).
+-- pin: the audit's F1 fact and the two rows' obligation shape verbatim, proved and uncited. Cited when those
+-- rows can name their index and list; the invariant rewrite in proofs/Invariants.antt is the other half.
 pub byte_rows-some-step : (xs : List (List ℕ × Value)) (i : ℕ) (k : List ℕ) (bs : List ℕ) →
     some (byte_rows (take i xs)) ≡ true →
     get_elem? xs i ≡ Some (k , Bytes bs) →
@@ -2781,6 +2787,21 @@ has_layer_root-loop-i-preserved known =
   -- third `grind` of the same text is the forbidden kind. What is owed is not a hypothesis but a route
   -- lemma over `byte_rows`/`take` at the loop's index carrying the rows' shape (every row a `Bytes`), in
   -- the snoc form -- the same append-split family `walk_into-returns` owes, one shape for both rows.
+  -- ATTEMPT 3 (this job) is the one that says what the row owes, because the checker answered it twice.
+  --   Naming the invariant's list `known.loop-i.rows.now` was refused -- "has no field `rows`, its fields are
+  --   `hit`, `i`, `invariant`" -- and in refusing printed the instantiated state, which settles the diagnosis:
+  --   that record reads `rows = record {now = known.in-Dict.field-0}` (j263-F1c.log). The invariant's list and
+  --   the goal's list are ONE term. What the loop invariant cannot do is not the list, it is the index: the
+  --   hypothesis is stated at the counter before the body ran, the goal after it. Naming that -- `let idx :
+  --   known.loop-i.i ≡ known.i.result` -- was refused with the model showing why: "the goal fails, where it
+  --   asks for `known.loop-i.i ≡ known.i.result`, at `known.loop-i.i` = `0`, `known.i.result` = `1`"
+  --   (j264-F1d.log), and the same block lists among the terms grind did not open `get_elem?
+  --   known.deref.result.now known.loop-i.i`. So this row is the loop invariant plus ONE step of the
+  --   `byte_rows` walk, and both premises of that step are in the model already: some-ness at the old index
+  --   (the invariant) and the row just read being bytes (`known.element-value.value.1` =
+  --   `Bytes known.in-Bytes.field-0`). The row's own step, over the list this loop walks: (src/lib.rt:1009, "while i < rows.len() {") and (src/lib.rt:1010, "let Value::Bytes(v) = &rows[i].1 else {"). `byte_rows-some-step` in this file states that step over plain variables; the row cannot yet hand it its index and its element, which is the naming limit the owner escalated 2026-12-27, not a fourth `grind` list.
+  --   Attempt budget spent; the `idx` let is out again, because a declaration nothing can use is a declaration
+  --   without a witness and citing one is what the gate's poison check exists for (j264-F1d.log: POISON 1).
   grind (known, known.loop-i.invariant)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
@@ -3024,6 +3045,21 @@ layers_ok-loop-i-preserved known =
   -- third `grind` of the same text is the forbidden kind. What is owed is not a hypothesis but a route
   -- lemma over `byte_rows`/`take` at the loop's index carrying the rows' shape (every row a `Bytes`), in
   -- the snoc form -- the same append-split family `walk_into-returns` owes, one shape for both rows.
+  -- ATTEMPT 3 (this job) is the one that says what the row owes, because the checker answered it twice.
+  --   Naming the invariant's list `known.loop-i.rows.now` was refused -- "has no field `rows`, its fields are
+  --   `hit`, `i`, `invariant`" -- and in refusing printed the instantiated state, which settles the diagnosis:
+  --   that record reads `rows = record {now = known.in-Dict.field-0}` (j263-F1c.log). The invariant's list and
+  --   the goal's list are ONE term. What the loop invariant cannot do is not the list, it is the index: the
+  --   hypothesis is stated at the counter before the body ran, the goal after it. Naming that -- `let idx :
+  --   known.loop-i.i ≡ known.i.result` -- was refused with the model showing why: "the goal fails, where it
+  --   asks for `known.loop-i.i ≡ known.i.result`, at `known.loop-i.i` = `0`, `known.i.result` = `1`"
+  --   (j264-F1d.log), and the same block lists among the terms grind did not open `get_elem?
+  --   known.deref.result.now known.loop-i.i`. So this row is the loop invariant plus ONE step of the
+  --   `byte_rows` walk, and both premises of that step are in the model already: some-ness at the old index
+  --   (the invariant) and the row just read being bytes (`known.element-value.value.1` =
+  --   `Bytes known.in-Bytes.field-0`). The row's own step, over the list this loop walks: (src/lib.rt:1034, "while i < rows.len() {") and (src/lib.rt:1035, "let Value::Bytes(v) = &rows[i].1 else {"). `byte_rows-some-step` in this file states that step over plain variables; the row cannot yet hand it its index and its element, which is the naming limit the owner escalated 2026-12-27, not a fourth `grind` list.
+  --   Attempt budget spent; the `idx` let is out again, because a declaration nothing can use is a declaration
+  --   without a witness and citing one is what the gate's poison check exists for (j264-F1d.log: POISON 1).
   grind (known, known.loop-i.invariant)
 
 -- paths_eq-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1066`);

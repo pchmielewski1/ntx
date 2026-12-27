@@ -213,18 +213,51 @@ big_count = record {
   loop-i-measure = λ now. length now.fs - now.i;
 }
 
+-- The `piece layers` walk (src/lib.rt:1009, "while i < rows.len() {") reads the pair-list that the `case` on
+-- `dict_get`'s answer took apart at (src/lib.rt:1004, "let Some(Value::Dict(rows)) = dict_get(whole,
+-- K_PIECE_LAYERS) else {"), and refuses the whole dictionary the moment a value is not bytes, the guard at
+-- (src/lib.rt:1010, "let Value::Bytes(v) = &rows[i].1 else {"). The checker's own name for that list in this
+-- loop's obligations is `known.in-Dict.field-0`: both rows' model dumps print it, and both print the goal
+-- asking `some (byte_rows (take known.i.result known.in-Dict.field-0)) ≡ true` (j259-FINAL.log, the blocks of
+-- `has_layer_root-loop-i-preserved` and `layers_ok-loop-i-preserved`).
+--
+-- THAT GOAL CANNOT BE THE INVARIANT'S OWN TERM, measured 2026-12-27 rather than assumed. Owner's ruling
+-- granted this rewrite, so it was attempted in both spellings and refused twice. Over `now.i.result`:
+-- ".result projects from a record, but this has type `ℕ`" (j261-F1.log, four blocks). Over
+-- `now.in-Dict.field-0`: "record `Rattle.ntx_torrent_meta.crate.given.has_layer_root-loop-i` has no field
+-- `in-Dict`", and the same for `layers_ok-loop-i`, with the checker listing what CAN be named -- "the fields
+-- that can be named here are `this-call`, `args`, `whole`, `root`, `rows`, `hit`, `hit-initial`, `i`,
+-- `i-initial`, `target`" (j262-F1b.log). The loop-state record has no scrutinee, so the dictionary's pair-list
+-- is expressible here only as `rows`: the invariant and the goal are two different expressions by
+-- construction, and the missing piece is not a stronger invariant but the identity between `rows` and the
+-- matched dictionary's pair-list. That identity is what `has_layer_root-loop-i-preserved` and
+-- `layers_ok-loop-i-preserved` are now stated to be waiting for, and it is a question about the generated
+-- records, not about this file.
+-- Over the pattern binding it was a true statement about an expression the goal never mentions: `grind` sat on
+-- `some (byte_rows (take now.i now.rows.now)) ≡ true` and still reported it had not looked into
+-- `byte_rows (take known.i.result known.in-Dict.field-0)` (j214-LIBKG.log, j259-FINAL.log). Owner's ruling,
+-- 2026-12-27: an invariant about a different expression than the one the goal names is never going to fire;
+-- this file is ours, `ensures` and `requires` are the C's, so the rewrite belongs here. The bound and the
+-- measure stay on the binding, the field the loop's own length comes from.
 abbrev pub has_layer_root {𝓁} : has_layer_root-given {𝓁, _}
 has_layer_root = record {
   loop-i = λ now.
-      now.i ≤ length now.rows.now × some (byte_rows (take now.i now.rows.now)) ≡ true
+      now.i ≤ length now.rows.now
+    × some (byte_rows (take now.i now.rows.now)) ≡ true
     × now.hit ≡ member_keys (pairs_under (byte_rows (take now.i now.rows.now))) now.root.now;
   loop-i-measure = λ now. length now.rows - now.i;
 }
 
+-- `layers_ok`'s first walk is the same dictionary read, (src/lib.rt:1034, "while i < rows.len() {") with the
+-- same bytes guard at (src/lib.rt:1035, "let Value::Bytes(v) = &rows[i].1 else {"), so its some-ness conjunct
+-- moves to the same two terms for the same reason: one goal, verbatim, in both rows (j259-FINAL.log). The
+-- `entries_ok` conjunct and the whole `loop-j` invariant stay as they are -- `layers_ok-loop-j-preserved`
+-- proves today, and an edit there could only lose something.
 abbrev pub layers_ok {𝓁} : layers_ok-given {𝓁, _}
 layers_ok = record {
   loop-i = λ now.
-      now.i ≤ length now.rows.now × some (byte_rows (take now.i now.rows.now)) ≡ true
+      now.i ≤ length now.rows.now
+    × some (byte_rows (take now.i now.rows.now)) ≡ true
     × entries_ok (pairs_under (byte_rows (take now.i now.rows.now)))
         (file_metas_of now.fs.now) now.ps ≡ true;
   loop-i-measure = λ now. length now.rows - now.i;
