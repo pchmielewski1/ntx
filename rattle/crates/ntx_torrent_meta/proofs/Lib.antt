@@ -2790,18 +2790,42 @@ has_layer_root-loop-i-preserved known =
   -- ATTEMPT 3 (this job) is the one that says what the row owes, because the checker answered it twice.
   --   Naming the invariant's list `known.loop-i.rows.now` was refused -- "has no field `rows`, its fields are
   --   `hit`, `i`, `invariant`" -- and in refusing printed the instantiated state, which settles the diagnosis:
-  --   that record reads `rows = record {now = known.in-Dict.field-0}` (j263-F1c.log). The invariant's list and
-  --   the goal's list are ONE term. What the loop invariant cannot do is not the list, it is the index: the
-  --   hypothesis is stated at the counter before the body ran, the goal after it. Naming that -- `let idx :
-  --   known.loop-i.i ≡ known.i.result` -- was refused with the model showing why: "the goal fails, where it
-  --   asks for `known.loop-i.i ≡ known.i.result`, at `known.loop-i.i` = `0`, `known.i.result` = `1`"
+  --   that record reads `rows = record {now = known.in-Dict.field-0}` (j263-F1c.log). The invariant's list
+  --   and the goal's list are ONE term. What the loop invariant cannot do is not the list, it is the index:
+  --   the hypothesis is stated at the counter before the body ran, the goal after it. Naming that -- `let idx
+  --   : known.loop-i.i ≡ known.i.result` -- was refused with the model showing why: "the goal fails, where
+  --   it asks for `known.loop-i.i ≡ known.i.result`, at `known.loop-i.i` = `0`, `known.i.result` = `1`"
   --   (j264-F1d.log), and the same block lists among the terms grind did not open `get_elem?
   --   known.deref.result.now known.loop-i.i`. So this row is the loop invariant plus ONE step of the
   --   `byte_rows` walk, and both premises of that step are in the model already: some-ness at the old index
   --   (the invariant) and the row just read being bytes (`known.element-value.value.1` =
-  --   `Bytes known.in-Bytes.field-0`). The row's own step, over the list this loop walks: (src/lib.rt:1009, "while i < rows.len() {") and (src/lib.rt:1010, "let Value::Bytes(v) = &rows[i].1 else {"). `byte_rows-some-step` in this file states that step over plain variables; the row cannot yet hand it its index and its element, which is the naming limit the owner escalated 2026-12-27, not a fourth `grind` list.
-  --   Attempt budget spent; the `idx` let is out again, because a declaration nothing can use is a declaration
-  --   without a witness and citing one is what the gate's poison check exists for (j264-F1d.log: POISON 1).
+  --   `Bytes known.in-Bytes.field-0`). The `idx` and `hyp` lets came OUT on measurement -- a declaration
+  --   nothing can use is a declaration without a witness, and citing one is what the gate's poison check
+  --   exists for (j264-F1d.log: POISON 1).
+  --   The naming limit was an idiom we did not know, not a toolchain wall: the owner withdrew the
+  --   escalation 2026-12-27 after reading the toolchain's own corpus. `grind` takes a lemma APPLIED to
+  --   positional arguments, `_` for what cannot be named, and a tactic in a premise's position to
+  --   discharge it -- `library/core/proofs/Numbers/Simd/Floats.antt:47`, "grind (by_lanes, at_map
+  --   g.T-CastLane.cast it.to_array-from.result it.loop-i.i _ it.element-from.is)", a `loop-i-preserved`
+  --   row supplying its index and element by position with one hole; and
+  --   `library/core/proofs/Values/Radix/Answers.antt:209`, "grind (finished it.args.radix _ _
+  --   it.args.digits.now grind it.loop-index.invariant)", two holes with the loop invariant handed to a
+  --   premise. This file already does the same at `props_only_two-bad-nil` above, where a parenthesized
+  --   `grind` discharges a premise of an applied lemma. ATTEMPT 4 is that shape, faithfully copied:
+  --   `byte_rows-some-step` applied to the list the state does name (`in-Dict.field-0`, the one term the
+  --   substitution print settles on), the index as the state names it, and the key and bytes as holes --
+  --   the model carries the element only as a value assignment, never as the `get_elem?` the lemma asks
+  --   for. The invariant supplies the first premise and is passed twice: once cited, once to the tactic
+  --   slot, because the row cannot name the hypothesis itself.
+  --   The step this applies is the row's own: the walk at (src/lib.rt:1009, "while i < rows.len() {")
+  --   counts the same index the body reads: (src/lib.rt:1010, "let Value::Bytes(v) = &rows[i].1 else {")
+  --   is the has_layer_root loop's own step over the dictionary the `case` bound above.
+  --   REFUSED (j266-F1app.log, then j267-F1app2.log with the bytes named): "`grind`: the goal is not yet
+  --   determined -- it mentions ?1 (`_`); replace the `_` at <caret> with the term it stands for". The key
+  --   is no term the state record has -- its field list ends at `target` (j262-F1b.log) -- and no unification
+  --   infers it, because the row's hypothesis is the invariant at the OLD index and the goal at the new one.
+  --   Stop rule reached: the corpus shape copied faithfully on both rows, refused on both. The `idx` and
+  --   `hyp` lets came OUT on measurement -- a declaration without a witness, and citing one is what the gate's poison check exists for
   grind (known, known.loop-i.invariant)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
@@ -2836,6 +2860,12 @@ leaf_file-loop-i-preserved known =
   let step : (b : Bool) → (b ≡ known.is_empty-2.result) → leaf_file-loop-i-preserved-goal {𝓁} =
     elim
       [ true ↦ λ e. grind (e, known, drop_empty, reverse)
+      -- ATTEMPT (j268-F2app.log): the corpus applied form, `Floats.antt:47`'s shape -- `drop_empty-app1`
+      -- applied at the row's own list and component. It elaborates (no block names the lemma) and closes
+      -- nothing: the arm's unopened terms are unchanged, still `drop_empty (reverse (drop ... ))` demanded
+      -- at `before.i.result` against a hypothesis stated at the loop counter -- the same index shift as the
+      -- F1 pair, which `app1`'s append equation does not touch. Out again; an inert citation is a citation
+      -- without a witness.
       | false ↦ λ e. grind (e, known, drop_empty, reverse) ] in
   step known.is_empty-2.result refl known
 
@@ -2953,6 +2983,12 @@ leaf_file-returns known =
   -- premise wants an `Int` and this row knows only `get … K_LENGTH = Some x7`, an unknown constructor. The three
   -- atoms are not this row's obstacle (the model's `get_int`/`get_nat` answers are consistent, `field-0 = 0`);
   -- the obstacle is the first unopened term, the `drop_empty (reverse (drop …))` path. No verdict moved.
+  -- ATTEMPT (j269-F2ret.log): the corpus applied form here too -- the exit path as the loop's path with the
+  -- last component appended, `drop_empty-app1` at `known.loop-i.path` and `known.new-path.result` (`new-path`
+  -- is in the field list the checker printed above). REFUSED, verbatim: "expected type `List ℕ`, but this has
+  -- type `vec-Vec-Value (vec-Vec-Value ℕ alloc-Global-Value) alloc-Global-Value`" -- the model prints the
+  -- path as a `Vec` of rows while `drop_empty-app1`'s `c` is a `List ℕ`. The two spellings of "row of bytes"
+  -- are different types here, which is the third refusal this row has met on that one term; out again.
   grind (known, p, known.dict_nat-len.ensures.value, leaf_file, drop_empty, reverse, get_rows)
 
 -- walk_into-returns is the obligation the checker prints for this function (`goal returns, line 761`);
@@ -3048,18 +3084,41 @@ layers_ok-loop-i-preserved known =
   -- ATTEMPT 3 (this job) is the one that says what the row owes, because the checker answered it twice.
   --   Naming the invariant's list `known.loop-i.rows.now` was refused -- "has no field `rows`, its fields are
   --   `hit`, `i`, `invariant`" -- and in refusing printed the instantiated state, which settles the diagnosis:
-  --   that record reads `rows = record {now = known.in-Dict.field-0}` (j263-F1c.log). The invariant's list and
-  --   the goal's list are ONE term. What the loop invariant cannot do is not the list, it is the index: the
-  --   hypothesis is stated at the counter before the body ran, the goal after it. Naming that -- `let idx :
-  --   known.loop-i.i ≡ known.i.result` -- was refused with the model showing why: "the goal fails, where it
-  --   asks for `known.loop-i.i ≡ known.i.result`, at `known.loop-i.i` = `0`, `known.i.result` = `1`"
+  --   that record reads `rows = record {now = known.in-Dict.field-0}` (j263-F1c.log). The invariant's list
+  --   and the goal's list are ONE term. What the loop invariant cannot do is not the list, it is the index:
+  --   the hypothesis is stated at the counter before the body ran, the goal after it. Naming that -- `let idx
+  --   : known.loop-i.i ≡ known.i.result` -- was refused with the model showing why: "the goal fails, where
+  --   it asks for `known.loop-i.i ≡ known.i.result`, at `known.loop-i.i` = `0`, `known.i.result` = `1`"
   --   (j264-F1d.log), and the same block lists among the terms grind did not open `get_elem?
   --   known.deref.result.now known.loop-i.i`. So this row is the loop invariant plus ONE step of the
   --   `byte_rows` walk, and both premises of that step are in the model already: some-ness at the old index
   --   (the invariant) and the row just read being bytes (`known.element-value.value.1` =
-  --   `Bytes known.in-Bytes.field-0`). The row's own step, over the list this loop walks: (src/lib.rt:1034, "while i < rows.len() {") and (src/lib.rt:1035, "let Value::Bytes(v) = &rows[i].1 else {"). `byte_rows-some-step` in this file states that step over plain variables; the row cannot yet hand it its index and its element, which is the naming limit the owner escalated 2026-12-27, not a fourth `grind` list.
-  --   Attempt budget spent; the `idx` let is out again, because a declaration nothing can use is a declaration
-  --   without a witness and citing one is what the gate's poison check exists for (j264-F1d.log: POISON 1).
+  --   `Bytes known.in-Bytes.field-0`). The `idx` and `hyp` lets came OUT on measurement -- a declaration
+  --   nothing can use is a declaration without a witness, and citing one is what the gate's poison check
+  --   exists for (j264-F1d.log: POISON 1).
+  --   The naming limit was an idiom we did not know, not a toolchain wall: the owner withdrew the
+  --   escalation 2026-12-27 after reading the toolchain's own corpus. `grind` takes a lemma APPLIED to
+  --   positional arguments, `_` for what cannot be named, and a tactic in a premise's position to
+  --   discharge it -- `library/core/proofs/Numbers/Simd/Floats.antt:47`, "grind (by_lanes, at_map
+  --   g.T-CastLane.cast it.to_array-from.result it.loop-i.i _ it.element-from.is)", a `loop-i-preserved`
+  --   row supplying its index and element by position with one hole; and
+  --   `library/core/proofs/Values/Radix/Answers.antt:209`, "grind (finished it.args.radix _ _
+  --   it.args.digits.now grind it.loop-index.invariant)", two holes with the loop invariant handed to a
+  --   premise. This file already does the same at `props_only_two-bad-nil` above, where a parenthesized
+  --   `grind` discharges a premise of an applied lemma. ATTEMPT 4 is that shape, faithfully copied:
+  --   `byte_rows-some-step` applied to the list the state does name (`in-Dict.field-0`, the one term the
+  --   The step this applies is the row's own: the walk at (src/lib.rt:1034, "while i < rows.len() {")
+  --   counts the same index the body reads: (src/lib.rt:1035, "let Value::Bytes(v) = &rows[i].1 else {")
+  --   is the layers_ok loop's own step over the dictionary the `case` bound above.
+  --   the model carries the element only as a value assignment, never as the `get_elem?` the lemma asks
+  --   for. The invariant supplies the first premise and is passed twice: once cited, once to the tactic
+  --   slot, because the row cannot name the hypothesis itself.
+  --   REFUSED (j266-F1app.log, then j267-F1app2.log with the bytes named): "`grind`: the goal is not yet
+  --   determined -- it mentions ?1 (`_`); replace the `_` at <caret> with the term it stands for". The key
+  --   is no term the state record has -- its field list ends at `target` (j262-F1b.log) -- and no unification
+  --   infers it, because the row's hypothesis is the invariant at the OLD index and the goal at the new one.
+  --   Stop rule reached: the corpus shape copied faithfully on both rows, refused on both. The `idx` and
+  --   `hyp` lets came OUT on measurement -- a declaration without a witness, and citing one is what the gate's poison check exists for
   grind (known, known.loop-i.invariant)
 
 -- paths_eq-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1066`);
