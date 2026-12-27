@@ -3086,6 +3086,54 @@ pub addr_end-over-of-guard : (pre : List SpecFile) (f : SpecFile) (post : List S
 addr_end-over-of-guard pre f post ps hps h hf =
   grind (addr_end-lower pre f post ps hps hf, mul-over-of-guard (np_files pre ps) ps hps h)
 
+-- `++` on `List` recurses on its first argument (`append-nil-right` above has `refl` as its `[]` case), so a
+-- `[]` on the LEFT should disappear without induction. This is the one residue that stopped
+-- `addr_end-over-of-take` (j469-dev: `… ∷ file_metas_of rest` expected, `… ∷ [] ++ file_metas_of rest` found),
+-- and the crate has only the right-hand form.
+pub nil-append-left : (xs : List SpecFile) → [] ++ xs ≡ xs
+nil-append-left xs = refl
+
+-- Cited by `addr_end-over-of-take` below. `refl` suffices -- the left `[]` does compute -- which is what
+-- j470-dev measured, and it is why that build's remaining refusal (`the two types differ only where one has
+-- `file_metas_of rest` … and the other has `[] ++ file_metas_of rest``, caret on the take lemma's argument)
+-- is a bounded-conversion artifact, not a missing fact: the two lists are definitionally equal and `grind`,
+-- with `append_assoc` and this equation listed, accepts them (j471-dev, green).
+
+-- The same fact where the loop actually is, so the arguments are terms the goal already holds: the guard's
+-- `first` is the accumulator, which the closed invariant row `addr_end-loop-i-preserved` states as
+-- `np_files (file_metas_of (take i known.args.fs.now)) known.args.ps`, and the reached file is the head of
+-- the matching `drop`. The split is `take-append-drop` plus `file_metas_of-app`, both already cited here.
+-- Declared here, not above `addr_end-over-of-guard`: its proof calls that lemma, and a declaration may only
+-- use what stands above it (`error: `addr_end-over-of-guard` is not in scope`, j465-dev).
+pub addr_end-over-of-take : (i : ℕ) (fs : List FileMeta) (fm : FileMeta) (rest : List FileMeta) (ps : ℕ) →
+    drop i fs ≡ fm ∷ rest →
+    zero < ps → U64_MAX / ps < np_files (file_metas_of (take i fs)) ps → zero < fm.length →
+    U64_MAX < addr_end (file_metas_of fs) ps
+unfolding file_metas_of spec_length
+addr_end-over-of-take i fs fm rest ps hdrop hps h hf =
+  let cons : file_metas_of (drop i fs) ≡ (fm.path, fm.length, fm.pieces_root) ∷ file_metas_of rest =
+    rw (hdrop) refl
+  in
+  rw (sym (take-append-drop i fs), file_metas_of-app (take i fs) (drop i fs), cons)
+    (grind (addr_end-over-of-guard (file_metas_of (take i fs)) (fm.path, fm.length, fm.pieces_root)
+              (file_metas_of rest) ps hps h hf,
+            append_assoc, nil-append-left (file_metas_of rest), append-nil-right SpecFile))
+
+-- pin: proved, uncited by design. Cited on its row positionally it came back inert again -- `error:
+-- `addr_end-over-of-take` was not used so far: list it with the arguments that you mean, or list another
+-- lemma; to apply it backward from the goal, try `search` with it` (j471-dev), with `file_metas_of
+-- known.args.fs.now` still in the `It did not look into` list: the row's argument is the callee's own
+-- parameter and no field of its record gives the `take`/`drop` split, so there is nothing for `i`, `fm` or
+-- `rest` to be found from. The `search` form the refusal suggests, with the loop's own fields listed,
+-- `search (addr_end-over-of-take, addr_end-over-of-guard, known.loop-i.i, known.loop-i.first,
+-- known.element-fs.value, known.args.fs, known.args.ps, known.len.result) depth 40`, also refused and told
+-- the reason, a sentence no earlier log printed: `Not every way was tried. Its searches took these lemmas
+-- only at the listed terms that fit an argument of a record type: `addr_end-over-of-take`. To have them at
+-- other terms too, leave those terms out of the list, and bind by `let` those that are no hypotheses`
+-- (j472-dev) -- the listed fields, that is, pinned the lemma's arguments rather than feeding them. That
+-- spelling (fields dropped from the list, the witnesses bound by `let`) is the next round's first probe; the
+-- tree for it is in this file's history and quoted in the report at `## Job 40`. Cited when it fires.
+
 -- Group B: the invariant obligation `addr_end` printed for itself (`goal loop-i-preserved, line 877`,
 -- j283-FINAL.log). The turn's own witnesses: `i.result ≡ i + 1`, the row it read at `element-fs`, and
 -- `np_files-take-step`, the fold's take-step. The shape is `dir_ok-loop-i-preserved`'s above.
