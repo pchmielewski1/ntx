@@ -19,7 +19,7 @@ from native.List use
     take-append-drop, take-length, take-suc, take-take, take_of_length-le
 from native.Bridge use le_prop
 from native.Decide use ℕ_discrete
-from native.Nat use add-mod, add-mul, mul-add, div-add-mod, div-eq_of_lt, div-eq_of_lt-le, div-zero, le_trans, mod-add-div,
+from native.Nat use add-mod, add-mul, lt-div-mul-add, mul-add, div-add-mod, div-eq_of_lt, div-eq_of_lt-le, div-zero, le_trans, mod-add-div,
     mod-add-div', mod-eq_of_lt, mul-div-le, mod-eq-zero_of_dvd, mod-lt, mod-mod, mul-le-mul_left, mul-one, suc-mul, zero-add
 from native.Bool use eqb-eq-true_iff, is_eq, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
 from Prim.Native.Nat use compare, pred, suc, zero
@@ -2993,6 +2993,71 @@ addr_end-lower pre f post ps hps hf =
       (end_go-nondec post ps (np_files (pre ++ [ f ]) ps)
         (np_files pre ps * ps + spec_length f) hps
         (rw (np_files-app pre f ps) (grind (le-ceil_div (spec_length f) ps hps)))))
+
+-- ---- the arms the three whole-contract rows ask about -------------------------------------------
+-- `v2_body` (`specs/Lib.antt:1009`) and `tree_root_of` (`specs/Lib.antt:1062`) both open with the same
+-- `elim (tree_files_of FUEL info)`, so each early-return arm's answer is one clause of that `elim` and the
+-- clause is the whole fact. Said over plain variables -- no `known.*` projection, no call record -- because
+-- the wall ask 3 describes is a term *inside* the call record, and the route that has closed rows here
+-- repeatedly is to state the fact outside it and cite it positionally (`errors.md:27`: `grind` does no
+-- induction, but none of these needs any, they are one `elim` each).
+-- pin: proved, uncited by design. These three are the fold half of the depth trio, and with them green the
+-- trio's refusal is not the fold: `grind (known, v2_body-false-of-no-tree)` still prints `grind stopped at
+-- its own limit of depth` (j458-dev), and the route the refusal itself offers is closed too -- `error:
+-- `usize_bits` cannot be unfolded here: take it out of this `unfolding` and use a lemma about it; or, if you
+-- can change where it is declared, mark it` (j460-dev), on all three rows. The declaration is in
+-- `RattleSpecs`, not this crate, so this crate cannot mark it. That is ask 4's target-atom class, not a
+-- missing fact about `v2_body` or `tree_root_of`. Cited when a lemma about `usize_bits` is nameable here.
+pub v2_body-false-of-no-tree : (info whole : Value) (name : List ℕ) (ps : ℕ) →
+    tree_files_of FUEL info ≡ None → v2_body info whole name ps ≡ false
+unfolding v2_body
+v2_body-false-of-no-tree info whole name ps h = grind (h)
+
+pub v2_body-false-of-nil-tree : (info whole : Value) (name : List ℕ) (ps : ℕ) (fs : List SpecFile) →
+    tree_files_of FUEL info ≡ Some fs → nilp fs ≡ true → v2_body info whole name ps ≡ false
+unfolding v2_body
+v2_body-false-of-nil-tree info whole name ps fs h e = grind (h, e)
+
+pub tree_root_of-none-of-len-ne : (info : Value) (fs : List SpecFile) →
+    tree_files_of FUEL info ≡ Some fs → eqb (length fs) 1 ≡ false → tree_root_of info ≡ None
+unfolding tree_root_of
+tree_root_of-none-of-len-ne info fs h ne = grind (h, ne)
+
+-- `addr_end`'s `None` arm (`src/lib.rt:888` `if ps != 0 && first > U64_MAX / ps { return None }`) asks that
+-- the fold be past `U64_MAX`. That is a fact about `end_go`, not about the loop: one `ps` past the quotient
+-- crosses the maximum, because `ps * (U64_MAX / ps) + U64_MAX % ps ≡ U64_MAX` (`div-add-mod`,
+-- `antt/.../NatDiv.antt:197`) with the remainder below `ps`, and `lt-div-mul-add`
+-- (`NatLemmas.antt:1145`) is that statement with the hypothesis `0 < ps` already discharged. Once `end` is
+-- past the maximum the fold stays past it: a later non-empty file multiplies a `first` that has only grown.
+-- pin: proved, uncited by design. The row says this is not the shape its ask has: `error:
+-- `end_go-over-of-guard` was not used so far: list it with the arguments that you mean, or list another
+-- lemma` (j460-dev). The ask is the loop's, whose `first` is the accumulator, so the statement the row can
+-- read is the prefix form over `addr_end (pre ++ [ f ] ++ post) ps`; it follows from `addr_end-lower` and
+-- `mul-over-of-guard` in one line and is written out in this job's report. Cited when that form is tried.
+pub mul-over-of-guard : (first ps : ℕ) → zero < ps → U64_MAX / ps < first → U64_MAX < first * ps
+mul-over-of-guard first ps hps h = grind (lt-div-mul-add, div-add-mod, mod-lt, hps, h)
+
+pub end_go-over-stay : (fs : List SpecFile) (ps first end : ℕ) →
+    zero < ps → U64_MAX / ps < first → U64_MAX < end → U64_MAX < end_go fs ps first end
+unfolding end_go
+end_go-over-stay [] ps first end hps h he = he
+end_go-over-stay (g ∷ gs) ps first end hps h he =
+  let h2 : U64_MAX / ps < first + ceil_div (spec_length g) ps = grind (h, le_trans) in
+  let he2 : U64_MAX <
+      cond (ltb zero (spec_length g)) (first * ps + spec_length g) end =
+    grind (h, he, ltb-eq-true_iff, mul-over-of-guard first ps hps h) in
+  end_go-over-stay gs ps (first + ceil_div (spec_length g) ps)
+    (cond (ltb zero (spec_length g)) (first * ps + spec_length g) end) hps h2 he2
+
+pub end_go-over-of-guard : (f : SpecFile) (fs : List SpecFile) (ps first end : ℕ) →
+    zero < ps → U64_MAX / ps < first → zero < spec_length f →
+    U64_MAX < end_go (f ∷ fs) ps first end
+unfolding end_go
+end_go-over-of-guard f fs ps first end hps h hf =
+  end_go-over-stay fs ps (first + ceil_div (spec_length f) ps)
+    (cond (ltb zero (spec_length f)) (first * ps + spec_length f) end) hps
+    (grind (h, le_trans))
+    (grind (hf, ltb-eq-true_iff, mul-over-of-guard first ps hps h))
 
 -- Group B: the invariant obligation `addr_end` printed for itself (`goal loop-i-preserved, line 877`,
 -- j283-FINAL.log). The turn's own witnesses: `i.result ≡ i + 1`, the row it read at `element-fs`, and
