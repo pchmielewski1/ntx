@@ -76,11 +76,15 @@ from Rattle.ntx_torrent_meta.contracts use
 -- Rattle.ntx_torrent_meta.crate.contracts use X-ensures-as-written)". Importing the contract record is legal
 -- and different from putting its name on an `unfolding` line, which does nothing.
 from Rattle.ntx_torrent_meta.crate.contracts use
-    K_PIECES-value, K_PIECE_LAYERS-value, has_layer_root-ensures-as-written, hybrid_ok-ensures-as-written, layers_ok-ensures-as-written,
+    K_NAME-value, K_PIECES-value, K_PIECE_LAYERS-value, has_layer_root-ensures-as-written, hybrid_ok-ensures-as-written, layers_ok-ensures-as-written,
     path_is_padding-ensures-as-written, props_rows_ok-ensures-as-written, tables_agree-ensures-as-written,
 
 from Rattle.alloc.crate.declarations use alloc-Global-Value, vec-Vec-Value
 from Rattle.ntx_bencode.contracts use Value-Value
+from Rattle.ntx_bencode.types use Value-Dict-pair-list-back, Value-Dict-pair-list-cons,
+    Value-Dict-pair-list-view, Value-Dict-pair-make
+from Rattle.ntx_bencode.specs use entries_view
+from Rattle.core.contracts use cmp-impl-PartialEq-for-A-2-members, cmp-scalars-impl-PartialEq-for-u8-members
 from RattleGenerated.Prelude use usize_bits
 from RattleTyping.Ranges use length_in
 from Rattle.ntx_torrent_meta.types use FileMeta, TorrentMeta
@@ -999,6 +1003,24 @@ pub v1_entries_kept-app : (xs ys : List Value) →
 unfolding v1_entries_kept is_padding_entry
 v1_entries_kept-app [] ys = grind
 v1_entries_kept-app (x ∷ xs) ys = grind (v1_entries_kept-app xs ys)
+
+-- One entry that is not a file makes the whole table `None`, wherever in the list it sits: `specs`
+-- folds the list through `v1_entry` and stops at the first `None` (`specs/Lib.antt:394-397`), so an
+-- entry's own refusal is enough and no entry before it has to be known. Both are inductions, which is
+-- why they are written out (`errors.md:27`: `grind` does no induction); the cons case is the fold's own
+-- clause with the hypothesis in the second half.
+pub v1_entries-none-of : (x : Value) (rest : List Value) → v1_entry x ≡ None →
+    v1_entries (x ∷ rest) ≡ None
+unfolding v1_entries
+v1_entries-none-of x rest h = grind (h)
+
+pub v1_entries-none-at : (pre : List Value) (x : Value) (post : List Value) → v1_entry x ≡ None →
+    v1_entries (pre ++ x ∷ post) ≡ None
+unfolding v1_entries
+v1_entries-none-at [] x post h = v1_entries-none-of x post h
+v1_entries-none-at (p ∷ pre) x post h =
+  let ih : v1_entries (pre ++ x ∷ post) ≡ None = v1_entries-none-at pre x post h in
+  grind (ih, v1_entries-none-of x post h)
 
 pub got-at : (A : Type 0) (xs : List A) (d : A) (at : ℕ) → at < length xs →
     get_elem? xs at ≡ Some (get_or xs at d)
@@ -2561,6 +2583,89 @@ path_ok-returns known =
 -- default_tactic by an accident of an open lemma's shape; each is now the declaration the checker
 -- itself prints for this function (`goal returns, line 353`), so the obligation is a named,
 -- checkable fact instead of an absence. First attempt cites only the arm's own record.
+-- Two fold facts `grind` cannot reach on its own because both are inductions: `errors.md:27` says a
+-- `grind found no proof` here means the tactic does no induction, and the fix is cases plus a
+-- recursive call. The recursion is already proved above (`rows_go-app`, `every_child_ok-app`), so each
+-- fact below is that induction re-used at one position: the row that fails decides the whole fold.
+--
+-- One row whose walk is `None` makes the directory's walk `None`, whatever the rows before it answered
+-- -- `specs.rows_go_join` (`specs/Lib.antt:611-613`) refuses as soon as either half is `None`, which is
+-- what `walk_into`'s refusal of a child (`src/lib.rt:757`) has to mean for `specs.walk`.
+pub rows_go-none-at : (fuel : ℕ) (pre : List (List ℕ × Value)) (kv : List ℕ × Value)
+    (post : List (List ℕ × Value)) (prefix : List (List ℕ)) →
+    rows_go fuel (kv ∷ post) prefix ≡ None →
+      rows_go fuel (pre ++ kv ∷ post) prefix ≡ None
+unfolding rows_go rows_go_join
+rows_go-none-at fuel [] kv post prefix h = h
+rows_go-none-at fuel (p ∷ pre) kv post prefix h =
+  -- Induction on the prefix. The nil case is the premise itself. The cons case is `rows_go`'s own
+  -- clause: a step over `p` joined to the walk of the rest, and `rows_go_join`'s second `None` clause
+  -- (`specs/Lib.antt:612`) answers `None` as soon as the rest does, which is the hypothesis below.
+  let ih : rows_go fuel (pre ++ kv ∷ post) prefix ≡ None = rows_go-none-at fuel pre kv post prefix h in
+  grind (ih, h)
+
+-- The row at the head of a directory's rows decides the whole walk when its own child refuses: the
+-- head is one `rows_go_join` step, whose first half is the child's answer (`specs/Lib.antt:611`, and the
+-- two fuel shapes of `specs.rows_go`, which is why the fuel is matched rather than left a variable --
+-- `rows_go-app`'s comment above says the same). The row after the head never has to be known.
+pub rows_go-none-head : (fuel : ℕ) (k : List ℕ) (v : Value)
+    (rest : List (List ℕ × Value)) (prefix : List (List ℕ)) →
+    walk_child (fuel - 1) v (clean_key k ∷ prefix) ≡ None →
+      rows_go fuel ((k , v) ∷ rest) prefix ≡ None
+unfolding rows_go rows_go_join walk_child walk_child_zero clean_key
+rows_go-none-head zero k v rest prefix h = grind (h, append-nil-right, with_lists)
+rows_go-none-head (suc fuel) k v rest prefix h = grind (h, append-nil-right, with_lists)
+
+-- One row whose key is refused makes the directory's rows refused, whatever the rows before it answered
+-- -- the same shape for `specs.every_child_ok` (`specs/Lib.antt:532-538`, whose `cond (key_ok k)` arm
+-- answers `false` outright), which is what `dir_ok`'s `!key_ok(...)` (`src/lib.rt:616`) has to mean for
+-- `specs.dir_ok`.
+pub every_child_ok-false-at : (fuel : ℕ) (pre : List (List ℕ × Value)) (k : List ℕ) (v : Value)
+    (post : List (List ℕ × Value)) → key_ok k ≡ false →
+      every_child_ok fuel (pre ++ (k , v) ∷ post) ≡ false
+unfolding every_child_ok key_ok
+every_child_ok-false-at fuel pre k v post hk =
+  rw (every_child_ok-app fuel pre ((k , v) ∷ post), every_child_ok-app fuel [ (k , v) ] post)
+    (grind (hk, every_child_ok, key_ok, cond, has_byte))
+-- The same for the other half of `dir_ok`'s test (src/lib.rt:616 `!key_ok(...) || !child_ok(...)`):
+-- one row whose child is refused kills the fold, and no premise about the rows before it is needed --
+-- if they were already refused the answer is `false` anyway, and if they were not, the head's
+-- `cond (key_ok k)` arm is reached and its `&&` fails. The child is asked at `tree_child_ok (fuel - 1)`,
+-- which is `child_ok_zero` at `fuel = 0` and `tree_child_ok n` at `fuel = suc n`, the two ways
+-- `specs.every_child_ok` asks (`specs/Lib.antt:532-538`).
+pub every_child_ok-false-child-at : (fuel : ℕ) (pre : List (List ℕ × Value)) (k : List ℕ)
+    (v : Value) (post : List (List ℕ × Value)) → tree_child_ok (fuel - 1) v ≡ false →
+      every_child_ok fuel (pre ++ (k , v) ∷ post) ≡ false
+unfolding every_child_ok key_ok tree_child_ok
+every_child_ok-false-child-at zero pre k v post hc =
+  rw (every_child_ok-app zero pre ((k , v) ∷ post), every_child_ok-app zero [ (k , v) ] post)
+    (grind (hc, every_child_ok, key_ok, child_ok_zero, tree_child_ok, cond))
+every_child_ok-false-child-at (suc fuel) pre k v post hc =
+  rw (every_child_ok-app (suc fuel) pre ((k , v) ∷ post),
+      every_child_ok-app (suc fuel) [ (k , v) ] post)
+    (grind (hc, every_child_ok, key_ok, tree_child_ok, cond))
+-- The rows of a dictionary written the way the code writes them (`dict_of`), read back as the list they
+-- came from. `get_rows` (specs/Lib.antt:258-259, which is `entries_of`) is where `dir_ok` reads a
+-- dictionary's rows, and `entries_view` is a `-view` over the owning `-back` representation, so reading
+-- it back is an induction and `grind` does none (`errors.md:27`): the clauses below are cases plus the
+-- recursive call. The shape is copied from `crates/ntx_bencode/proofs/Lib.antt:440-446`, whose own
+-- `entries_of-Dict` cannot be imported -- `error: module `Rattle.ntx_bencode.proofs`: not found: … is
+-- no child of the module that writes it and no module that a `use` line of it brings` (j422-dev). A
+-- dependency crate's proofs are not nameable from here; that is a partner capability, not a gap here.
+pub entries_view-dict_of : (xs : List (List ℕ × Value)) → entries_view (dict_of xs) ≡ xs
+unfolding entries_view
+entries_view-dict_of [] = refl
+entries_view-dict_of (p ∷ xs) =
+  let ih : entries_view (dict_of xs) ≡ xs = entries_view-dict_of xs in
+  grind (dict_of, entries_view, Value-Dict-pair-list-back, Value-Dict-pair-list-view,
+    Value-Dict-pair-list-cons, Value-Dict-pair-make, ih) steps 12800000
+
+pub get_rows-Dict-back : (xs : List (List ℕ × Value)) → get_rows (Dict (dict_of xs)) ≡ xs
+unfolding get_rows entries_of
+get_rows-Dict-back xs = entries_view-dict_of xs
+
+
+
 pub v1_entry-returns {𝓁} : v1_entry-returns-goal {𝓁}
 unfolding v1_entry path_bytes v1_path_ok opt_file_eqb file_eqb
 v1_entry-returns known =
@@ -2585,6 +2690,17 @@ v1_entries-returns-in-None known =
   -- the record's own `i`, not a function of an index. The bare citation is the only form there is, and the
   -- refusal's "nor every instance of a hypothesis that holds for all values of a variable" is not this row's
   -- way in -- the row is the `file_metas_of … ++ …` congruence MISSING-FACT recorded below.
+  -- The element the loop refused: `match v1_entry(&xs[i]) { None => return None, ... }`
+  -- (`src/lib.rt:374-375`), so the arm's record says that entry is not a file, and `xs` is the prefix,
+  -- that entry, and the rest (`take-append-drop` and `drop_next`, as in `walk_into`'s row above).
+  let e : Value = get_or xs i (Bytes []) in
+  let ne : v1_entry e ≡ None =
+    grind (known, known.in-None, known.v1_entry, known.v1_entry.ensures.value, known.not-then-kept,
+      at, v1_entry) in
+  let tail : xs ≡ take i xs ++ e ∷ drop (i + 1) xs =
+    sym (take-append-drop i xs) ∙ ap (λ k. take i xs ++ k) (drop_next xs i at) in
+  let kill : v1_entries xs ≡ None =
+    rw (tail) (v1_entries-none-at (take i xs) e (drop (i + 1) xs) ne) in
   grind (known, known.loop-i.invariant, at, step, known.in-None, known.not-then-kept,
     known.new-out.ensures.value, known.v1_entry.ensures.value, v1_entries-app,
     v1_entries_kept-app)
@@ -2651,12 +2767,23 @@ layers_ok-returns-then-not-layer_row_ok known =
 -- paths_eq (`goal returns-then-not-eq, line 1042`) is named in the file, not in an absence.
 pub paths_eq-returns-then-not-eq {𝓁} : paths_eq-returns-then-not-eq-goal {𝓁}
 paths_eq-returns-then-not-eq known = grind (known, paths_eqb-of-true)
-  -- pin (Job 33, j407-dev): the arm's pair comparison is the target's `PartialEq` instance
-  -- (`cmp-impl-PartialEq-for-A-2-members ... .eq`, j407 model `known.eq.result = false`), not
-  -- `list_eq eqb`; `paths_eqb-of-true` alone cannot see the hit. This is the disclosed free-class
-  -- `eq`/`lookup` partner ask, the same wall as `layers_ok-returns-then-not-layer_row_ok`. The
-  -- spec-side facts it would cite are green: `paths_eqb-of-true` (specs/Lib.antt:286-289), and the
-  -- length test is `paths_eqb-len-ne`. Nothing here is an axiom.
+  -- pin (Job 34): the `errors.md:39` class, applied faithfully, refused twice, quoted rather than
+  -- retried. (1) Its two files: `specs/Impls.antt` with `abbrev pub impl-PartialEq-for-A-eq : List ℕ →
+  -- List ℕ → Bool` as `list_eq eqb xs ys` plus a re-export of the checker's own generated names, and
+  -- `proofs/Impls.antt` with `pub impl-PartialEq-for-A-laws : cmp.IsPartialEquivalence …` -- the
+  -- checker refused the spec file outright: `error: no written impl leaves out
+  -- `impl-PartialEq-for-A-eq`` at `specs/Impls.antt:1:1` (j410-dev). The mechanism describes an impl the
+  -- crate *writes*; `src/lib.rt` has no `impl` block, the element's `PartialEq` is the derived instance
+  -- the toolchain generates for `Vec<u8>`, so this crate has no impl for that file to describe. Both
+  -- files were deleted. (2) The one variant: import the paste hint's two names into `proofs/Lib.antt`
+  -- and state the bridge inline, `cmp-impl-PartialEq-for-A-2-members ℕ
+  -- (cmp-scalars-impl-PartialEq-for-u8-members {𝓁}).eq x y ≡ list_eq eqb x y` -- refused `expected type
+  -- `cmp-PartialEq-Members {?ℓ0} ℕ`, but this has type `ℕ → ℕ → Bool`` (j423-dev): the generated
+  -- dictionary's argument shape is not the one the printed term suggests, and the table documents no
+  -- form for it. What the row still needs is the same disclosed ask as `layers_ok-returns-then-not-
+  -- layer_row_ok`: the free-class `eq` instance, nameable and lawed. The spec-side facts it would cite
+  -- are green and cited nowhere else than here: `paths_eqb-of-true` (specs/Lib.antt:286-289) and the
+  -- length test `paths_eqb-len-ne`. Nothing above is an axiom.
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- `files_eq` and `file_eq` are DELETED (src/lib.rt, 2026-12-27): private, never called from any crate, and
@@ -2952,7 +3079,20 @@ v1_body-returns known =
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- v2_body (`goal returns-else-tree_files, line 1395`) is named in the file, not in an absence.
 pub v2_body-returns-else-tree_files {𝓁} : v2_body-returns-else-tree_files-goal {𝓁}
-v2_body-returns-else-tree_files known = grind (known)
+v2_body-returns-else-tree_files known =
+ grind (known)
+  -- pin (Job 44): the depth class, probed three ways, none closed. `steps 12800000` moves the refusal
+  -- from `grind stopped at its own limit of depth` to `prove a part of the goal as a lemma of its own,
+  -- with fewer hypotheses in reach` (j441-dev) -- so the search is not the wall, the hypothesis set is,
+  -- and this row's goal is the whole `*-ensures-as-written` for one answer, which is several facts at
+  -- once. `grind only (...)` over the row's own records and the two spec constants reads no others and
+  -- still stops at the depth limit (j440/j441-dev); so does `grind only` restricted to `known.args,
+  -- known.this-call, known.requires, known.target, known.wide_words`. What the message asks for is one
+  -- conjunct per lemma, which needs the record's field names -- `record { zzz = refl }` under the
+  -- ascription cannot get them, `error: `v2_body-ensures-as-written` is not in scope: add `from
+  -- Rattle.ntx_torrent_meta.crate.contracts use v2_body-ensures-as-written`` (j438-dev), and the
+  -- ascription's `option-Option-make-None`/`ListOf` are not in scope either. Left as the checker's own
+  -- first tactic; the split is the next thing to try, not another citation list.
 
 -- Group B: the open goal `v2_body` printed for itself (`goal returns-then-not-has_key, line 1471`).
 -- Group B: the open goals `v2_body` printed for itself (`goal returns-in-None, line 1464`,
@@ -3022,7 +3162,30 @@ v2_body-returns-then-not-has_key known =
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- validate (`goal returns-clause-some, line 1482`) is named in the file, not in an absence.
 pub validate-returns-clause-some {𝓁} : validate-returns-clause-some-goal {𝓁}
-validate-returns-clause-some known = grind (known)
+validate-returns-clause-some known =
+  -- The two keys the code reaches for are its own constants, and the spec's `name_of` and `pieces_of`
+  -- ask for theirs: as one equation each they land in the same class of `grind`'s congruence closure,
+  -- which is what the model needed to separate `name_of info` from the struct's `name` (j441-dev, where
+  -- `get_bytes info (K_NAME-value {𝓁}).now` and `known.dict_bytes-name.result` already agreed and the
+  -- spec side still did not). The shape is `v2_body`'s `kp` above.
+  let kn : (K_NAME-value {𝓁}).now ≡ k_name = refl in
+  grind (known, known.at-cast-result, kn, known.dict_bytes-name.ensures.value,
+    known.dict_bytes.ensures.value, known.dict_bytes-2.ensures.value, known.acceptable.ensures.value,
+    known.private_flag.ensures.value, known.tree_root.ensures.value, known.webseeds.ensures.value,
+    known.files_of-files.ensures.value, known.in-Some.is, known.in-Some-files_of.is,
+    known.in-Some-piece_length.is, known.as_slice.ensures.value,
+    get-lookup, name_of)
+  -- pin (Job 44): refused, quoted not retried. The wall is not the keys -- with `kn` in, the code's
+  -- `get_bytes info (K_NAME-value {𝓁}).now` and `known.dict_bytes-name.result` sit in the same class and
+  -- the spec side still separates: the model keeps `get info (K_NAME-value {𝓁}).now` = `Some x''`
+  -- unexpanded, so `get_bytes`'s `elim` on it (`specs/Lib.antt:231-232`) answers for free, and the two
+  -- things it must not disagree on do (`name_of info` against the struct's `name`, j443-dev). Unexpanding
+  -- that `get` means unfolding `lookup (entries_of (Dict field-0))`, i.e. an induction over the
+  -- dictionary's own `Value-Dict-pair-list`, which needs `entries_view`'s round trip at a list no record
+  -- says anything about; `get_rows-Dict-back` above only answers a list given as `dict_of xs`. The same
+  -- refusal names the frozen target atoms (`2 ^ this_target.target.are_powers.0/1`) and `110 ∷ []`.
+  -- `unfolding` does not help here: `v1_body-returns`, which has `unfolding ... name_of name_or`, is
+  -- refused by the same `get info k_length` (j441-dev).
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- leaf_file (`goal in_bounds-prefix, line 659`) is named in the file, not in an absence.
@@ -3040,7 +3203,20 @@ walk_child_into-overflow_sub-result known = grind
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- tree_root (`goal returns-then-len-ne1, line 771`) is named in the file, not in an absence.
 pub tree_root-returns-then-len-ne1 {𝓁} : tree_root-returns-then-len-ne1-goal {𝓁}
-tree_root-returns-then-len-ne1 known = grind (known)
+tree_root-returns-then-len-ne1 known =
+ grind (known)
+  -- pin (Job 44): the depth class, probed three ways, none closed. `steps 12800000` moves the refusal
+  -- from `grind stopped at its own limit of depth` to `prove a part of the goal as a lemma of its own,
+  -- with fewer hypotheses in reach` (j441-dev) -- so the search is not the wall, the hypothesis set is,
+  -- and this row's goal is the whole `*-ensures-as-written` for one answer, which is several facts at
+  -- once. `grind only (...)` over the row's own records and the two spec constants reads no others and
+  -- still stops at the depth limit (j440/j441-dev); so does `grind only` restricted to `known.args,
+  -- known.this-call, known.requires, known.target, known.wide_words`. What the message asks for is one
+  -- conjunct per lemma, which needs the record's field names -- `record { zzz = refl }` under the
+  -- ascription cannot get them, `error: `v2_body-ensures-as-written` is not in scope: add `from
+  -- Rattle.ntx_torrent_meta.crate.contracts use v2_body-ensures-as-written`` (j438-dev), and the
+  -- ascription's `option-Option-make-None`/`ListOf` are not in scope either. Left as the checker's own
+  -- first tactic; the split is the next thing to try, not another citation list.
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- addr_end (`goal returns-then-first-ps, line 855`) is named in the file, not in an absence.
@@ -3163,11 +3339,74 @@ has_layer_root-loop-i-preserved known =
 
 -- dir_ok-returns-then-not-child_ok is the obligation the checker prints for this function (`goal goal ..., 616`).
 pub dir_ok-returns-then-not-child_ok {𝓁} : dir_ok-returns-then-not-child_ok-goal {𝓁}
-dir_ok-returns-then-not-child_ok known = grind (known)
+unfolding dir_ok every_child_ok is_dict nilp get_rows
+dir_ok-returns-then-not-child_ok known =
+  let i = known.loop-i.i in
+  let rows = known.deref.result.now in
+  let e : List ℕ × Value = known.element-value.value in
+  let tail : rows ≡ take i rows ++ ( e.0 , e.1 ) ∷ drop (i + 1) rows =
+    sym (take-append-drop i rows)
+      ∙ ap (λ x. take i rows ++ x) (drop_next rows i known.element-value.is) in
+  -- The arm is `!key_ok(...) || !child_ok(...)` (src/lib.rt:616), so the evidence is the code's own
+  -- `if` witness, an `Either` in `after-if-not-key_ok-2.branch`: `grind` will not split it (a model with
+  -- `known.key_ok.result = true` survived every one-sided attempt, j414/j415-dev), and each side needs a
+  -- different fold fact -- the key's own refusal above, or the child's, whose contract is this loop's
+  -- `tree_child_ok` at the fuel `child_ok` was called with (`dir_ok-loop-i-preserved` says the same).
+  let kill : every_child_ok known.f.result rows ≡ false =
+    elim known.after-if-not-key_ok-2.branch
+      [ inl b ↦
+          rw (tail)
+            (every_child_ok-false-at known.f.result (take i rows) e.0 e.1 (drop (i + 1) rows)
+              (grind (b, known, known.key_ok, known.as_slice)))
+      | inr b ↦
+          rw (tail)
+            (every_child_ok-false-child-at known.f.result (take i rows) e.0 e.1
+              (drop (i + 1) rows)
+              (grind (b, known, known.key_ok, known.as_slice, tree_child_ok))) ] in
+  let rows-is : get_rows known.args.v.now ≡ known.in-Dict.field-0 =
+    grind (known, known.deref.ensures.value, get_rows-Dict-back, dict_of, entries_of, get_rows,
+      Value-Dict-pair-make, with_lists) in
+  grind (known, kill, rows-is, known.f, known.deref, known.deref.ensures.value, known.in-Dict,
+    known.is_empty, known.len,
+    known.loop-i.invariant, dir_ok, every_child_ok, key_ok, is_dict, get_rows, nilp,
+    get_list-view, list-view-back, Value-Dict-pair-make, with_lists)
 
 -- walk_into-returns-then-not-walk_child_into is the obligation the checker prints for this function (`goal goal ..., 757`).
 pub walk_into-returns-then-not-walk_child_into {𝓁} : walk_into-returns-then-not-walk_child_into-goal {𝓁}
-walk_into-returns-then-not-walk_child_into known = grind (known)
+-- `walk`'s two clauses (`specs/Lib.antt:619-620`) and the fold it turns a dictionary into: the goal
+-- is `walk fuel (Some v) prefix ≡ None`, and the only way `grind` can use `kill` is by reaching the
+-- `rows_go` underneath the `cond (is_dict w)`.
+unfolding walk rows_go is_dict get_rows
+walk_into-returns-then-not-walk_child_into known =
+  let i = known.loop-i.i in
+  let rows = known.deref-2.result.now in
+  let e : List ℕ × Value = known.element-value-2.value in
+  -- The child's refusal, at the fuel and prefix the call was actually handed: `child_fuel` is
+  -- `if f == 0 { 0 } else { f - 1 }` (src/lib.rt:754), a different term from `f`, so the fact is taken
+  -- from the call record first and only then moved onto the fold's own step.
+  let none : walk_child (known.f.result - 1) e.1 (clean_key e.0 ∷ known.args.prefix.now) ≡ None =
+    grind (known, known.if-not-walk_child_into, known.walk_child_into.ensures.value.1,
+      known.walk_child_into, known.if-f-eq0, known.new_path-here, known.as_slice-2, walk_child,
+      walk_child_zero, clean_key, with_lists) in
+  let one : rows_go known.f.result (( e.0 , e.1 ) ∷ drop (i + 1) rows) known.args.prefix.now ≡ None =
+    rows_go-none-head known.f.result e.0 e.1 (drop (i + 1) rows) known.args.prefix.now none in
+  let tail : rows ≡ take i rows ++ ( e.0 , e.1 ) ∷ drop (i + 1) rows =
+    sym (take-append-drop i rows)
+      ∙ ap (λ x. take i rows ++ x) (drop_next rows i known.element-value-2.is) in
+  let kill : rows_go known.f.result rows known.args.prefix.now ≡ None =
+    rw (tail)
+      (rows_go-none-at known.f.result (take i rows) ( e.0 , e.1 ) (drop (i + 1) rows)
+        known.args.prefix.now one) in
+  -- The rows the fold walks are the dictionary's own rows, and the fuel it walks them at is `f`, which
+  -- is `fuel - 1` (`src/lib.rt:753`). Both are how the code reads them, and `grind` cannot see either
+  -- without the equation: it left `rows_go known.f.result ...` and the `take`/`drop` split of
+  -- `known.deref-2.result.now` unexpanded (j429-dev).
+  let rows-is : get_rows known.args.v.now ≡ rows =
+    grind (known, known.deref-2.ensures.value, get_rows-Dict-back, dict_of, entries_of, get_rows,
+      Value-Dict-pair-make, with_lists) in
+  grind (known, kill, rows-is, known.f, known.deref-2, known.deref-2.ensures.value, known.in-Dict,
+    known.if-f-eq0, walk, rows_go, cond, is_dict, get_rows, get_rows-Dict-back, dict_of, entries_of,
+    Value-Dict-pair-make, with_lists)
 
 -- leaf_file-loop-i-preserved is the obligation the checker prints for this function (`goal goal ..., 666`).
 pub leaf_file-loop-i-preserved {𝓁} : leaf_file-loop-i-preserved-goal {𝓁}
@@ -3583,12 +3822,29 @@ align_ok-overflow_add-off known = grind (known)
 -- v1_body-returns-then-n_hashes-ceil_div is the obligation the checker prints for this function (`goal returns-then-n_hashes-ceil_div, line 1406`);
 -- the name and type are the checker's paste text, unchanged.
 pub v1_body-returns-then-n_hashes-ceil_div {𝓁} : v1_body-returns-then-n_hashes-ceil_div-goal {𝓁}
-v1_body-returns-then-n_hashes-ceil_div known = grind (known)
+v1_body-returns-then-n_hashes-ceil_div known =
+  grind (known, known.if-n_hashes-ceil_div.is, known.n_hashes.ensures.value,
+    known.ceil_div.ensures.value, known.in-Some-sum_lengths.is, known.sum_lengths-total.ensures.value,
+    known.in-Some-v1_table.is, known.v1_table-fs.ensures.value, known.dict_bytes.ensures.value,
+    known.match-dict_bytes, known.is_empty.ensures.value, known.if-is_empty.is, get-lookup)
 
 -- v2_body-returns-then-is_empty is the obligation the checker prints for this function (`goal returns-then-is_empty, line 1424`);
 -- the name and type are the checker's paste text, unchanged.
 pub v2_body-returns-then-is_empty {𝓁} : v2_body-returns-then-is_empty-goal {𝓁}
-v2_body-returns-then-is_empty known = grind (known)
+v2_body-returns-then-is_empty known =
+ grind (known)
+  -- pin (Job 44): the depth class, probed three ways, none closed. `steps 12800000` moves the refusal
+  -- from `grind stopped at its own limit of depth` to `prove a part of the goal as a lemma of its own,
+  -- with fewer hypotheses in reach` (j441-dev) -- so the search is not the wall, the hypothesis set is,
+  -- and this row's goal is the whole `*-ensures-as-written` for one answer, which is several facts at
+  -- once. `grind only (...)` over the row's own records and the two spec constants reads no others and
+  -- still stops at the depth limit (j440/j441-dev); so does `grind only` restricted to `known.args,
+  -- known.this-call, known.requires, known.target, known.wide_words`. What the message asks for is one
+  -- conjunct per lemma, which needs the record's field names -- `record { zzz = refl }` under the
+  -- ascription cannot get them, `error: `v2_body-ensures-as-written` is not in scope: add `from
+  -- Rattle.ntx_torrent_meta.crate.contracts use v2_body-ensures-as-written`` (j438-dev), and the
+  -- ascription's `option-Option-make-None`/`ListOf` are not in scope either. Left as the checker's own
+  -- first tactic; the split is the next thing to try, not another citation list.
 
 pub ruleset default_tactic =
   (auto, with_elements, with_lists, with_powers, take-zero, drop-length-nil, append-nil-right,
