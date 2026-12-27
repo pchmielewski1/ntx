@@ -1079,48 +1079,17 @@ fn paths_eq(a: &[Vec<u8>], b: &[Vec<u8>]) -> bool
     true
 }
 
-/// Two files, component by component, length and §pieces root included. A root the two disagree about is a
-/// different file, whatever the lengths say.
-#[total]
-fn file_eq(a: &FileMeta, b: &FileMeta) -> bool
-    ensures { result ≡ specs.file_eqb2 a.now b.now }
-{
-    paths_eq(a.path.as_slice(), b.path.as_slice())
-        && a.length == b.length
-        && match (a.pieces_root, b.pieces_root) {
-            (None, None) => true,
-            (Some(x), Some(y)) => x.as_slice() == y.as_slice(),
-            _ => false,
-        }
-}
-
-/// Two file tables, in order. Order is part of the claim: §Upgrade Path says "the same data in the same
-/// order", and the tree walk and the v1 list both answer in their own document's order.
-#[total]
-fn files_eq(a: &[FileMeta], b: &[FileMeta]) -> bool
-    ensures { result ≡ specs.files_eqb2 a.now b.now }
-{
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if !file_eq(&a[i], &b[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
 /// Two file tables compared by path and length only, in order. This is what BEP 52 §Upgrade Path
 /// actually compares per row: src/core/ntx_torrent.c:417
 ///   `if (strcmp(paths[i], files[j].path) != 0 || lens[i] != files[j].len) { ok = 0; break; }`
 /// names the two fields and no third, and the C's own v1 row has no root to name (src/core/ntx_torrent.c:290-292
-/// fills `specs[i].path`, `.start` and `.len`). `files_eq` above compares the §pieces root too, which
-/// is right for tree against tree and impossible for a hybrid: BEP 3 has one hash per piece of the whole
-/// torrent, not one root per file, so `v1_entry` (specs/Lib.antt:377) always leaves that field `None`. See
-/// `tables_agree` below, the only caller.
+/// fills `specs[i].path`, `.start` and `.len`). A §pieces root is deliberately not compared: BEP 3 has one
+/// hash per piece of the whole torrent, not one root per file, so `v1_entry` (specs/Lib.antt:377) always
+/// leaves that field `None`. (This function used to have a companion `files_eq`, which compared the root too
+/// and was never called by anything: no caller in any crate. Deleted 2026-12-27 along with the
+/// `file_eqb2`/`files_eqb2` spec abbrevs and their rows; the C's only file-table comparison is path and
+/// length, `src/core/ntx_torrent.c:417`, and its v1 row carries no root, `:290-292`. See `tables_agree`
+/// below, the only caller of this one.)
 #[total]
 fn rows_eq(a: &[FileMeta], b: &[FileMeta]) -> bool
     ensures { result ≡ specs.rows_eqb (specs.file_metas_of a.now) (specs.file_metas_of b.now) }
@@ -1174,7 +1143,9 @@ fn specs_side_padding(cs: &[Vec<u8>]) -> bool
 }
 
 /// The two tables agreeing, BEP 47's padding aside. mirrors the first half of tt_hybrid_layout_ok
-/// (src/core/ntx_torrent.c:362-434).
+/// (src/core/ntx_torrent.c:362-434): that function's only comparison of the two tables is
+/// `:417` `if (strcmp(paths[i], files[j].path) != 0 || lens[i] != files[j].len) { ok = 0; break; }` -- path
+/// and length, which is what `rows_eq` below carries.
 #[total]
 fn tables_agree(info: &Value, name: &[u8], fs: &[FileMeta]) -> bool
     ensures { result ≡ specs.tables_agree info.now name.now (specs.file_metas_of fs.now) }
@@ -1187,7 +1158,15 @@ fn tables_agree(info: &Value, name: &[u8], fs: &[FileMeta]) -> bool
 
 /// BEP 47's "For all files except the first file the following must hold: If (sum of the length of all files
 /// preceeding this file % piece length) != 0 then ... padding must be inserted", said of the v1 table, whose
-/// padding files are the ones §Upgrade Path requires. mirrors the alignment half of tt_hybrid_layout_ok.
+/// padding files are the ones §Upgrade Path requires. The rule is **BEP 47's, not a port**: the C never
+/// checks alignment. `tt_hybrid_layout_ok` (src/core/ntx_torrent.c:362-434) compares path and length only
+/// (`:417`) and skips padding rows through `pads[i]` (`:398`, set from `tt_v1_is_padding`, tested at `:415`),
+/// and `grep -rn "% *ps\b|off %" src/core/` is empty -- every `align` in that directory is a comment about
+/// per-file piece alignment in the store (`ntx_torrent.h:128`, `ntx_pieceblk.c:35`), not a check. What does
+/// have C legs is this function's *overflow* refusal, which is where the `off` guard below comes from
+/// (`ntx_torrent.c:286`, same shape at `ntx_store.c:265`). Corrected 2026-12-27 against the C after a
+/// C-fidelity audit: the ledger here had it the other way round, calling the alignment rule a port and the
+/// wrap refusal ungrounded.
 #[total]
 fn align_ok(files: &[Value], ps: u64) -> bool
     requires { 0 < ps }

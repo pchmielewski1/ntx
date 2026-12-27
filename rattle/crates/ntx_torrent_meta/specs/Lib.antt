@@ -1103,19 +1103,9 @@ opt_files_eqb None None = true
 opt_files_eqb (Some xs) (Some fm) = files_meta_eqb xs fm
 opt_files_eqb _ _ = false
 
--- Two files the code built, component by component, length and §pieces root included. This is what BEP 52
--- §Upgrade Path's "the content (file names, order, piece alignment) is identical" turns into once each side
--- has been read: `file_eqb` with one side turned into the spec's own shape.
-abbrev pub file_eqb2 : FileMeta → FileMeta → Bool
-file_eqb2 a b = file_eqb (a.path , a.length , a.pieces_root) b
-
 abbrev pub file_metas_of : List FileMeta → List SpecFile
 file_metas_of [] = []
 file_metas_of (fm ∷ rest) = (fm.path , fm.length , fm.pieces_root) ∷ file_metas_of rest
-
--- The same for two whole tables, in order: §Upgrade Path's "the same data in the same order".
-abbrev pub files_eqb2 : List FileMeta → List FileMeta → Bool
-files_eqb2 a b = files_meta_eqb (file_metas_of a) b
 
 -- A list the code is filling in, when the walk that would have filled it answered `None`.
 abbrev pub spec_files : Option (List SpecFile) → List SpecFile
