@@ -1829,28 +1829,34 @@ has_layer_root-returns-else-deref known =
                 known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
                 known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
                 take-all (List ℕ × Value), member_keys)
-        | Int x ↦ λ e1. λ known.
+        | Int x ↦ λ e1. λ kd.
               -- The dictionary the code matched and the list the loop invariant speaks about have to be named
               -- by one equation, over *this* arm's record: `member_of`'s `byte_rows (get_rows (the (get whole
               -- k_piece_layers)))` and the invariant's `byte_rows (take i rows)` are otherwise two terms, and
               -- `grind` will not case split the first -- it is exactly what it named.
-              let av : get_rows (the (get known.args.whole.now k_piece_layers)) ≡ known.in-Dict.field-0 =
-                grind (known.in-Some.is, known.in-Dict.is, known.dict_get-rows.ensures.value, known.deref-v.ensures.value,
-                  dict-view-back known.in-Dict.field-0) in
-              let br : byte_rows (get_rows (the (get known.args.whole.now k_piece_layers)))
-                  ≡ byte_rows known.in-Dict.field-0 = rw (av) refl in
-              let hv : get known.args.whole.now k_piece_layers
-                  ≡ Some (Dict (Value-Dict-pair-list-back known.in-Dict.field-0)) =
-                grind (known.in-Some.is, known.in-Dict.is, known.dict_get-rows.ensures.value,
-                  known.deref-v.ensures.value, dict-view-back known.in-Dict.field-0) in
+              let av : get_rows (the (get kd.args.whole.now k_piece_layers)) ≡ kd.in-Dict.field-0 =
+                grind (kd.in-Some.is, kd.in-Dict.is, kd.dict_get-rows.ensures.value, kd.deref-v.ensures.value,
+                  dict-view-back kd.in-Dict.field-0) in
+              let br : byte_rows (get_rows (the (get kd.args.whole.now k_piece_layers)))
+                  ≡ byte_rows kd.in-Dict.field-0 = rw (av) refl in
+              let hv : get kd.args.whole.now k_piece_layers
+                  ≡ Some (Dict (Value-Dict-pair-list-back kd.in-Dict.field-0)) =
+                grind (kd.in-Some.is, kd.in-Dict.is, kd.dict_get-rows.ensures.value,
+                  kd.deref-v.ensures.value, dict-view-back kd.in-Dict.field-0) in
               -- The loop stopped, so its prefix *is* the whole row list. Without this instance of
               -- `take-all` the invariant's `byte_rows (take i rows)` and `member_of-rows`'s
               -- `byte_rows rows` stay in different classes -- `grind` says it will not take an instance of a
               -- hypothesis that holds for all values of a variable.
-              grind (g0, e1, av, br, is_dict-Int x, is_dict-Dict known.in-Dict.field-0, member_of-not-dict known.args.whole.now (Int x) known.args.root.now (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, member_of-rows known.args.whole.now known.in-Dict.field-0
-                known.args.root.now hv, known, known.loop-i.invariant, known.deref-v.ensures.value,
-                known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
-                known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
+              -- Job 44 C, the probe the block asked for by name: this arm's binder is `kd`, not `known`, so the
+              --   definition's own record is in scope and the one equation the F-E note says is owed can be said --
+              --   the arm's `whole` and the outer record's `whole` are one Value, the loop having walked to a
+              --   second metainfo. Proved by `grind`, not `refl`: if it is not true it must fail as its own
+              --   obligation, and this row can only close by discharging it.
+              let wf : kd.args.whole.now ≡ known.args.whole.now = grind (kd, known) in
+              grind (wf, g0, e1, av, br, is_dict-Int x, is_dict-Dict kd.in-Dict.field-0, member_of-not-dict kd.args.whole.now (Int x) kd.args.root.now (grind (g0, e1)) (grind (e1)), rows_of-not-dict kd.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), kd.loop-i-test, member_of-rows kd.args.whole.now kd.in-Dict.field-0
+                kd.args.root.now hv, kd, kd.loop-i.invariant, kd.deref-v.ensures.value,
+                kd.dict_get-rows.ensures.value, kd.in-Some.is, kd.in_default-deref, kd.element-value,
+                kd.at-in_bounds-value, get_list_cases, dict-view-back kd.in-Dict.field-0,
                 -- F-E, attempts 1 and 2, both removed after measuring (each term set compared with
                 -- j214-LIBKG.log through gateparse; both targets back at 32/34 afterwards). (1) a
                 -- plain-variable `Dict (Value-Dict-pair-list-back rows) ≢ Int x` from `is_dict-Int` and
@@ -1930,18 +1936,24 @@ layers_ok-returns-else-deref known =
                 known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
                 known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
                 take-all (List ℕ × Value), member_keys, entries_ok, row_ok, layer_len_ok, every_big)
-        | Int x ↦ λ e1. λ known.
-              let av : layer_pairs known.args.whole.now ≡ byte_rows known.in-Dict.field-0 =
-                grind (known.in-Some.is, known.in-Dict.is, known.dict_get-rows.ensures.value,
-                  known.deref-v.ensures.value, dict-view-back known.in-Dict.field-0) in
-              let hv : get known.args.whole.now k_piece_layers
-                  ≡ Some (Dict (Value-Dict-pair-list-back known.in-Dict.field-0)) =
-                grind (known.in-Some.is, known.in-Dict.is, known.dict_get-rows.ensures.value,
-                  known.deref-v.ensures.value, dict-view-back known.in-Dict.field-0) in
-              grind (g0, e1, is_dict-Int x, is_dict-Dict known.in-Dict.field-0, layer_pairs-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), rows_of-not-dict known.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), known.loop-i-test, layer_pairs-rows known.args.whole.now known.in-Dict.field-0 hv, known,
-                known.loop-i.invariant, known.layers_present.ensures.value, known.deref-v.ensures.value,
-                known.dict_get-rows.ensures.value, known.in-Some.is, known.in_default-deref, known.element-value,
-                known.at-in_bounds-value, get_list_cases, dict-view-back known.in-Dict.field-0,
+        | Int x ↦ λ e1. λ kd.
+              let av : layer_pairs kd.args.whole.now ≡ byte_rows kd.in-Dict.field-0 =
+                grind (kd.in-Some.is, kd.in-Dict.is, kd.dict_get-rows.ensures.value,
+                  kd.deref-v.ensures.value, dict-view-back kd.in-Dict.field-0) in
+              let hv : get kd.args.whole.now k_piece_layers
+                  ≡ Some (Dict (Value-Dict-pair-list-back kd.in-Dict.field-0)) =
+                grind (kd.in-Some.is, kd.in-Dict.is, kd.dict_get-rows.ensures.value,
+                  kd.deref-v.ensures.value, dict-view-back kd.in-Dict.field-0) in
+              -- Job 44 C, the probe the block asked for by name: this arm's binder is `kd`, not `known`, so the
+              --   definition's own record is in scope and the one equation the F-E note says is owed can be said --
+              --   the arm's `whole` and the outer record's `whole` are one Value, the loop having walked to a
+              --   second metainfo. Proved by `grind`, not `refl`: if it is not true it must fail as its own
+              --   obligation, and this row can only close by discharging it.
+              let wf : kd.args.whole.now ≡ known.args.whole.now = grind (kd, known) in
+              grind (wf, g0, e1, is_dict-Int x, is_dict-Dict kd.in-Dict.field-0, layer_pairs-not-dict kd.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), rows_of-not-dict kd.args.whole.now (Int x) (grind (g0, e1)) (grind (e1)), kd.loop-i-test, layer_pairs-rows kd.args.whole.now kd.in-Dict.field-0 hv, kd,
+                kd.loop-i.invariant, kd.layers_present.ensures.value, kd.deref-v.ensures.value,
+                kd.dict_get-rows.ensures.value, kd.in-Some.is, kd.in_default-deref, kd.element-value,
+                kd.at-in_bounds-value, get_list_cases, dict-view-back kd.in-Dict.field-0,
                 -- F-E, attempts 1 and 2, both removed after measuring (same comparison, same 32/34). (1) the
                 -- plain-variable `Dict (Value-Dict-pair-list-back rows) ≢ Int x`, see the note left after
                 -- `is_dict-Dict`. (2) the two instances this block named -- "the first search took no
