@@ -566,9 +566,24 @@ abbrev pub drop_empty : List (List ℕ) → List (List ℕ)
 drop_empty [] = []
 drop_empty (c ∷ rest) = cond (nilp c) (drop_empty rest) (c ∷ drop_empty rest)
 
+-- The leaf's root, read the way the code reads it: a positive length needs a `pieces root` that is
+-- EXACTLY 32 bytes, because `src/lib.rt:661` is `match bs.as_array::<32>() { None => None, Some(a) => Some(*a) }`
+-- and `as_array` (`library/core/src/slice/arrays.rt:17-18`) is `if self.len() != N { return None; }`. The C
+-- agrees: `src/core/ntx_torrent_v2.c:74` is `if (len > 0) { if (!rv || rv->t != NTX_BE_STR || rv->sn != 32)
+-- return -1; } else if (rv) { return -1; }`, and the KAT row `v2-root-31` (`testdata/torrent.rt:2518`) records
+-- the C refusing a 31-byte root. Until this round the clause below had NO length gate, so a 40-byte root
+-- answered `Some <40 bytes>` here while the code answered `None`: that made the contract
+-- `leaf_file-returns` (`proofs/Lib.antt`, `leaf_file-returns`' note (3), whose model read `root_of x'.1 ≡
+-- known.if-len-eq0.root` at `known.if-len-eq0.root` = `None`) false as stated, and `walk_into-returns`
+-- inherited the falsity through `walk_child_into`'s leaf arm because `file_eqb` compares `pieces_root`.
+-- Behaviour-preserving: a live torrent never reaches the difference -- `tree_files` asks `tree_ok` first and
+-- `root_shape` above refuses a positive-length leaf whose root is not 32 bytes -- so this is a transcription
+-- correction towards both the code and the C, not a weakening of any `ensures`.
 abbrev pub root_of : Value → Option (List ℕ)
 root_of node = elim (get_nat node k_length)
-  [ None ↦ None | Some len ↦ cond (eqb len zero) None (get_bytes node k_pieces_root) ]
+  [ None ↦ None | Some len ↦ cond (eqb len zero) None
+      (elim (get_bytes node k_pieces_root)
+        [ None ↦ None | Some r ↦ cond (eqb (length r) ROOT_LEN) (Some r) None ]) ]
 
 -- A leaf is a dictionary with exactly one entry, that entry's key empty: `walk_file`
 -- (src/core/ntx_torrent_v2.c:66) refuses `node->nd != 1` and takes `node->v[0]` as the properties, and
