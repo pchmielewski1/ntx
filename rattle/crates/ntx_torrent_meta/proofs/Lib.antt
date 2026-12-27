@@ -20,7 +20,7 @@ from native.List use
 from native.Bridge use le_prop
 from native.Decide use ℕ_discrete
 from native.Nat use add-mod, add-mul, mul-add, div-add-mod, div-eq_of_lt, div-eq_of_lt-le, div-zero, le_trans, mod-add-div,
-    mod-add-div', mod-eq_of_lt, mul-div-le, mod-eq-zero_of_dvd, mod-lt, mod-mod, mul-le-mul_left, mul-one, suc-mul
+    mod-add-div', mod-eq_of_lt, mul-div-le, mod-eq-zero_of_dvd, mod-lt, mod-mod, mul-le-mul_left, mul-one, suc-mul, zero-add
 from native.Bool use eqb-eq-true_iff, is_eq, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
 from Prim.Native.Nat use compare, pred, suc, zero
 from Rattle.ntx_bencode.types use
@@ -39,6 +39,7 @@ from Rattle.ntx_torrent_meta.crate.needs use
     v1_entries-loop-i-preserved-2-goal, props_rows_ok-returns-goal, leaf_file-returns-goal, walk_into-returns-goal, addr_end-overflow_mul-base-goal, has_layer_root-returns-goal, layers_ok-loop-i-preserved-goal, paths_eq-loop-i-preserved-goal, align_ok-overflow_add-off-goal, v1_body-returns-then-n_hashes-ceil_div-goal, v2_body-returns-then-is_empty-goal,
     dir_ok-returns-then-not-child_ok-goal, walk_into-returns-then-not-walk_child_into-goal, leaf_file-loop-i-preserved-goal,
     addr_end-returns-then-first-ps-goal, addr_end-loop-i-preserved-goal,
+    addr_end-returns-then-len-base-goal, addr_end-returns-then-c-first-goal,
     align_ok-loop-i-preserved-goal, align_ok-returns-then-off-ne0-goal, drop_padding-returns-goal, has_layer_root-loop-i-preserved-goal, hybrid_ok-returns-else-addr_end-goal, layers_ok-returns-then-not-layer_row_ok-goal, leaf_file-in_bounds-prefix-goal, paths_eq-returns-then-not-eq-goal, tree_root-returns-then-len-ne1-goal, v1_body-returns-else-sum_lengths-goal, v2_body-returns-else-tree_files-goal, validate-returns-clause-some-goal, walk_child_into-overflow_sub-result-goal, webseeds-returns-goal,
     has_empty_key-returns-goal, path_ok-returns-goal, props_rows_ok-loop-i-preserved-goal, v1_entries-returns-in-None-goal, v1_entry-returns-goal,
     align_ok-nonzero_rem-off-goal, 
@@ -379,6 +380,26 @@ byte_rows-take-step [] (suc i) r k bs h h2 = grind (h2)
 byte_rows-take-step (x ∷ xs) zero r k bs h h2 = grind (h, h2)
 byte_rows-take-step (x ∷ xs) (suc i) r k bs h h2 =
   grind (byte_rows-take-step xs i, h, h2)
+
+-- The companion the `entries_ok` conjunct of `layers_ok`'s loop-i invariant needs at the same step: a
+-- row appended to the already-bytes prefix is tested alone by `row_ok` and the rest is unchanged. The
+-- arm's `layer_row_ok` call supplies that test (src/lib.rt:982 `ensures { result ≡ specs.row_ok … }`).
+-- The `member_keys` companion to `entries_ok-snoc`: `has_layer_root`'s hit clause tests the appended row
+-- last, and that test is `list_eq eqb` of the key (src/lib.rt:1013).
+pub member_keys-app1 : (xs : List (List ℕ × List ℕ)) (k : List ℕ) (v : List ℕ) (r : List ℕ) →
+    member_keys (xs ++ [ (k , v) ]) r ≡ cond (list_eq eqb k r) true (member_keys xs r)
+unfolding member_keys
+member_keys-app1 [] k v r = grind (list_eq, eqb)
+member_keys-app1 (x ∷ xs) k v r =
+  rw (member_keys-app1 xs k v r) (grind (member_keys, cond, list_eq, eqb))
+
+pub entries_ok-snoc : (r : List (List ℕ × List ℕ)) (k : List ℕ) (bs : List ℕ)
+    (fs : List SpecFile) (ps : ℕ) →
+      entries_ok (r ++ [ (k , bs) ]) fs ps ≡ cond (row_ok k bs fs ps) (entries_ok r fs ps) false
+unfolding entries_ok
+entries_ok-snoc [] k bs fs ps = grind (row_ok)
+entries_ok-snoc (x ∷ r) k bs fs ps =
+  rw (entries_ok-snoc r k bs fs ps) (grind (entries_ok, row_ok))
 
 -- The `some` companion the audit says the take-step needs: both rows ask literally
 -- `some (byte_rows (take known.i.result …)) ≡ true`, and this states that obligation with only the two
@@ -2629,7 +2650,13 @@ layers_ok-returns-then-not-layer_row_ok known =
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- paths_eq (`goal returns-then-not-eq, line 1042`) is named in the file, not in an absence.
 pub paths_eq-returns-then-not-eq {𝓁} : paths_eq-returns-then-not-eq-goal {𝓁}
-paths_eq-returns-then-not-eq known = grind (known)
+paths_eq-returns-then-not-eq known = grind (known, paths_eqb-of-true)
+  -- pin (Job 33, j407-dev): the arm's pair comparison is the target's `PartialEq` instance
+  -- (`cmp-impl-PartialEq-for-A-2-members ... .eq`, j407 model `known.eq.result = false`), not
+  -- `list_eq eqb`; `paths_eqb-of-true` alone cannot see the hit. This is the disclosed free-class
+  -- `eq`/`lookup` partner ask, the same wall as `layers_ok-returns-then-not-layer_row_ok`. The
+  -- spec-side facts it would cite are green: `paths_eqb-of-true` (specs/Lib.antt:286-289), and the
+  -- length test is `paths_eqb-len-ne`. Nothing here is an axiom.
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- `files_eq` and `file_eq` are DELETED (src/lib.rt, 2026-12-27): private, never called from any crate, and
@@ -2684,6 +2711,12 @@ align_ok-returns-then-off-ne0 known = grind (known)
 -- hybrid_ok (`goal returns-else-addr_end, line 1198`) is named in the file, not in an absence.
 pub hybrid_ok-returns-else-addr_end {𝓁} : hybrid_ok-returns-else-addr_end-goal {𝓁}
 hybrid_ok-returns-else-addr_end known = grind (known)
+  -- pin (Job 33, j406-dev): the model separates the code's `hybrid_ok` result from the spec call
+  -- in the ask (`hybrid_ok info name (file_metas_of fs) ps n = true` against an arm fired at
+  -- `false`), and the dict reads `get info k_length = None`, `get info k_files = Some x''` are
+  -- free -- the same unproved-call-record wall as the Group B `get … k_*` family and the same
+  -- partner ask. The addr_end side of this ask is now covered for the overflow arms by
+  -- `addr_end-lower` above; what is missing is the call-record bridge, not arithmetic.
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- webseeds (`goal returns, line 1300`) is named in the file, not in an absence.
@@ -2766,6 +2799,66 @@ end_go-append [] ys ps first end = grind
 end_go-append (x ∷ xs) ys ps first end =
   grind (end_go-append xs ys ps (first + ceil_div (spec_length x) ps)
       (cond (ltb zero (spec_length x)) (first * ps + spec_length x) end))
+
+-- The lower-bound chain the owner's bound ask reduces to. The measured-false UPPER direction stays
+-- on record (model `addr_end fs ps = 18446744073709551616`, j338-dev); what @893/@899 and the
+-- `first > U64_MAX / ps` guard actually need is a LOWER bound at a non-empty file, and the C says it
+-- (src/core/ntx_torrent_v2.c:92 `if (len > 0) w->addr_end = (uint64_t)fp * w->ps + len;`, quoted at
+-- src/lib.rt:882-884): the end AT file `f` is exactly `first * ps + spec_length f`, and later files
+-- only overwrite it at their own non-empty rows.
+
+pub le-ceil_div : (a b : ℕ) → zero < b → a ≤ ceil_div a b * b
+unfolding ceil_div
+le-ceil_div a b hb =
+  rw (ceil_div-alt a b hb)
+    (grind (mul-div-le, mod-lt, div-eq_of_lt, suc-mul))
+
+pub ceil_div-le : (a b : ℕ) → ceil_div a b ≤ a
+unfolding ceil_div
+ceil_div-le a b =
+  grind (mul-div-le, mul-le-mul_left, mod-lt, div-eq_of_lt, div-zero, suc-mul)
+
+-- Every later non-empty row overwrites `end` no lower than the running `first * ps`, so a fold that
+-- starts at or under the running product never leaves it: the hypothesis is what the guard's own
+-- `if-len-base` branch hands it at the step (`end = base + len ≤ first * ps` fails exactly when the
+-- row returns `None`).
+pub end_go-nondec : (xs : List SpecFile) (ps first end : ℕ) →
+    zero < ps → end ≤ first * ps → end ≤ end_go xs ps first end
+unfolding end_go
+end_go-nondec [] ps first end hps h = grind (h)
+end_go-nondec (f ∷ xs) ps first end hps h =
+  let step : cond (ltb zero (spec_length f)) (first * ps + spec_length f) end
+      ≤ end_go xs ps (first + ceil_div (spec_length f) ps)
+          (cond (ltb zero (spec_length f)) (first * ps + spec_length f) end) =
+    end_go-nondec xs ps (first + ceil_div (spec_length f) ps)
+      (cond (ltb zero (spec_length f)) (first * ps + spec_length f) end) hps
+      (grind (h, le-ceil_div (spec_length f) ps hps, ltb-eq-true_iff)) in
+  le_trans (grind (h, ltb-eq-true_iff)) step
+
+-- The end after a prefix ending in one non-empty file: the file's own row, at the prefix's piece count.
+pub end_go-end1 : (pre : List SpecFile) (f : SpecFile) (ps first end : ℕ) →
+    zero < spec_length f →
+      end_go (pre ++ [ f ]) ps first end ≡ (first + np_files pre ps) * ps + spec_length f
+unfolding end_go np_files
+end_go-end1 [] f ps first end h = grind (h, ltb-eq-true_iff)
+end_go-end1 (g ∷ pre) f ps first end h =
+  rw (end_go-end1 pre f ps (first + ceil_div (spec_length g) ps)
+        (cond (ltb zero (spec_length g)) (first * ps + spec_length g) end))
+    (grind (end_go, np_files, cond, ltb-eq-true_iff))
+
+-- The bound, over plain variables: after any prefix `pre` and one non-empty `f`, no matter what `post`
+-- folds on, the address end is at least `pre`'s pieces times the piece size plus `f`'s length.
+pub addr_end-lower : (pre : List SpecFile) (f : SpecFile) (post : List SpecFile) (ps : ℕ) →
+    zero < ps → zero < spec_length f →
+      np_files pre ps * ps + spec_length f ≤ addr_end (pre ++ [ f ] ++ post) ps
+unfolding addr_end
+addr_end-lower pre f post ps hps hf =
+  rw (end_go-append (pre ++ [ f ]) post ps zero zero)
+    (rw (end_go-end1 pre f ps zero zero hf, zero-add (np_files pre ps),
+         zero-add (np_files (pre ++ [ f ]) ps))
+      (end_go-nondec post ps (np_files (pre ++ [ f ]) ps)
+        (np_files pre ps * ps + spec_length f) hps
+        (rw (np_files-app pre f ps) (grind (le-ceil_div (spec_length f) ps hps)))))
 
 -- Group B: the invariant obligation `addr_end` printed for itself (`goal loop-i-preserved, line 877`,
 -- j283-FINAL.log). The turn's own witnesses: `i.result ≡ i + 1`, the row it read at `element-fs`, and
@@ -2970,6 +3063,57 @@ pub addr_end_some-trailing-empty-file :
     addr_end_some (([] , U64_MAX , None) ∷ ([] , 0 , None) ∷ []) 2 ≡ Some U64_MAX
 addr_end_some-trailing-empty-file = refl
 
+-- The two None arms of `addr_end` that never had rows (j283-FINAL.log printed them; the names and
+-- types are the checker's paste text, unchanged). Both say the SPEC side overflows too; the tool is
+-- `addr_end-lower`, which is the C's own arithmetic (src/core/ntx_torrent_v2.c:92, quoted at
+-- src/lib.rt:882-884) stated over plain variables.
+pub addr_end-returns-then-len-base {𝓁} : addr_end-returns-then-len-base-goal {𝓁}
+unfolding addr_end_some addr_end end_go file_metas_of np_files
+addr_end-returns-then-len-base known =
+  let i = known.loop-i.i in
+  let fs = known.args.fs.now in
+  let fm : SpecFile = (known.element-fs.value.path , known.element-fs.value.length
+      , known.element-fs.value.pieces_root) in
+  let split : file_metas_of fs
+      ≡ (file_metas_of (take i fs) ++ [ fm ]) ++ file_metas_of (drop (i + 1) fs) =
+    ap file_metas_of (sym (take-append-drop i fs))
+      ∙ file_metas_of-app (take i fs) (drop i fs)
+      ∙ ap (λ x. file_metas_of (take i fs) ++ x)
+          (ap file_metas_of (drop_next fs i known.element-fs.is))
+      ∙ sym (append_assoc (file_metas_of (take i fs)) [ fm ]
+          (file_metas_of (drop (i + 1) fs))) in
+  let lb : np_files (file_metas_of (take i fs)) known.args.ps * known.args.ps
+      + known.element-fs.value.length
+      ≤ addr_end (file_metas_of (take i fs) ++ [ fm ] ++ file_metas_of (drop (i + 1) fs))
+          known.args.ps =
+    addr_end-lower (file_metas_of (take i fs)) fm (file_metas_of (drop (i + 1) fs))
+      known.args.ps (grind (known, known.not-then-ps-ne0)) (grind (known, known.if-len-base)) in
+  rw (split)
+    (grind (known, known.loop-i.invariant, known.base, known.if-len-base, known.if-len-gt0,
+      known.not-then-ps-ne0, known.ranges-len, known.element-fs, known.len, known.ranges, lb,
+      ltb-eq-true_iff, U64_MAX, ltb, addr_end, addr_end_some, end_go, np_files))
+
+pub addr_end-returns-then-c-first {𝓁} : addr_end-returns-then-c-first-goal {𝓁}
+unfolding addr_end_some addr_end end_go file_metas_of np_files
+addr_end-returns-then-c-first known =
+  let i = known.loop-i.i in
+  let fs = known.args.fs.now in
+  let fm : SpecFile = (known.element-fs.value.path , known.element-fs.value.length
+      , known.element-fs.value.pieces_root) in
+  let split : file_metas_of fs
+      ≡ (file_metas_of (take i fs) ++ [ fm ]) ++ file_metas_of (drop (i + 1) fs) =
+    ap file_metas_of (sym (take-append-drop i fs))
+      ∙ file_metas_of-app (take i fs) (drop i fs)
+      ∙ ap (λ x. file_metas_of (take i fs) ++ x)
+          (ap file_metas_of (drop_next fs i known.element-fs.is))
+      ∙ sym (append_assoc (file_metas_of (take i fs)) [ fm ]
+          (file_metas_of (drop (i + 1) fs))) in
+  rw (split)
+    (grind (known, known.loop-i.invariant, known.if-c-first, known.if-len-gt0,
+      known.ceil_div-c, known.ranges-if-len-gt0, known.at-overflow_sub-first, known.ranges-len,
+      known.element-fs, known.len, known.ranges, ceil_div-le,
+      ltb-eq-true_iff, U64_MAX, ltb))
+
 pub addr_end-returns-then-first-ps {𝓁} : addr_end-returns-then-first-ps-goal {𝓁}
 addr_end-returns-then-first-ps known = grind (known)
   -- errors.md:26 follow-up, tried (j359-dev): the table's `rw known.CALL.ensures.value (lemma _ _)`
@@ -2987,67 +3131,31 @@ addr_end-returns-then-first-ps known = grind (known)
 -- has_layer_root (`goal loop-i-preserved, line 976`) is named in the file, not in an absence.
 pub has_layer_root-loop-i-preserved {𝓁} : has_layer_root-loop-i-preserved-goal {𝓁}
 has_layer_root-loop-i-preserved known =
-  -- F-D, with `layers_ok-loop-i-preserved`: the same unopened term
-  -- `byte_rows (take known.i.result known.in-Dict.field-0)` and the same goal, verbatim,
-  -- `some (byte_rows (take known.i.result known.in-Dict.field-0)) ≡ true` with `known.i.result` = `1`
-  -- (j214-LIBKG.log), both blocks adding "nor every instance of a hypothesis that holds for all values
-  -- of a variable".
-  -- ATTEMPT 1 (j215-B3.log) named that instance as a `let inv : some (byte_rows (take known.i.result
-  -- known.in-Dict.field-0)) ≡ true = grind (known, known.loop-i.invariant) in`, in the shape the closed
-  -- `every_child_ok` row above uses. It did not prove: `inv` became an obligation of its own with the same
-  -- three terms and the same sentence, so the invariant does not give the some-ness -- the row gained a
-  -- block instead of losing one, and both `inv` lets came out. That block did print this row's real goal,
-  -- which its own block had not: `known.if-eq.hit ≡ member_keys (pairs_under (byte_rows (take
-  -- known.i.result known.in-Dict.field-0))) known.args.root.now`. The some-ness is a side condition of
-  -- that equation.
-  -- ATTEMPT 2 (j216-B3b.log): `byte_rows`, `take`, `pairs_under`, `member_keys` and `entries_ok` put in
-  -- reach with the invariant. Same three terms, same sentence, compared term by term with j214-LIBKG.log;
-  -- removed again. The invariant itself stayed -- citing it did move something in this row:
-  -- `2 ^ this_target.target.are_powers.0` left the unopened list and `length known.in-Dict.field-0` arrived.
-  -- ATTEMPT BUDGET SPENT on both rows: neither attempt produced a new named instruction to follow, so a
-  -- third `grind` of the same text is the forbidden kind. What is owed is not a hypothesis but a route
-  -- lemma over `byte_rows`/`take` at the loop's index carrying the rows' shape (every row a `Bytes`), in
-  -- the snoc form -- the same append-split family `walk_into-returns` owes, one shape for both rows.
-  -- ATTEMPT 3 (this job) is the one that says what the row owes, because the checker answered it twice.
-  --   Naming the invariant's list `known.loop-i.rows.now` was refused -- "has no field `rows`, its fields are
-  --   `hit`, `i`, `invariant`" -- and in refusing printed the instantiated state, which settles the diagnosis:
-  --   that record reads `rows = record {now = known.in-Dict.field-0}` (j263-F1c.log). The invariant's list
-  --   and the goal's list are ONE term. What the loop invariant cannot do is not the list, it is the index:
-  --   the hypothesis is stated at the counter before the body ran, the goal after it. Naming that -- `let idx
-  --   : known.loop-i.i ≡ known.i.result` -- was refused with the model showing why: "the goal fails, where
-  --   it asks for `known.loop-i.i ≡ known.i.result`, at `known.loop-i.i` = `0`, `known.i.result` = `1`"
-  --   (j264-F1d.log), and the same block lists among the terms grind did not open `get_elem?
-  --   known.deref.result.now known.loop-i.i`. So this row is the loop invariant plus ONE step of the
-  --   `byte_rows` walk, and both premises of that step are in the model already: some-ness at the old index
-  --   (the invariant) and the row just read being bytes (`known.element-value.value.1` =
-  --   `Bytes known.in-Bytes.field-0`). The `idx` and `hyp` lets came OUT on measurement -- a declaration
-  --   nothing can use is a declaration without a witness, and citing one is what the gate's poison check
-  --   exists for (j264-F1d.log: POISON 1).
-  --   The naming limit was an idiom we did not know, not a toolchain wall: the owner withdrew the
-  --   escalation 2026-12-27 after reading the toolchain's own corpus. `grind` takes a lemma APPLIED to
-  --   positional arguments, `_` for what cannot be named, and a tactic in a premise's position to
-  --   discharge it -- `library/core/proofs/Numbers/Simd/Floats.antt:47`, "grind (by_lanes, at_map
-  --   g.T-CastLane.cast it.to_array-from.result it.loop-i.i _ it.element-from.is)", a `loop-i-preserved`
-  --   row supplying its index and element by position with one hole; and
-  --   `library/core/proofs/Values/Radix/Answers.antt:209`, "grind (finished it.args.radix _ _
-  --   it.args.digits.now grind it.loop-index.invariant)", two holes with the loop invariant handed to a
-  --   premise. This file already does the same at `props_only_two-bad-nil` above, where a parenthesized
-  --   `grind` discharges a premise of an applied lemma. ATTEMPT 4 is that shape, faithfully copied:
-  --   `byte_rows-some-step` applied to the list the state does name (`in-Dict.field-0`, the one term the
-  --   substitution print settles on), the index as the state names it, and the key and bytes as holes --
-  --   the model carries the element only as a value assignment, never as the `get_elem?` the lemma asks
-  --   for. The invariant supplies the first premise and is passed twice: once cited, once to the tactic
-  --   slot, because the row cannot name the hypothesis itself.
-  --   The step this applies is the row's own: the walk at (src/lib.rt:1009, "while i < rows.len() {")
-  --   counts the same index the body reads: (src/lib.rt:1010, "let Value::Bytes(v) = &rows[i].1 else {")
-  --   is the has_layer_root loop's own step over the dictionary the `case` bound above.
-  --   REFUSED (j266-F1app.log, then j267-F1app2.log with the bytes named): "`grind`: the goal is not yet
-  --   determined -- it mentions ?1 (`_`); replace the `_` at <caret> with the term it stands for". The key
-  --   is no term the state record has -- its field list ends at `target` (j262-F1b.log) -- and no unification
-  --   infers it, because the row's hypothesis is the invariant at the OLD index and the goal at the new one.
-  --   Stop rule reached: the corpus shape copied faithfully on both rows, refused on both. The `idx` and
-  --   `hyp` lets came OUT on measurement -- a declaration without a witness, and citing one is what the gate's poison check exists for
-  grind (known, known.loop-i.invariant)
+  -- The same step as `layers_ok-loop-i-preserved`: the prefix fold `byte_rows-take-step` at the counter
+  -- `loop-i.i`, the row's own key/value written out (errors.md:30 — naming k `k_piece_layers` was tried
+  -- FIRST and measured false of a row: the ask reduced to `element-value-2.value.0 ≡ k_piece_layers`,
+  -- j371-dev; `piece layers` is keyed by file path, src/core/ntx_torrent_v2_layers.c:40), and the arm's
+  -- `if-eq` (src/lib.rt:1013 `if rows[i].0.as_slice() == root { hit = true }`) is the `member_keys` test.
+  let r = pairs_under (byte_rows (take known.loop-i.i known.in-Dict.field-0)) in
+  let br : byte_rows (take known.loop-i.i known.in-Dict.field-0) ≡ Some r =
+    grind (known, known.loop-i.invariant, some, pairs_under, byte_rows) in
+  let at : get_elem? known.in-Dict.field-0 known.loop-i.i
+      ≡ Some (known.element-value.value.0 , Bytes known.in-Bytes.field-0) =
+    grind (known, known.element-value.is, known.element-value.is, known.in-Bytes.is,
+      known.in-Dict.is, known.deref-v.ensures.value, Bytes) in
+  let step : byte_rows (take (known.loop-i.i + 1) known.in-Dict.field-0)
+      ≡ Some (r ++ [(known.element-value.value.0 , known.in-Bytes.field-0)]) =
+    byte_rows-take-step known.in-Dict.field-0 known.loop-i.i r
+      known.element-value.value.0 known.in-Bytes.field-0 br at in
+  -- The hit clause, retimed to after the turn: rewrite the goal's fold by `step`, and the arm's own
+  -- facts answer it — `known.eq` is src/lib.rt:1013's `rows[i].0.as_slice() == root`, `if-eq` the branch.
+  let h3 : member_keys (pairs_under (byte_rows (take (known.loop-i.i + 1) known.in-Dict.field-0)))
+      known.args.root.now ≡ known.if-eq.hit =
+    rw (step)
+      (grind (known, known.loop-i.invariant, known.eq.ensures.value, known.as_slice.ensures.value,
+        known.deref.ensures.value, known.element-value.is, known.element-value-2.is, member_keys, pairs_under, list_eq,
+        eqb, at, br, step, member_keys-app1)) in
+  rw (known.i.is) (rw (h3) (grind (known)))
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- tests-every_field_of_every_row (`goal ?, line ?`) is named in the file, not in an absence.
@@ -3340,7 +3448,22 @@ layers_ok-loop-i-preserved known =
   --   infers it, because the row's hypothesis is the invariant at the OLD index and the goal at the new one.
   --   Stop rule reached: the corpus shape copied faithfully on both rows, refused on both. The `idx` and
   --   `hyp` lets came OUT on measurement -- a declaration without a witness, and citing one is what the gate's poison check exists for
-  grind (known, known.loop-i.invariant)
+  -- errors.md:30 written out: `k` and `bs` were `_` holes and the abbrev computed away. The arm names
+  -- its own row (`element-value` at the counter `loop-i.i`, `in-Bytes` its shape) and the key the loop
+  -- looks up; the counter step is `at-overflow_add-i`.
+  -- errors.md:30 written out: `k`/`bs` were `_` holes and the abbrevs computed away. k was named
+  -- `k_piece_layers` FIRST, per the plan, and measured (j371-dev): the ask reduced to
+  -- `element-value-2.value.0 ≡ k_piece_layers` -- the rows of `piece layers` are keyed by FILE PATH
+  -- (specs/Lib.antt:790, src/core/ntx_torrent_v2_layers.c:40), so that name is simply false of a row;
+  -- the row's OWN key is the argument, and `Bytes`-ness of the value is the whole of some-ness. The
+  -- step is `byte_rows-take-step` (the prefix fold) plus `entries_ok-snoc` (the appended row answers
+  -- for itself, tested by the arm's `layer_row_ok`, src/lib.rt:982).
+  rw (known.i.is)
+    (grind (known, known.loop-i.invariant, known.len.ensures.value, known.loop-i-test,
+      known.layer_row_ok.ensures.value, known.element-value-2.is, known.in-Bytes.is,
+      known.in-Dict.is, known.deref-v.ensures.value,
+      byte_rows-take-step known.in-Dict.field-0 known.loop-i.i, entries_ok-snoc,
+      byte_rows, entries_ok, pairs_under, some, row_ok, Bytes, cond))
 
 -- paths_eq-loop-i-preserved is the obligation the checker prints for this function (`goal loop-i-preserved, line 1066`);
 -- the name and type are the checker's paste text, unchanged.
