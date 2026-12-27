@@ -1,4 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
+-- Probe, tried and refused, recorded so nobody spends a build on it again: pinning this module's target instead
+-- of leaving it a variable is not something a `mod` header can say. `mod proofs ⦃this_target = targeting x86_64⦄
+-- where` answers `expected a binder (x : A), {x : A}, ⦃x : A⦄ or [ φ ], or where, found ⦃` (j244-PINHEADER.log:14),
+-- and no file in the toolchain pins an instance in a header -- it pins at the call site, `⦃this = targeting
+-- x86_64⦄` (logic/generated/tests/src/WordSize.antt:39) or `HasTarget (targeting x86_64)`
+-- (logic/linux/host/src/Proofs.antt:772). That is out of reach from inside `crate.proofs`, whose instance is the
+-- one the checker instantiates.
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
@@ -2555,6 +2562,12 @@ layers_ok-returns-then-not-layer_row_ok known =
   -- model has `layers_present whole = true` and `layer_pairs whole = Some x3` with
   -- `known.layer_row_ok.result = false`, so what is owed is an `entries_ok`/`every_big` fact over the rows,
   -- the same shape `layers_ok-loop-i-preserved` owes. Removed so nothing dead is carried.
+  -- ATTEMPT (Job 24): the `h` let and `layer_pairs-rows`, which this row had never cited even though the one
+  -- below it (`has_layer_root-returns`) does. That lemma is the only thing tying `layer_pairs whole` to the
+  -- dictionary this call scanned -- without it the model is free to answer `layer_pairs whole = Some x3` for an
+  -- `x3` unrelated to `get whole k_piece_layers`, which is the freedom the note above records. The sibling
+  -- `member_of-rows` is *not* cited here: it takes the root as an argument and this row has none, `layers_ok`
+  -- takes `(whole, fs, ps)` (src/lib.rt:1023) and the root is per file, `fs[i].pieces_root`.
   grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
@@ -2587,6 +2600,14 @@ drop_padding-returns known =
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- align_ok (`goal returns-then-off-ne0, line 1142`) is named in the file, not in an absence.
 pub align_ok-returns-then-off-ne0 {𝓁} : align_ok-returns-then-off-ne0-goal {𝓁}
+  -- ATTEMPT, tried and removed (j245-WITNESS.log): probe 2, citing the target's own witness --
+  -- `Target.are_powers` is `(i j : ℕ) × (pointer_align ≡ 2 ^ i) × (int_max_align ≡ 2 ^ j)` (Target.antt:32-35),
+  -- so `known.target.are_powers.2` is the equation the refusal names, supplied rather than stated, the way
+  -- Proofs/Usable/Numbers.antt:106 cites `(target.are_powers.1, target.are_powers.3)`. It elaborated, so the
+  -- field path is real, and closed nothing: the block came back naming the same atom under its new name,
+  -- `2 ^ known.target.are_powers.0` where it had said `2 ^ this_target.target.are_powers.0`. The witness ties
+  -- the power to `pointer_align`, and `pointer_align` is itself free, so this is the whole of what a target
+  -- can do from in here. Group T: 2489, 2563, 2568, 2590, 2632, 2685, 2689 frozen.
 align_ok-returns-then-off-ne0 known = grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
@@ -2652,6 +2673,11 @@ tree_root-returns-then-len-ne1 known = grind (known)
 -- answers `Some`. The code refuses instead, because its `first > U64_MAX / ps` guard (src/lib.rt:881) sits
 -- *above* the `len > 0` branch (:885) and the trailing empty file's own `first`, grown by the first file's
 -- `ceil_div U64_MAX 2 = 2 ^ 63`, trips it. Both `refl`: the contract is false at this input, not unproven.
+--
+-- Deliberately cited by nothing, and not an orphan: they are pins, not helpers. They pin what `specs.end_go`
+-- does for an empty file (specs/Lib.antt:674-676), which is itself a claim about C -- `ntx_torrent_v2.c:92`
+-- computes `addr_end` only under `if (len > 0)` -- so if `end_go` ever starts multiplying for an empty file,
+-- these two fail and the guard and the spec are caught disagreeing. Do not delete them for being uncited.
 pub addr_end-trailing-empty-file :
     addr_end (([] , U64_MAX , None) ∷ ([] , 0 , None) ∷ []) 2 ≡ U64_MAX
 addr_end-trailing-empty-file = refl
@@ -2877,6 +2903,13 @@ has_layer_root-returns known =
   -- instance is not: the MISSING-FACT shape, not a `let`.
   -- `grind` left the matched value alone; named, `member_of-rows` and `layer_pairs-rows` say both sides
   -- over the same rows, which is what the `hit` clause needs.
+  -- DELETION TEST (Job 24, j247-2869STRIP.log): these citations stay because they do work. With the `h` let and
+  -- the two `-rows` lemmas taken out and only `grind (known)` left, this row's block came back naming
+  -- `256 ^ word_bytes known.target` and `18446744073709551616` among the terms it did not look into -- atoms the
+  -- model does not need when `layer_pairs whole` and `byte_rows rows` are pinned to one and the same `x3`. The
+  -- multisets differ, so the citations are the difference, not decoration. The same test on
+  -- `layers_ok-returns-then-not-layer_row_ok` answered the other way -- identical multiset with and without --
+  -- so that row's citations came back out and its obstacle is the `layer_row_ok`/`entries_ok` fact, below.
   let h : get known.args.whole.now k_piece_layers
       ≡ Some (Dict (Value-Dict-pair-list-back known.in-Dict.field-0)) =
     grind (known) in
