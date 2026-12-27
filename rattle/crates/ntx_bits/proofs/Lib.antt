@@ -156,6 +156,16 @@ read_at-loop-k-preserved known =
     omega (k-wrap, k-lt-n) in
   (taken-next, k-le-next, window)
 
+-- The (src/lib.rt:124, "return None;"), with `stop` still the sentinel: no needle in `from .. length`. The two
+-- C sites this mirrors ask only for presence -- (src/proto/ntx_magnet.c:103, "const char *eq = memchr(p, '=', len);")
+-- and (src/core/ntx_torrent.c:328, "if (attr && attr->t == NTX_BE_STR && memchr(attr->sp, 'p', attr->sn)) return 1;")
+-- -- so `misses` is the clause the C actually depends on; `hit`'s `NoNeedleBetween` is the port's
+-- strengthening. Imported from `crate.needs` with no declaration anywhere, so the checker never demanded it.
+pub count_byte-returns-then-stop-len-clause-misses {𝓁} : count_byte-returns-then-stop-len-clause-misses-goal {𝓁}
+unfolding NoNeedleBetween
+count_byte-returns-then-stop-len-clause-misses known =
+  grind (known, known.loop-i.invariant)
+
 pub ruleset default_tactic =
   (auto, with_powers, append-nil, append_assoc, elements, lengths, at_take, take_next,
    drop_next, fold_bits-snoc, fold_eq_be, fold_bits-shift, fold_bits-bound)
