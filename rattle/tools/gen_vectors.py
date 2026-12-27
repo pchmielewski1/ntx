@@ -5867,6 +5867,15 @@ def torrent_rows(repo: Path) -> list[TorrentRow]:
         _v1_torrent(b"mv1", PS, ok_pieces, length=bi(100000), meta_version=1),
         "brief: meta version absent/2/3 -- the C's default reads it as v1"
         " (src/core/ntx_torrent_meta.c:32)")
+    add("v1-meta-version-negative",
+        _v1_torrent(b"mvneg", PS, ok_pieces, length=bi(100000), meta_version=-1),
+        "brief: a NEGATIVE meta version -- the C has only two refusals here, `if (mvbe->t != NTX_BE_INT)"
+        "` (src/core/ntx_torrent_meta.c:24) and `if (mvbe->i > 2)` (:28), so -1 falls through to `mv = 0` at"
+        " :32-33 and src/core/ntx_torrent.c:672 `if (mv == 0) return tt_validate_v1(t, info, info_n);`"
+        " ACCEPTS the torrent as v1. BEP 3 does not define a negative and BEP 52's check is only for a"
+        " newer version, so no source refuses it: the C, py_torrent's `torrent_meta_version` (which mirrors"
+        " the same two gates) and py_torrent_fold all three say v1-and-accept. The port used to refuse it,"
+        " because `meta_version_of` asked `get_nat`, which answers None for a negative")
     add("v2-meta-version-absent",
         _v2_torrent(b"mva", 16384, [(("a",), 100)], meta_version=None),
         "brief: meta version absent -- it means BEP 3's format, and this info dict is not one")
