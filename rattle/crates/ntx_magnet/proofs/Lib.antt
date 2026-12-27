@@ -1614,3 +1614,23 @@ parse-returns-in-None-2-clause-none known =
   let gq : good_query ps ≡ false = good_query-false ps f1 f2 ok in
   let pf : parsable uri ≡ good_query (params_of q) = parsable-eq-query_of uri q qe in
   grind (auto, known, xt, gq, pe, qe, pf) steps 12800000
+
+-- One character left over: the loop's test failed at `i + 1 < length`, so `length ≤ i + 1`, and this branch is
+-- the one where `i` is not the end either -- exactly one character still to read. RFC 4648 §8 spells every
+-- octet as a pair, which is what the C walks: (src/proto/ntx_magnet.c:45, "int hi = hexval(s[2 * i]);") and,
+-- on the multihash path that calls the (src/lib.rt:322, "hex_pairs(&s[4..])"),
+-- (src/proto/ntx_magnet.c:76, "int hi = hexval(s[4 + 2 * i]);"). No octet sequence has an odd-length
+-- encoding, so the answer is `None`. Imported from `crate.needs` with no declaration anywhere, so the checker
+-- never demanded it.
+pub hex_pairs-returns-then-i-len {𝓁} : hex_pairs-returns-then-i-len-goal {𝓁}
+unfolding hp_from hex_digit
+hex_pairs-returns-then-i-len known =
+  let i = known.loop-i.i in
+  let bs = known.args.bs.now in
+  let out = known.loop-i.out in
+  let keep : hp_from (drop i bs) out ≡ hp_from bs [] = known.loop-i.invariant.1 in
+  let one : drop i bs ≡ get_or bs i 0 ∷ [] =
+    drop-step-ℕ bs i (omega (known))
+      ∙ ap (λ xs. get_or bs i 0 ∷ xs) (drop-length-nil ℕ bs (i + 1) (omega (known))) in
+  let single : hp_from (get_or bs i 0 ∷ []) out ≡ None = hp-single (get_or bs i 0) out in
+  grind (known, keep, one, single)
