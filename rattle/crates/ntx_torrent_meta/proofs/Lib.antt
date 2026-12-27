@@ -2646,6 +2646,20 @@ tree_root-returns-then-len-ne1 known = grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- addr_end (`goal returns-then-first-ps, line 855`) is named in the file, not in an absence.
+-- The counterexample for `addr_end`'s contract, checked on the spec side before any code moved: two files,
+-- the second one empty. The spec's `end_go` never multiplies for an empty file (`cond (ltb zero len)` keeps
+-- the old `end`, specs/Lib.antt:674-676), so `addr_end` is still the first file's end and `addr_end_some`
+-- answers `Some`. The code refuses instead, because its `first > U64_MAX / ps` guard (src/lib.rt:881) sits
+-- *above* the `len > 0` branch (:885) and the trailing empty file's own `first`, grown by the first file's
+-- `ceil_div U64_MAX 2 = 2 ^ 63`, trips it. Both `refl`: the contract is false at this input, not unproven.
+pub addr_end-trailing-empty-file :
+    addr_end (([] , U64_MAX , None) ∷ ([] , 0 , None) ∷ []) 2 ≡ U64_MAX
+addr_end-trailing-empty-file = refl
+
+pub addr_end_some-trailing-empty-file :
+    addr_end_some (([] , U64_MAX , None) ∷ ([] , 0 , None) ∷ []) 2 ≡ Some U64_MAX
+addr_end_some-trailing-empty-file = refl
+
 pub addr_end-returns-then-first-ps {𝓁} : addr_end-returns-then-first-ps-goal {𝓁}
 addr_end-returns-then-first-ps known = grind (known)
 

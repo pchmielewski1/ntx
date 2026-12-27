@@ -876,13 +876,19 @@ fn addr_end(fs: &[FileMeta], ps: u64) -> Option<u64>
     let mut i = 0;
     while i < fs.len() {
         let len = fs[i].length;
-        // `first * ps` is the C's `first_piece * piece_len`; a `ps` of zero makes the product zero, so the
-        // division that bounds it is only reached once `ps` is known to be one.
-        if ps != 0 && first > U64_MAX / ps {
-            return None;
-        }
-        let base = first * ps;
         if len > 0 {
+            // `first * ps` is the C's `first_piece * piece_len`, and the C multiplies it only here:
+            // src/core/ntx_torrent_v2.c:92 is `if (len > 0) w->addr_end = (uint64_t)fp * w->ps + len;`, so
+            // an empty file never reaches a multiply and can never be refused for one. The refusal belongs
+            // inside the branch for the same reason `specs.end_go` (specs/Lib.antt:674-676) keeps the old
+            // `end` for an empty file -- a trailing empty file must not turn a representable `end` into
+            // `None`, which `addr_end_some-trailing-empty-file` in `proofs/Lib.antt` shows the old position
+            // did. A `ps` of zero makes the product zero, so the division that bounds it is only reached
+            // once `ps` is known to be one.
+            if ps != 0 && first > U64_MAX / ps {
+                return None;
+            }
+            let base = first * ps;
             if len > U64_MAX - base {
                 return None;
             }
