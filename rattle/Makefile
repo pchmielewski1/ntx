@@ -1,5 +1,5 @@
 # Proof and run targets for the Rattle module. Every Bazel call goes through fex.sh.
-.PHONY: prove one dev run size katest test sabotage needs
+.PHONY: prove one dev run size katest test sabotage needs cites
 
 FEX := ./fex.sh
 CRATE ?= spike
@@ -52,3 +52,10 @@ sabotage:
 # until they are fixed, wiring it in would fail every build for defects the crate being built does not have.
 needs:
 	@python3 tools/needs_check.py
+
+# Comments carry the port's whole case for fidelity -- every claim cites the C or the code -- and coordinates
+# rot when lines move: a Task 9 batch shipped a cite to src/lib.rt:1510 after the clause had moved to :1520,
+# labelled "verified". This checks the cites that quote, and says plainly how many quote nothing. Like
+# `needs`, deliberately not a prerequisite of `prove`: it is a claim about comments, not about obligations.
+cites:
+	@python3 tools/cite_check.py --quiet crates/* testdata
