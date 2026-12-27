@@ -57,7 +57,10 @@ from Rattle.ntx_torrent_meta.crate.needs use
     v1_entry-returns-then-not-path_ok-goal, v1_table-returns-then-has_key-3-goal, 
     v1_total-returns-goal, validate-returns-else-files_of-clause-none-goal,
     dir_ok-loop-i-preserved-goal, dir_ok-returns-goal, walk_child_into-returns-then-has_empty_key-goal,
-    walk_into-loop-i-init-goal, walk_into-loop-i-preserved-goal, webseeds-loop-i-preserved-goal
+    walk_into-loop-i-init-goal, walk_into-loop-i-preserved-goal, webseeds-loop-i-preserved-goal,
+    v1_body-returns-goal, v2_body-returns-then-not-has_key-goal,
+    v2_body-returns-in-None-goal, v2_body-returns-then-not-layers_ok-goal, v2_body-returns-goal,
+    align_ok-returns-then-entry_length-off-goal
 
 from Rattle.ntx_bencode.specs use dict_of, entries_of, lookup
 from Rattle.ntx_bencode.types use
@@ -71,7 +74,7 @@ from Rattle.ntx_torrent_meta.contracts use
 -- Rattle.ntx_torrent_meta.crate.contracts use X-ensures-as-written)". Importing the contract record is legal
 -- and different from putting its name on an `unfolding` line, which does nothing.
 from Rattle.ntx_torrent_meta.crate.contracts use
-    K_PIECE_LAYERS-value, has_layer_root-ensures-as-written, hybrid_ok-ensures-as-written, layers_ok-ensures-as-written,
+    K_PIECES-value, K_PIECE_LAYERS-value, has_layer_root-ensures-as-written, hybrid_ok-ensures-as-written, layers_ok-ensures-as-written,
     path_is_padding-ensures-as-written, props_rows_ok-ensures-as-written, tables_agree-ensures-as-written,
 
 from Rattle.alloc.crate.declarations use alloc-Global-Value, vec-Vec-Value
@@ -2710,10 +2713,83 @@ webseeds-returns known =
 pub v1_body-returns-else-sum_lengths {𝓁} : v1_body-returns-else-sum_lengths-goal {𝓁}
 v1_body-returns-else-sum_lengths known = grind (known)
 
+-- Group B: the open goal `v1_body` printed for itself (`goal returns, line 1445`).
+pub v1_body-returns {𝓁} : v1_body-returns-goal {𝓁}
+unfolding v1_body total_of ceil_total name_of name_or
+v1_body-returns known =
+  grind (known, known.v1_table-fs.ensures.value, known.sum_lengths-total.ensures.value,
+    known.ceil_div.ensures.value, known.n_hashes.ensures.value, known.is_empty.ensures.value,
+    known.as_slice-2.ensures.value, known.dict_bytes.ensures.value)
+
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- v2_body (`goal returns-else-tree_files, line 1395`) is named in the file, not in an absence.
 pub v2_body-returns-else-tree_files {𝓁} : v2_body-returns-else-tree_files-goal {𝓁}
 v2_body-returns-else-tree_files known = grind (known)
+
+-- Group B: the open goal `v2_body` printed for itself (`goal returns-then-not-has_key, line 1471`).
+-- Group B: the open goals `v2_body` printed for itself (`goal returns-in-None, line 1464`,
+-- `goal returns-then-not-layers_ok, line 1468`, `goal returns, line 1473`); same `tree_root-returns` shape
+-- for `tree_files_of` as the row below.
+-- Group B: the open goal `align_ok` printed for itself (`goal returns-then-entry_length-off,
+-- line 1185`, j283-FINAL.log). CLOSED: the arm's own witnesses — `entry_length`'s and `len`'s call
+-- contracts — plus the target-width facts (the refusal model was the documented 2^64 wrap,
+-- specs/Lib.antt's align_go clause; the plain-grind variant left `align_go … = true` free, j285-dev).
+pub align_ok-returns-then-entry_length-off {𝓁} : align_ok-returns-then-entry_length-off-goal {𝓁}
+unfolding align_go
+align_ok-returns-then-entry_length-off known =
+  grind (known, known.entry_length.ensures.value, known.len.ensures.value,
+    known.target-width, known.wide_words.address_space)
+
+pub v2_body-returns-in-None {𝓁} : v2_body-returns-in-None-goal {𝓁}
+unfolding v2_body some get
+v2_body-returns-in-None known =
+  let eqf : opt_files_eqb (tree_files_of FUEL known.args.info.now) known.tree_files-fs.result ≡ true =
+    known.tree_files-fs.ensures.value in
+  let us : tree_files_of FUEL known.args.info.now ≡ Some (file_metas_of known.in-Some.field-0) =
+    opt_files_eqb-some-right (tree_files_of FUEL known.args.info.now) known.in-Some.field-0
+      (rw (sym known.in-Some.is) eqf) in
+  grind (known, us, known.is_empty.ensures.value, known.sum_lengths.ensures.value,
+    known.as_slice.ensures.value)
+
+pub v2_body-returns-then-not-layers_ok {𝓁} : v2_body-returns-then-not-layers_ok-goal {𝓁}
+unfolding v2_body some get
+v2_body-returns-then-not-layers_ok known =
+  let eqf : opt_files_eqb (tree_files_of FUEL known.args.info.now) known.tree_files-fs.result ≡ true =
+    known.tree_files-fs.ensures.value in
+  let us : tree_files_of FUEL known.args.info.now ≡ Some (file_metas_of known.in-Some.field-0) =
+    opt_files_eqb-some-right (tree_files_of FUEL known.args.info.now) known.in-Some.field-0
+      (rw (sym known.in-Some.is) eqf) in
+  grind (known, us, known.is_empty.ensures.value, known.sum_lengths.ensures.value,
+    known.layers_ok.ensures.value, known.as_slice.ensures.value, known.as_slice-2.ensures.value)
+
+pub v2_body-returns {𝓁} : v2_body-returns-goal {𝓁}
+unfolding v2_body some get
+v2_body-returns known =
+  let eqf : opt_files_eqb (tree_files_of FUEL known.args.info.now) known.tree_files-fs.result ≡ true =
+    known.tree_files-fs.ensures.value in
+  let us : tree_files_of FUEL known.args.info.now ≡ Some (file_metas_of known.in-Some.field-0) =
+    opt_files_eqb-some-right (tree_files_of FUEL known.args.info.now) known.in-Some.field-0
+      (rw (sym known.in-Some.is) eqf) in
+  let kp : (K_PIECES-value {𝓁}).now ≡ k_pieces = refl in
+  grind (known, us, kp, known.is_empty.ensures.value, known.sum_lengths.ensures.value,
+    known.layers_ok.ensures.value, known.has_key.ensures.value, known.hybrid_half.ensures.value,
+    known.as_slice.ensures.value, known.as_slice-2.ensures.value, known.as_slice-3.ensures.value)
+
+pub v2_body-returns-then-not-has_key {𝓁} : v2_body-returns-then-not-has_key-goal {𝓁}
+unfolding v2_body some get
+v2_body-returns-then-not-has_key known =
+  -- the `tree_root-returns` shape: the inner call's contract plus `opt_files_eqb-some-right` gives the
+  -- spec's `tree_files_of` as an equation, so nothing here evaluates the walk.
+  let eqf : opt_files_eqb (tree_files_of FUEL known.args.info.now) known.tree_files-fs.result ≡ true =
+    known.tree_files-fs.ensures.value in
+  let us : tree_files_of FUEL known.args.info.now ≡ Some (file_metas_of known.in-Some.field-0) =
+    opt_files_eqb-some-right (tree_files_of FUEL known.args.info.now) known.in-Some.field-0
+      (rw (sym known.in-Some.is) eqf) in
+  let kp : (K_PIECES-value {𝓁}).now ≡ k_pieces = refl in
+  grind (known, us, kp, known.is_empty.ensures.value, known.sum_lengths.ensures.value,
+    known.layers_ok.ensures.value, known.has_key.ensures.value, known.as_slice.ensures.value,
+    known.as_slice-2.ensures.value)
+
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- validate (`goal returns-clause-some, line 1482`) is named in the file, not in an absence.
