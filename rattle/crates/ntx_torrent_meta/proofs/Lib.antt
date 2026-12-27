@@ -2508,6 +2508,12 @@ v1_entries-returns-in-None known =
     got-at Value xs (Bytes []) i (omega (known)) in
   let step : take (i + 1) xs ≡ take i xs ++ [ get_or xs i (Bytes []) ] =
     take-step-Value xs i (omega (known)) in
+  -- ATTEMPT, tried and removed (j253-MOTIVE.log): the invariant **applied** -- `known.loop-i.invariant
+  -- known.loop-i.i`. Refused by the checker, not by the model: "this is applied to an argument but has type"
+  -- (a new refusal kind, x2, one per target), so on this row `loop-i.invariant` is already a proposition about
+  -- the record's own `i`, not a function of an index. The bare citation is the only form there is, and the
+  -- refusal's "nor every instance of a hypothesis that holds for all values of a variable" is not this row's
+  -- way in -- the row is the `file_metas_of … ++ …` congruence MISSING-FACT recorded below.
   grind (known, known.loop-i.invariant, at, step, known.in-None, known.not-then-kept,
     known.new-out.ensures.value, known.v1_entry.ensures.value, v1_entries-app,
     v1_entries_kept-app)
@@ -2608,6 +2614,13 @@ pub align_ok-returns-then-off-ne0 {𝓁} : align_ok-returns-then-off-ne0-goal {�
   -- `2 ^ known.target.are_powers.0` where it had said `2 ^ this_target.target.are_powers.0`. The witness ties
   -- the power to `pointer_align`, and `pointer_align` is itself free, so this is the whole of what a target
   -- can do from in here. Group T: 2489, 2563, 2568, 2590, 2632, 2685, 2689 frozen.
+  -- PROBE 3 (the owner's eleventh, j249-OMEGA.log, and it died): `omega (known, known.wide_words.address_space)`
+  -- -- the generated `address_space target ≡ 2 ^ 64` equation (`compiler/proving/proof-terms/src/scalars.rt:100`),
+  -- nameable on these rows, precedent `omega known.wide_words.address_space`
+  -- (compiler/proving/proof-terms/tests/examples/scalars/ranges/proofs/Lib.antt:74). Inert: `omega` cannot read
+  -- the goal at all -- `path ends in Bool, and not between native numbers`, for `opt_file_eqb (v1_entry …) … ≡
+  -- true` and `opt_eqb (tree_root_of …) None ≡ true`. A tactic blind to a `Bool` path cannot reach a target atom,
+  -- so no citation of it helps. Reverted; do not spend a build rediscovering it.
 align_ok-returns-then-off-ne0 known = grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
@@ -2630,6 +2643,16 @@ webseeds-returns known =
   -- case analysis written as a function over `(t : Option Value) -> (t ≡ scrutinee) -> goal` and
   -- applied to `refl`, the shape `path_is_padding-returns-then-len-ne2` uses above: five arms for
   -- one obligation. Left as this row's prescription rather than attempted blind.
+  -- ATTEMPT, tried and removed (j253-MOTIVE.log): the motive form, five arms --
+  -- `(t : Option Value) → (t ≡ get known.args.whole.now k_url_list) → webseeds-returns-goal {𝓁}` eliminated at
+  -- `None` and `Some w`, the latter by an inner `(u : Value) → (u ≡ w) → goal` over `Bytes`/`VList`/`Int`/`Dict`,
+  -- applied to `refl`, `webseeds_of` and `keep_bytes` in each arm. It elaborated (so the spec-side scrutinee is
+  -- the nameable one; the code's `known.dict_get.result` is an `Option (RefValue Value)`, the type error quoted
+  -- above) and closed nothing: the row came back with the same kind and one *extra* free atom,
+  -- `2 ^ this_target.target.are_powers.0`, where the flat `grind` had none. A split that adds freedom has not
+  -- proved an arm, so it is not this row's shape -- unlike `leaf_file-loop-i-preserved`, whose `true` arm closed
+  -- under the same treatment. Its obstacle stays the one named first: `get known.args.whole.now k_url_list`
+  -- untied to `known.after-match-dict_get.out`, with `length known.after-match-dict_get.out = 0`.
   grind (known)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
@@ -2739,9 +2762,17 @@ leaf_file-loop-i-preserved known =
   -- `is_empty-2.result` = `false`). So the row is an `elim` over `known.is_empty-2.result` written as a
   -- function `(b : Bool) -> (b ≡ scrutinee) -> goal` and applied to `refl`, one arm per branch: the
   -- shape `path_is_padding-returns-then-len-ne2` uses above, plus `drop_empty` over a `++` in the pushed
-  -- arm. Left unattempted this round - two arms of one record field is the size of job the MISSING-FACT
-  -- rows are, not the size of a `let`.
-  grind (known)
+  -- arm. ATTEMPT (the owner's two-arm `elim`, j251-ELIM.log): the motive form the closed
+  -- `path_is_padding-returns-then-len-ne2` above uses -- `(b : Bool) → (b ≡ scrutinee) → goal`, the arms taking
+  -- that equation as their argument, the whole thing applied to `refl` -- so each arm really holds its own
+  -- equation about `is_empty-2.result`, which an `elim` on the field itself does not hand the arm. `drop_empty`
+  -- and `reverse` named so the pushed arm can reach `drop_empty (xs ++ [ c ])`; `known` already carries the loop
+  -- invariant, so nothing else is added.
+  let step : (b : Bool) → (b ≡ known.is_empty-2.result) → leaf_file-loop-i-preserved-goal {𝓁} =
+    elim
+      [ true ↦ λ e. grind (e, known, drop_empty, reverse)
+      | false ↦ λ e. grind (e, known, drop_empty, reverse) ] in
+  step known.is_empty-2.result refl known
 
 -- guard came out: the guard had been keeping the spent-fuel call out of the model, so deleting it is not
 -- free -- this obligation is its price, and it is named here rather than left as an absence.
@@ -2850,6 +2881,13 @@ leaf_file-returns known =
   -- for itself first is a lemma of its own over plain variables: `root_of props ≡ get_bytes props
   -- k_pieces_root` whenever `get_nat props k_length` is a non-zero number (specs/Lib.antt:569-571), which is
   -- the shape the branch's own `root-is` can then be pinned to.
+  -- ATTEMPT, tried and removed (j250-BRIDGE.log): the `get`/`get_int`/`get_nat` bridge over plain variables
+  -- (`get v k ≡ Some (Int z) → get_nat v k ≡ cond (nonneg z) (Some (nat_of z)) None`; no `get_nat-returns`
+  -- exists in this file, so a new statement was written). Cited bare it was refused -- "`get_nat-int` was not
+  -- used so far: list it with the arguments that you mean", 2 unresolved names -- and it cannot be applied: the
+  -- premise wants an `Int` and this row knows only `get … K_LENGTH = Some x7`, an unknown constructor. The three
+  -- atoms are not this row's obstacle (the model's `get_int`/`get_nat` answers are consistent, `field-0 = 0`);
+  -- the obstacle is the first unopened term, the `drop_empty (reverse (drop …))` path. No verdict moved.
   grind (known, p, known.dict_nat-len.ensures.value, leaf_file, drop_empty, reverse, get_rows)
 
 -- walk_into-returns is the obligation the checker prints for this function (`goal returns, line 761`);
