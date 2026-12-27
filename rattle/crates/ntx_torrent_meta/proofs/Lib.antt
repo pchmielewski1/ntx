@@ -2767,7 +2767,13 @@ layers_ok-returns-then-not-layer_row_ok known =
 -- paths_eq (`goal returns-then-not-eq, line 1042`) is named in the file, not in an absence.
 pub paths_eq-returns-then-not-eq {𝓁} : paths_eq-returns-then-not-eq-goal {𝓁}
 paths_eq-returns-then-not-eq known = grind (known, paths_eqb-of-true)
-  -- pin (Job 34): the `errors.md:39` class, applied faithfully, refused twice, quoted rather than
+  -- pin: inert as j410-dev, j423-dev, j450-dev, j452-dev, j454-dev and j455-dev, kept because it records
+  -- five refusals -- the `errors.md:39` remedy twice, the instance's own contract, the as-written lemma the
+  -- checker's paste hint wrote out, and the converse of `paths_eqb-of-true`; cited when the crate itself
+  -- writes an impl for the element type. One measurement worth keeping: a row whose tactic wraps onto a
+  -- second line never prints its own name, so grepping a log for `NAME known =` reads as silence -- check
+  -- for the tactic's text instead, or a refusal is mistaken for a closure (j455-dev cost that discovery).
+  -- The `errors.md:39` class, applied faithfully, refused twice, quoted rather than
   -- retried. (1) Its two files: `specs/Impls.antt` with `abbrev pub impl-PartialEq-for-A-eq : List ℕ →
   -- List ℕ → Bool` as `list_eq eqb xs ys` plus a re-export of the checker's own generated names, and
   -- `proofs/Impls.antt` with `pub impl-PartialEq-for-A-laws : cmp.IsPartialEquivalence …` -- the
@@ -2838,7 +2844,8 @@ align_ok-returns-then-off-ne0 known = grind (known)
 -- hybrid_ok (`goal returns-else-addr_end, line 1198`) is named in the file, not in an absence.
 pub hybrid_ok-returns-else-addr_end {𝓁} : hybrid_ok-returns-else-addr_end-goal {𝓁}
 hybrid_ok-returns-else-addr_end known = grind (known)
-  -- pin (Job 33, j406-dev): the model separates the code's `hybrid_ok` result from the spec call
+  -- pin: inert as j406-dev, kept because it records the free-class `eq`/`lookup` separation between the
+  -- code's result and the spec call; cited when the call-record ask lands. The model separates the code's `hybrid_ok` result from the spec call
   -- in the ask (`hybrid_ok info name (file_metas_of fs) ps n = true` against an arm fired at
   -- `false`), and the dict reads `get info k_length = None`, `get info k_files = Some x''` are
   -- free -- the same unproved-call-record wall as the Group B `get … k_*` family and the same
@@ -3081,7 +3088,8 @@ v1_body-returns known =
 pub v2_body-returns-else-tree_files {𝓁} : v2_body-returns-else-tree_files-goal {𝓁}
 v2_body-returns-else-tree_files known =
  grind (known)
-  -- pin (Job 44): the depth class, probed three ways, none closed. `steps 12800000` moves the refusal
+  -- pin: inert as j440-dev and j441-dev, kept because it records that `steps` changes only which
+  -- refusal the depth class prints; cited when the goal is split into standalone lemmas. The depth class, probed three ways, none closed. `steps 12800000` moves the refusal
   -- from `grind stopped at its own limit of depth` to `prove a part of the goal as a lemma of its own,
   -- with fewer hypotheses in reach` (j441-dev) -- so the search is not the wall, the hypothesis set is,
   -- and this row's goal is the whole `*-ensures-as-written` for one answer, which is several facts at
@@ -3175,7 +3183,8 @@ validate-returns-clause-some known =
     known.files_of-files.ensures.value, known.in-Some.is, known.in-Some-files_of.is,
     known.in-Some-piece_length.is, known.as_slice.ensures.value,
     get-lookup, name_of)
-  -- pin (Job 44): refused, quoted not retried. The wall is not the keys -- with `kn` in, the code's
+  -- pin: inert as j443-dev and j445-VERDICT-F23.log, kept because it records that the wall is the
+  -- unexpanded `get`, not the keys; cited when `lookup` on an unknown `Value-Dict-pair-list` is reachable. Refused, quoted not retried. The wall is not the keys -- with `kn` in, the code's
   -- `get_bytes info (K_NAME-value {𝓁}).now` and `known.dict_bytes-name.result` sit in the same class and
   -- the spec side still separates: the model keeps `get info (K_NAME-value {𝓁}).now` = `Some x''`
   -- unexpanded, so `get_bytes`'s `elim` on it (`specs/Lib.antt:231-232`) answers for free, and the two
@@ -3205,7 +3214,8 @@ walk_child_into-overflow_sub-result known = grind
 pub tree_root-returns-then-len-ne1 {𝓁} : tree_root-returns-then-len-ne1-goal {𝓁}
 tree_root-returns-then-len-ne1 known =
  grind (known)
-  -- pin (Job 44): the depth class, probed three ways, none closed. `steps 12800000` moves the refusal
+  -- pin: inert as j440-dev and j441-dev, kept because it records that `steps` changes only which
+  -- refusal the depth class prints; cited when the goal is split into standalone lemmas. The depth class, probed three ways, none closed. `steps 12800000` moves the refusal
   -- from `grind stopped at its own limit of depth` to `prove a part of the goal as a lemma of its own,
   -- with fewer hypotheses in reach` (j441-dev) -- so the search is not the wall, the hypothesis set is,
   -- and this row's goal is the whole `*-ensures-as-written` for one answer, which is several facts at
@@ -3833,7 +3843,8 @@ v1_body-returns-then-n_hashes-ceil_div known =
 pub v2_body-returns-then-is_empty {𝓁} : v2_body-returns-then-is_empty-goal {𝓁}
 v2_body-returns-then-is_empty known =
  grind (known)
-  -- pin (Job 44): the depth class, probed three ways, none closed. `steps 12800000` moves the refusal
+  -- pin: inert as j440-dev and j441-dev, kept because it records that `steps` changes only which
+  -- refusal the depth class prints; cited when the goal is split into standalone lemmas. The depth class, probed three ways, none closed. `steps 12800000` moves the refusal
   -- from `grind stopped at its own limit of depth` to `prove a part of the goal as a lemma of its own,
   -- with fewer hypotheses in reach` (j441-dev) -- so the search is not the wall, the hypothesis set is,
   -- and this row's goal is the whole `*-ensures-as-written` for one answer, which is several facts at
