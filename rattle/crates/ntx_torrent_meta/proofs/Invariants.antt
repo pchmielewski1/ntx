@@ -147,9 +147,13 @@ dir_ok = record {
 
 -- The components go on in the opposite order to the walk's: the loop starts at the end of the prefix and
 -- walks back, so what has been pushed is the reverse, empty components dropped, of the part not yet read.
+-- The bound is part of the invariant, not decoration (audit family F2): `i` starts at `prefix.len()` and
+-- decrements, so without it the row's model parks at `i = 1` with `prefix = []` and the index facts die.
 abbrev pub leaf_file {𝓁} : leaf_file-given {𝓁, _}
 leaf_file = record {
-  loop-i = λ now. now.path ≡ drop_empty (reverse (drop now.i now.prefix.now));
+  loop-i = λ now.
+      now.i ≤ length now.prefix.now
+    × now.path ≡ drop_empty (reverse (drop now.i now.prefix.now));
   loop-i-measure = λ now. now.i;
 }
 

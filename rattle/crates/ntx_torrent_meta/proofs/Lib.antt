@@ -322,6 +322,68 @@ paths_eqb-snoc [] (y' ∷ ys) x y h = grind (h)
 paths_eqb-snoc (x' ∷ xs) [] x y h = grind (h)
 paths_eqb-snoc (x' ∷ xs) (y' ∷ ys) x y h = grind (paths_eqb-snoc xs ys x y)
 
+-- ---- the facts the C-fidelity audit names for families F2 (the `leaf_file` path fold, rows
+-- `leaf_file-in_bounds-prefix`, `leaf_file-loop-i-preserved`, `leaf_file-returns`) and F1 (the `byte_rows`
+-- take-step, rows `has_layer_root-loop-i-preserved`, `layers_ok-loop-i-preserved`). Each is over plain
+-- variables, with every premise an ordinary argument rather than an implicit.
+--
+-- VERDICTS, each measured on these bytes before being offered to any row -- no block names them, which in
+-- this log format is what "proved" means (j256-FACTS.log, j258-F2b.log): `drop_empty-app1` PROVED,
+-- `byte_rows-take-step` PROVED, `byte_rows-some-step` PROVED. The fourth named fact, `drop zero xs ≡ xs`, was
+-- REFUSED as a single clause over an implicit -- "on the face `xs = 0` this clause's body is `[]`, but the
+-- extension (path) type requires `drop {0} {A = A} 0 xs'` there" (j256-FACTS.log): `grind` will not induct on
+-- the list for it, and the imported `native.List` set has `drop-take`, `drop-drop`, `length-drop`,
+-- `get_or-drop` and `drop_of_length-le` but no `drop-zero` to rewrite with. The fifth, `i ≤ length prefix.now`,
+-- is not a lemma: it is a conjunct of the `leaf_file` loop invariant in proofs/Invariants.antt, where the
+-- audit says it belongs, and it closed `leaf_file-in_bounds-prefix` by itself (j256-FACTS.log: the only row
+-- this batch closed).
+--
+-- WHY THEY CITE NOTHING (measured, so the next attempt does not repeat it): `grind` treats a bare citation of
+-- a lemma that still has arguments as an error, not a hint -- "`drop_empty-app1` was not used so far: list it
+-- with the arguments that you mean" (j257-F2.log), and identically for the drop-step `drop i xs ≡ get_or xs i d
+-- ∷ drop (i + 1) xs` that is the link `leaf_file-loop-i-preserved` is missing (j258-F2b.log; that lemma proved
+-- in one line over `drop_next`, the way `drop-step-FileMeta` below does, and left the tree because it cited
+-- nothing). Naming the arguments is what a row cannot do: the terms in this row's goal are the pre-body
+-- projections, printed by the checker as a `before.at-…` chain (`before.i.result`,
+-- `((before.at-overflow_sub-i-2.before.before.at-overflow_sub-i.before)…)` in j258-F2b.log) with no source
+-- name to paste, and the checker refuses a paste whose names it had to invent ("`xs'` is not in scope here").
+-- The F1 pair already tried the named-instance route from the other side: `let inv : some (byte_rows (take
+-- known.i.result known.in-Dict.field-0)) ≡ true = grind (known, known.loop-i.invariant)` became its own
+-- obligation with the same three terms, so the loop invariant does not hand over some-ness (j215-B3.log,
+-- recorded on both rows). These three are therefore kept as DECLARED EXHIBITS of the audit's named facts, like
+-- the `addr_end-trailing-empty-file` pair -- each one states, in the checker's own language, the obligation a
+-- row is missing, and none of them is load-bearing for any verdict.
+--
+pub drop_empty-app1 : (xs : List (List ℕ)) (c : List ℕ) →
+    drop_empty (xs ++ [ c ]) ≡ cond (nilp c) (drop_empty xs) (drop_empty xs ++ [ c ])
+unfolding drop_empty nilp
+drop_empty-app1 [] c = grind
+drop_empty-app1 (x ∷ xs) c = grind (drop_empty-app1 xs c)
+
+pub byte_rows-take-step : (xs : List (List ℕ × Value)) (i : ℕ)
+    (r : List (List ℕ × List ℕ)) (k : List ℕ) (bs : List ℕ) →
+    byte_rows (take i xs) ≡ Some r →
+    get_elem? xs i ≡ Some (k , Bytes bs) →
+    byte_rows (take (i + 1) xs) ≡ Some (r ++ [ (k , bs) ])
+unfolding byte_rows
+byte_rows-take-step [] zero r k bs h h2 = grind (h2)
+byte_rows-take-step [] (suc i) r k bs h h2 = grind (h2)
+byte_rows-take-step (x ∷ xs) zero r k bs h h2 = grind (h, h2)
+byte_rows-take-step (x ∷ xs) (suc i) r k bs h h2 =
+  grind (byte_rows-take-step xs i, h, h2)
+
+-- The `some` companion the audit says the take-step needs: both rows ask literally
+-- `some (byte_rows (take known.i.result …)) ≡ true`, and this states that obligation with only the two
+-- premises a loop record would have to hand it -- some-ness at the previous index, and the row the step read
+-- being `Bytes`. No existentials, so the only thing standing between it and a closed row is the row's ability
+-- to name its own goal's terms, which it does not have (see above).
+pub byte_rows-some-step : (xs : List (List ℕ × Value)) (i : ℕ) (k : List ℕ) (bs : List ℕ) →
+    some (byte_rows (take i xs)) ≡ true →
+    get_elem? xs i ≡ Some (k , Bytes bs) →
+    some (byte_rows (take (i + 1) xs)) ≡ true
+unfolding some byte_rows
+byte_rows-some-step xs i k bs h h2 = grind (byte_rows-take-step xs i, h, h2)
+
 pub props_only_two-app : (xs ys : List (List ℕ × Value)) →
   props_only_two (xs ++ ys) ≡ props_only_two xs && props_only_two ys
 unfolding props_only_two
