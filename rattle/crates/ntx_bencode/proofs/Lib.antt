@@ -6593,3 +6593,30 @@ encode-decodes v henc hw =
   let e : pval (suc f) (encodes v ++ []) ≡ Some (v , length (encodes v)) =
     (round-claim (suc f)).0 v hw [] b in
   (f , pval-some-of-eq (suc f) v (encodes v ++ []) (encodes v) (append-nil' (encodes v)) e)
+
+-- ---- the three `signed_of` obligations the checker was never asked for ----
+-- What the C at src/proto/ntx_bencode.c:79, "if (v > (INT64_MAX - 9) / 10) {" really accepts: that gate is
+-- tested before every `v = v * 10 + (d - '0')`, so `v` is at most `(INT64_MAX - 9) / 10` = 922337203685477579
+-- going into a digit and at most 9223372036854775799 coming out. The C therefore refuses `i9223372036854775807e`
+-- and `i-9223372036854775808e` outright -- the two `c reject` rows of testdata/bencode.rt -- and its
+-- src/proto/ntx_bencode.c:87, "node->i = neg ? -v : v;" never sees a magnitude that overflows. The port's
+-- window is the wider one (`acc ≤ specs.max_i64`, or `≤ specs.min_magnitude` under a `-`), so `signed_of` is
+-- asked for `i64::MIN`, which no negation of a positive builds: hence the `acc == MIN_MAGNITUDE` arm's
+-- `0 - 9223372036854775807 - 1`. These three are its `ensures` and the two subtractions that build it; all
+-- three were imported from `crate.needs` with no declaration anywhere, so the checker never demanded them.
+
+pub signed_of-returns {𝓁} : signed_of-returns-goal {𝓁}
+signed_of-returns known =
+  grind (known, int_of-positive, int_of-negative,
+         number_of-digits_to_nat known.args.acc (omega (known, pow10-twenty)))
+
+pub signed_of-overflow_sub-result {𝓁} : signed_of-overflow_sub-result-goal {𝓁}
+signed_of-overflow_sub-result known =
+  grind (known, int_of-negative,
+         number_of-digits_to_nat known.args.acc (omega (known, pow10-twenty)))
+
+pub signed_of-overflow_sub-result-then-acc-eq9223372036854775808 {𝓁} :
+    signed_of-overflow_sub-result-then-acc-eq9223372036854775808-goal {𝓁}
+signed_of-overflow_sub-result-then-acc-eq9223372036854775808 known =
+  grind (known, int_of-negative,
+         number_of-digits_to_nat known.args.acc (omega (known, pow10-twenty)))

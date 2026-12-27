@@ -276,8 +276,13 @@ fn scan(
         } else if MAX_MAGNITUDE < acc {
             if !(neg && acc == MIN_MAGNITUDE) {
                 // The i64 window, on the magnitude with the sign taken into account: see specs/Lib.antt's
-                // header. The C reaches past INT64_MAX by signed overflow instead of refusing
-                // (src/proto/ntx_bencode.c:79).
+                // header. Here the C is narrower than this, not wider: its gate is tested before every digit,
+                // so its running value is at most (INT64_MAX - 9) / 10 = 922337203685477579 going in and at
+                // most 9223372036854775799 coming out -- (src/proto/ntx_bencode.c:79,
+                // "if (v > (INT64_MAX - 9) / 10) {") -- so it refuses `i9223372036854775807e` and
+                // `i-9223372036854775808e` outright (the two `c reject` rows of testdata/bencode.rt) and
+                // src/proto/ntx_bencode.c:87, "node->i = neg ? -v : v;" never needs saturating. This port
+                // takes the two wider magnitudes, which is what `signed_of`'s `MIN_MAGNITUDE` arm is for.
                 return None;
             }
         }
