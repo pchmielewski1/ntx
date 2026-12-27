@@ -1782,6 +1782,18 @@ unfolding member_of byte_rows get_rows entries_of get the lookup dict_of FUEL HA
 -- exit (/tmp/opencode/ntx/task-9-audit.md, audit row 2). Class: `get`/`lookup` free class, one cross-record equation away.
 --   Measured refusal: `It did not look into `Value-Dict-pair-list-back known.in-Dict.field-0`, `get (known'.before.at-in_bounds-value.before.before.before.at-loop-i-init).before.before.before.before.args.whole.now k_piece_layers` whether `Dict (Value-Dict-pair-list-back known.in-Dict.field-0)` is `Int x`, nor every instance of a hypothesis that holds for all values of a variable, so these may not break the goal: the goal fails, where it asks for `Di` (caret `Lib.antt:1844:158`, `j479-VERDICT.log`)
 --   Why it cannot stop ntx from running: no accepted torrent reaches this arm -- `layers_present` is the hypothesis that fails -- and the code's answer to a non-dictionary `piece layers` is `src/core/ntx_torrent_v2_layers.c:12, `if (!layers || layers->t != NTX_BE_DICT) return -1;`` either way. What is owed is the one equation between this arm's `whole` and the outer record's (the `known'` shadowing note below the tactic), not a new fact about layers.
+--   Job 44 C, measured on committed bytes (/tmp/opencode/ntx/j491-VERDICT.log, both targets `found 24
+--   errors`, blocks 48, kinds 32/8/6/2, poison none): the binder is `kd`, the equation below is written
+--   and `grind` proves it, and THIS ARM's tactic closes -- nothing prints at its `grind` any more, and the
+--   block the checker prints for the declaration is now the `Bytes bs` arm's, at `Lib.antt:1827:15`
+--   (`115 ∷ []`, `byte_rows (get_rows (the (get known.args.whole.now k_piece_layers)))`), which was
+--   failing unprinted before: the checker prints one block per failing declaration, so the later one was
+--   all j479 ever showed. The ROW stays open, 24 per target, and `gate_stats --diff j479-VERDICT.log` is
+--   48 v 48 with two blocks changed and nothing closed. Falsified against
+--   /tmp/opencode/ntx/j493-FALS.log -- with `wf` dropped from the hint list and everything else
+--   identical, no block prints here either, so the RENAME closed this arm, not the equation. The equation
+--   is the statement the block asked to have written; it is not load-bearing, and a round wanting the
+--   minimum can delete the `wf` let and its hint.
 has_layer_root-returns-else-deref known =
   -- The key the code reaches for and the key the spec reaches for are the same twelve bytes written twice:
   -- `src/lib.rt:64` has `const K_PIECE_LAYERS: &[u8] = b"piece layers"`, which compiles to the generated
@@ -1872,8 +1884,12 @@ has_layer_root-returns-else-deref known =
                 -- speak of the outer one: "`known'` is not in scope here, so what is shown does not paste
                 -- back as it stands: it is the variable that the text writes `known` further out, and a
                 -- nearer `known` hides it; once the nearer one has another name, it can be written". So:
-                -- rename this arm's binder and state that the two `whole`s are one Value. That is a change
-                -- to the shape of this proof, not one more hypothesis, and it is the next step.
+                -- rename this arm's binder and state that the two `whole`s are one Value. Job 44 C did it:
+                -- the binder is `kd` and `wf` says the two `whole`s are one Value, proved. Measured by j491-VERDICT
+                -- and falsified by j493-FALS: this arm's tactic proves, the row still refuses on its
+                -- `Bytes bs` arm, and `wf` is not what closed it -- the rename is. The next step for THIS
+                -- row is that bytes arm, whose block asks for `byte_rows (get_rows (the (get whole
+                -- k_piece_layers)))` and the numeral list `115 ∷ []`.
                 take-all (List ℕ × Value), member_keys)
         | VList xs ↦ λ e1. λ known. grind (e1, g0, known, known.loop-i.invariant, known.deref-v.ensures.value, known.dict_get-rows.ensures.value, get_list-view, get_list_cases, dict-view-back known.in-Dict.field-0) ] ] in
   step (lookup (entries_of known.args.whole.now) k_piece_layers) refl known
@@ -1883,6 +1899,14 @@ unfolding layers_ok_whole layer_len_ok big_count entries_ok every_big layers_pre
 -- exit (/tmp/opencode/ntx/task-9-audit.md, audit row 3). Class: `get`/`lookup` free class, same route as audit row 2.
 --   Measured refusal: `It did not look into `Value-Dict-pair-list-back known.in-Dict.field-0`, `get (known'.before.at-in_bounds-value.before.before.before.at-loop-i-init).before.before.before.before.before.args.whole.now k_piece_layers` whether `Dict (Value-Dict-pair-list-back known.in-Dict.field-0)` is `Int x`, nor every instance of a hypothesis that holds for all values of a variable, so these may not break the goal: the goal fails, where it asks` (caret `Lib.antt:1932:132`, `j479-VERDICT.log`)
 --   Why it cannot stop ntx from running: `layers_present` makes the arm unreachable, and the refusal of a non-dictionary `piece layers` is the code's own `src/core/ntx_torrent.c:679, `if (lbe.t != NTX_BE_DICT) { ntx_be_free(&lbe); return -1; }`; the proof is the only gap.
+--   Job 44 C, measured on committed bytes (/tmp/opencode/ntx/j491-VERDICT.log, both targets `found 24
+--   errors`, blocks 48, kinds 32/8/6/2, poison none): binder `kd`, the equation below proved, and THIS
+--   ARM's tactic closes -- the printed block for the declaration is now the `Bytes bs` arm's, at
+--   `Lib.antt:1934:15` (`115 ∷ []`, `layer_pairs known.args.whole.now`,
+--   `file_metas_of known.args.fs.now`), failing unprinted before. The ROW stays open, 24 per target;
+--   `gate_stats --diff j479-VERDICT.log` is 48 v 48, two blocks changed, nothing closed. Falsified
+--   against /tmp/opencode/ntx/j493-FALS.log: dropping `wf` from the hint list changes nothing, so the
+--   rename, not the equation, is what closed this arm.
 layers_ok-returns-else-deref known =
   -- The key the code reaches for and the key the spec reaches for are the same twelve bytes written twice:
   -- `src/lib.rt:64` has `const K_PIECE_LAYERS: &[u8] = b"piece layers"`, which compiles to the generated
@@ -1962,7 +1986,10 @@ layers_ok-returns-else-deref known =
                 -- Owed, from its own model: as in `has_layer_root-returns-else-deref`, the goal is
                 -- `Dict (Value-Dict-pair-list-back known.in-Dict.field-0) ≡ Int x` between this arm's
                 -- `whole` and the outer record's, and the block gives the same instruction -- rename this
-                -- arm's binder so the outer `known` can be named, then say the two are one Value.
+                -- arm's binder so the outer `known` can be named, then say the two are one Value. Job 44 C did that
+                -- (`kd`, and `wf` above); this arm's tactic now proves and the row refuses on its `Bytes bs`
+                -- arm instead (j491-VERDICT, caret `Lib.antt:1934:15`), with `wf` not load-bearing
+                -- (j493-FALS).
                 take-all (List ℕ × Value), member_keys, entries_ok, row_ok, layer_len_ok, every_big)
         | VList xs ↦ λ e1. λ known. grind (g0, e1, known, known.loop-i.invariant, known.layers_present.ensures.value, known.dict_get-rows.ensures.value, get_list-view, get_list_cases, dict-view-back known.in-Dict.field-0) ] ] in
   step (lookup (entries_of known.args.whole.now) k_piece_layers) refl known
