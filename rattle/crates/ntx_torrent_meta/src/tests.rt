@@ -38,7 +38,11 @@ fn every_field_of_every_row() {
             Some(m) => {
                 assert!(kat.accept);
                 assert!(&m.name[..] == kat.meta_name);
-                assert!(m.piece_length == kat.piece_length as u32);
+                // compared the other way round on purpose: `TorrentKat.piece_length` is a `usize`
+                // (testdata/torrent.rt:36) and `TorrentMeta.piece_length` a `u32` (src/lib.rt:37), so casting
+                // the table's value down would let a row of `2 ^ 32 + 8` agree with `8`. Widening the
+                // validator's `u32` loses nothing and the claim is strictly stronger.
+                assert!(kat.piece_length == m.piece_length as usize);
                 assert!(m.private == kat.private);
                 match &m.v1_pieces {
                     None => assert!(!kat.has_pieces),
@@ -110,16 +114,23 @@ fn every_field_of_every_row() {
 #[test]
 fn the_c_divergences_are_the_labelled_rows() {
     assert!(TORRENT_KATS.len() == 95);
-    let mut labelled = 0;
+    // The count is kept as the rows themselves rather than an `i32` counter. `labelled += 1` owes a
+    // `labelled + 1 <= i32::MAX` that only the table's own row count can answer, and the theorem action that
+    // checks this file cannot name `TORRENT_KATS` to say what that count is (the note in
+    // proofs/ForTests.antt keeps the reason). Collecting the labelled rows and asking for `len()` is the same
+    // guard -- it still refuses both an unlabelled row that claims a divergence and a labelled one that does
+    // not, and it still refuses seventeen turning into zero -- and it is the shape the assert above already
+    // proves: grind computes a `len()` over the table when the claim is posed as an assert.
+    let mut labelled: Vec<Vec<u8>> = Vec::new();
     for kat in TORRENT_KATS {
         if 0 < kat.c_divergence.len() {
-            labelled += 1;
+            labelled.push(copy_bytes(kat.name));
             assert!(is_labelled(kat.name));
         } else {
             assert!(!is_labelled(kat.name));
         }
     }
-    assert!(labelled == 17);
+    assert!(labelled.len() == 17);
 }
 
 /// The seventeen labelled rows: eleven about the v1 `name` and `path` elements, whose four refusals this

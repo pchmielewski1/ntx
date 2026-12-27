@@ -1,9 +1,10 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- The two KAT loops. A counter that grows by one at most per row is bounded by the rows it has already
--- passed: the rows still to come plus the rows counted never exceed the rows there were, and that is what
--- keeps `labelled + 1` inside `i32` without quoting the row count.
+-- The two KAT loops. `tests-every_field_of_every_row` has no arithmetic to keep: every bound its body needs
+-- is a range the generated rows carry. `tests-the_c_divergences_are_the_labelled_rows` counts the labelled
+-- rows into a `Vec` and asks for its `len()`, so the loop state holds a list, not an `i32` counter, and the
+-- guard lives in the assert rather than in an invariant -- see the note at the loop in `src/tests.rt`.
 from RattleGenerated.Prelude use ThisTarget
 mod Tests {𝓁} ⦃this_target : ThisTarget⦄ where
 from RattleGenerated.Prelude use length, pos, ⊤, ℤ, ◌+ℤ◌, ◌≤◌, ◌≤ℤ◌
@@ -18,11 +19,13 @@ tests-every_field_of_every_row = record {
   loop-j = λ now. now.j ≤ length now.f.now.path × now.j ≤ length now.want.now.path.now
 }
 
+-- The loop that collects the labelled rows owes no arithmetic: `labelled` is the rows themselves, and
+-- `assert!(labelled.len() == 17)` after the loop is the guard, in the shape `assert!(TORRENT_KATS.len() ==
+-- 95)` above it already proves. Naming the count here would only hand the model a number it is free to pick,
+-- which is what the old refusal did -- it answered `length_in ... = 2147483649` to keep
+-- `labelled +ℤ pos 1 ≤ℤ pos 2147483647` false (j221-BASE.log, proofs/ForTests.antt:34).
 abbrev pub tests-the_c_divergences_are_the_labelled_rows :
     goal.tests-the_c_divergences_are_the_labelled_rows-given {0}
 tests-the_c_divergences_are_the_labelled_rows = record {
-  loop-kat = λ now.
-      pos zero ≤ℤ now.labelled
-    × now.labelled +ℤ pos (length now.kat-iterator)
-        ≤ℤ pos (length now.kat-iterator-initial)
+  loop-kat = λ now. ⊤
 }

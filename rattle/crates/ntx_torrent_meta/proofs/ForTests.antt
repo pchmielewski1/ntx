@@ -1,8 +1,12 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- The two obligations the KAT loops themselves owe, each written as the declaration the checker prints for it,
--- so an obligation is a named open fact in a file instead of an absence in an error list.
+-- The obligations the KAT loops themselves owe, each written as the declaration the checker prints for it, so
+-- an obligation is a named open fact in a file instead of an absence in an error list. One row used to sit
+-- here, `tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled`, the `labelled += 1` of an `i32`
+-- counter; `src/tests.rt` now counts the labelled rows into a `Vec` and asserts its `len()`, which is the
+-- same guard without an addition, so that obligation is gone rather than proved -- the checker answers
+-- `module ...crate.needs has no tests-...-overflow_add-labelled-goal that can be named from here` for it.
 --
 -- Why here, and not next to the given records. `rattle_library` compiles `proofs/` twice, once with `--tests`
 -- and once without (bazel/proofs.bzl:247 and :252), and a `tests-<name>-known` record exists only in the first:
@@ -15,20 +19,23 @@
 -- module that cites no goal or invariant". This file cites `crate.needs` and nothing else, which is the shape of
 -- rattle/tests/runner/halves/proofs/ForTests.antt.
 --
--- Both names are exactly as the checker prints them, `!` in the first included; neither is renamed to suit a
--- tool. Both attempts are `grind (known)` alone, which cannot raise a wrong-field-name error, so each obligation
--- answers in its own words.
+-- The name is exactly as the checker prints it, `!` included; it is not renamed to suit a tool. The attempt is
+-- `grind (known)` alone, which cannot raise a wrong-field-name error, so the obligation answers in its own
+-- words. It closes: `j240-VECCOUNT.log` has no block anywhere in this file and both targets answer
+-- `found 32 errors`. That is the up-cast `src/tests.rt:45` making it, not a weakened claim -- with the cast
+-- back the way it was the goal was `known.in-Some.field-0.now.piece_length < 2 ^ 32` and grind's model
+-- answered `4294967296` (j221-BASE.log); what it asks now, and what grind proves from the ranges the contract
+-- gives, is `known.in-Some-validate.field-0.piece_length < address_space known.target`, which the refusal
+-- under `grind only (known.this-call)` printed verbatim (j241-FALSIFY.log:33). Deleting the hypothesis is the
+-- falsification: that build has 65 blocks and `found 33 errors` on the tests target where j240 has 64 and 32.
 from RattleGenerated.Prelude use ThisTarget
 mod ForTests ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ntx_torrent_meta.crate.needs use
-    tests-every_field_of_every_row-assert!cast-piece_length-then-eq-goal,
-    tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled-goal
+    tests-every_field_of_every_row-assert!cast-piece_length-then-eq-goal
 
 pub tests-every_field_of_every_row-assert!cast-piece_length-then-eq {𝓁} :
     tests-every_field_of_every_row-assert!cast-piece_length-then-eq-goal {𝓁}
 tests-every_field_of_every_row-assert!cast-piece_length-then-eq known = grind (known)
 
-pub tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled {𝓁} :
-    tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled-goal {𝓁}
-tests-the_c_divergences_are_the_labelled_rows-overflow_add-labelled known = grind (known)
+
