@@ -45,7 +45,11 @@ OPENQ = "`\x22\u201c\u201d\u2032\u00b4"
 # A separator is required, so "cite then prose" cannot be mistaken for "cite then quotation", and the capture
 # is non-greedy so it stops at the first closing quote -- C code inside a quotation is full of parentheses,
 # and excluding them made the regex reach past the real quotation and capture unrelated prose instead.
-CITED = re.compile(COORD + r"\s*[,;]\s*[" + OPENQ + r"]([^" + OPENQ + r"]{6,240}?)[" + OPENQ + r"]")
+# An escaped quote (`\"`) is allowed inside, because C lines that quote a string literal are exactly the lines
+# worth citing: `crates/ntx_btmsg/specs/Lib.antt` cites src/core/ntx_session_bt_hs.c:74,
+# `memcpy(m + 1, "BitTorrent protocol", 19);`, and without the `\\.` alternative the capture stopped at the
+# first `\"`, kept the backslash, and reported a truthful cite as a MISMATCH.
+CITED = re.compile(COORD + r"\s*[,;]\s*[" + OPENQ + r"]((?:[^" + OPENQ + r"\\]|\\.){6,240}?)[" + OPENQ + r"]")
 
 LEADER = re.compile(r"^\s*(?:--|//+|/\*+|\*+)\s?")
 
@@ -121,6 +125,9 @@ def scan(crate: pathlib.Path, repo: pathlib.Path, quiet: bool) -> tuple[int, int
             seen: set[tuple[str, str, str | None]] = set()
             for m in CITED.finditer(joined):
                 path, lo_s, hi_s, quote = m.group(1), m.group(2), m.group(3), m.group(4)
+                # `\"` in a comment stands for the `"` the C actually has: strip the escaping backslash so the
+                # comparison is against the source line, not against the comment's escaping of it.
+                quote = re.sub(r"\\([" + OPENQ + r"])", r"\1", quote)
                 seen.add((path, lo_s, hi_s))
                 total += 1
                 at = physical_line(run, f"{path}:{lo_s}", first)
@@ -230,6 +237,19 @@ def self_test(repo: pathlib.Path) -> int:
     bad, _, _ = scan(crate, root, quiet=True)
     if bad != 0:
         bad_cases.append(f"prose-only cite reported {bad} bad (want 0 -- that is the false-positive class)")
+
+    # A quoted C line that itself contains a string literal: the escape must not break the comparison.
+    (root / "rattle" / "src").mkdir(parents=True, exist_ok=True)
+    (root / "rattle" / "src" / "demo.c").write_text('int main(void) {\n    puts("hello world");\n}\n',
+                                                    encoding="utf-8")
+    write_proofs('-- writes the greeting (src/demo.c:2, "    puts(\\"hello world\\");") on its own line.\n')
+    bad, _, _ = scan(crate, root, quiet=True)
+    if bad != 0:
+        bad_cases.append(f"a cite quoting a C line with an escaped string literal reported {bad} bad (want 0)")
+    write_proofs('-- writes the greeting (src/demo.c:2, "    puts(\\"goodbye world\\");") on its own line.\n')
+    bad, _, _ = scan(crate, root, quiet=True)
+    if bad != 1:
+        bad_cases.append(f"a cite mis-quoting a C line with an escaped string literal reported {bad} bad (want 1)")
 
     # The `.py` rule, pinned: a generator cite is checked by its sentence, not by its line, because our own
     # generator is edited by every crate's work and a line number there pins nothing about the C.
