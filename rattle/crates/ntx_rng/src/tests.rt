@@ -1,4 +1,4 @@
-use crate::fill;
+use crate::{fill, keep_going};
 
 /// The empty request. It is answered without the syscall, so this is the one case whose answer
 /// does not depend on the kernel at all: `fill` says yes and leaves the caller's nothing alone.
@@ -47,6 +47,23 @@ fn the_boundary_is_where_the_contract_says() {
 fn a_pool_sized_request_is_answered() {
     let mut pool: [u8; 256] = [0; 256];
     assert!(fill(&mut pool) != None);
+}
+
+/// The loop's guard, run rather than read: the truth table `fill`'s two counters are built on.
+/// `asked` is 64 here, any buffer's size. The two ceilings are the C's -- `if (eagain >= 10)`
+/// (src/crypto/ntx_rng.c:34, "if (eagain >= 10) rng_die(") for answers that report no bytes, and
+/// `while (got < sizeof rng_buf)` (src/crypto/ntx_rng.c:27, "while (got < sizeof rng_buf)") for
+/// rounds that report some, whose count is this function's `sizeof rng_buf`. This is the only way to
+/// test an unconfined function's loop policy at all: `keep_going` IS the loop's condition, and the
+/// kernel cannot be asked to answer short on demand. The contract gate for the same boolean is its
+/// own `ensures` in `src/lib.rt`; the round bound had neither until now.
+#[test]
+fn the_guard_stops_at_both_bounds() {
+    assert!(keep_going(9, 0, 64)); // nine answers reported nothing: one more round is allowed
+    assert!(!keep_going(10, 0, 64)); // the C's ten, and the loop is over
+    assert!(!keep_going(0, 64, 64)); // the bound the C does not need and we do: no more rounds
+    assert!(keep_going(0, 63, 64)); // one round of headroom left on it
+    assert!(!keep_going(0, 0, 0)); // an empty request must not spin
 }
 
 /// The wrapper over a buffer bigger than a block, and over calls in a row: each is a fresh

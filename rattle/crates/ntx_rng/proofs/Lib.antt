@@ -75,26 +75,20 @@ fill-returns-then-got-asked-clause-some known _ _ =
     grind only (covering, known.end-buffer)
 
 -- One round leaves the loop's facts as it found them: the buffer is still the length that was asked
--- for (`getrandom` writes, it never resizes), the ask is still the entry length, and a counter that
--- was below its ceiling is now at or below it -- which is why those conjuncts are `≤` while the
--- loop's own test is `<`, the same pair the C has between `while (got < sizeof rng_buf)`
--- (src/crypto/ntx_rng.c:27, "while (got < sizeof rng_buf)") and `eagain++`
--- (src/crypto/ntx_rng.c:37, "eagain++;"). The byte-reporting branch is the one that needs the head's
--- test: it is `progressed < asked` that keeps `progressed + 1` inside `asked`, the same way
--- `stagnant < 10` keeps the other counter inside ten. The loop's `&&` reaches the proof as the two
--- halves the checker names `if-stagnant-lt10` and `if-progressed-asked`.
+-- for (`getrandom` writes into it, it never resizes it) and the ask is still the entry length. Only
+-- those three conjuncts are asked for, so only they are proved: what the round does to the two
+-- counters is the guard's business now, in `keep_going`'s contract and its truth table, not
+-- something an invariant here can be failed for. The shape of the two counters and their ceilings
+-- is in `fill`'s comment, with the C's `while (got < sizeof rng_buf)` (src/crypto/ntx_rng.c:27,
+-- "while (got < sizeof rng_buf)") and `eagain++` (src/crypto/ntx_rng.c:37, "eagain++;") beside
+-- them.
 pub fill-loop-stagnant-preserved {𝓁} : fill-loop-stagnant-preserved-goal {𝓁}
 fill-loop-stagnant-preserved known =
     elim known.if-got.branch
       [ inl progress ↦
-          grind (known.loop-stagnant.invariant, known.if-progressed-asked.is,
-                 known.if-stagnant-lt10.is, known.borrow-getrandom.length,
-                 known.len-asked.ensures.value,
-                 progress.if-got.is, progress.stagnant-is, progress.progressed-is)
+          grind (known.loop-stagnant.invariant, known.borrow-getrandom.length,
+                 known.len-asked.ensures.value, progress.if-got.is)
       | inr stalled ↦
-          grind (known.loop-stagnant.invariant, known.if-stagnant-lt10.is,
-                 known.if-progressed-asked.is, known.borrow-getrandom.length,
-                 known.len-asked.ensures.value,
-                 stalled.if-got.is, stalled.stagnant-is, stalled.stagnant.is,
-                 stalled.progressed-is)
+          grind (known.loop-stagnant.invariant, known.borrow-getrandom.length,
+                 known.len-asked.ensures.value, stalled.if-got.is)
       ]

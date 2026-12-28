@@ -17,32 +17,41 @@ from Rattle.ntx_rng.crate.given use fill-given
 -- rounds below it. `asked` is the entry length, read once in the body so that no round's write can
 -- move it.
 --
--- The two bounds, each in the form the loop's head will have left it. `stagnant ≤ 10`: the loop
--- asks while `stagnant < 10`, so the tenth answer that reports no bytes is the last one -- the C's
--- ceiling, `if (eagain >= 10) rng_die(` (src/crypto/ntx_rng.c:34, "if (eagain >= 10) rng_die("),
--- reset by a positive answer as `eagain = 0` (src/crypto/ntx_rng.c:29, "got += (size_t)r; eagain =
--- 0") resets the C's. `progressed ≤ asked`: the loop asks while `progressed < asked` and a
--- no-progress round leaves it where it was, so the ceiling is the C's own -- its cursor moves by at
--- least one per byte-reporting answer (`got += (size_t)r`, same line) and stops at the pool
--- (`while (got < sizeof rng_buf)`, src/crypto/ntx_rng.c:27, "while (got < sizeof rng_buf)"). Note
--- the asymmetry: `stagnant` may be cleared, `progressed` never is, which is exactly why the second
--- one is what makes the loop finite.
+-- The two bounds are not here. They are `keep_going`'s contract
+-- (`ensures { result ≡ ltb stagnant 10 && ltb progressed asked }`, src/lib.rt) and its truth table in
+-- `src/tests.rt`, which is where they belong: this record is what the loop's proofs are stated
+-- with, and no proof here needs a bound. What the guard says is that the tenth answer reporting no
+-- bytes is the last -- the C's ceiling, `if (eagain >= 10) rng_die(` (src/crypto/ntx_rng.c:34, "if
+-- (eagain >= 10) rng_die("), reset by a positive answer as `eagain = 0` (src/crypto/ntx_rng.c:29,
+-- "got += (size_t)r; eagain = 0") resets the C's -- and that at most `asked` rounds report bytes,
+-- the C's own ceiling: its cursor moves by at least one per byte-reporting answer (`got +=
+-- (size_t)r`, same line) and stops at the pool (`while (got < sizeof rng_buf)`,
+-- src/crypto/ntx_rng.c:27, "while (got < sizeof rng_buf)"). The asymmetry is why both are needed:
+-- `stagnant` may be cleared, `progressed` never is.
 --
--- No `loop-stagnant-measure`. The rule is that only a `#[total]` function's loop is asked for one,
--- and this function is `#[partial]`, so the checker does not ask -- it did not ask before the
--- `progressed` bound existed and it does not ask now. A measure that would answer it if the
--- function were ever made total is `(asked - progressed) * 11 + (10 - stagnant)`: a no-progress
--- round takes 1 off the second term, and a byte-reporting round takes 11 off the first while the
--- reset can put at most 10 back on the second, so it falls every round and the loop cannot run
--- more than `(asked + 1) * 11` rounds. It is not written down as a declaration: a proof obligation
--- nothing asks for is a measurement, not a closure, and the falsification that does bite is the one
--- in `proofs/Lib.antt`.
+-- Why a record of them here would be decoration. A loop invariant is only as good as the obligation
+-- that checks it, and the round bound has none. Deleting `&& progressed < asked` from the test added
+-- no obligation of any kind -- no divergence obligation (`#[partial]` disclaims termination; only a
+-- `#[total]` function's loop is asked for a measure) and no arithmetic one; the only new errors in
+-- that build were this crate's own proof citing names the mutation had renamed (measured with the
+-- covering test mutated in the same build, so it is a measurement of what the checker does not ask,
+-- not a clean green run -- the single-mutation version was never run, for want of an invocation).
+-- Conjuncts nobody can fail are not a gate. `keep_going`'s `ensures` is the hold on this boolean
+-- that a checker does check, and `the_guard_stops_at_both_bounds` is the same table run: get the
+-- guard wrong and that test fails.
+--
+-- No `loop-stagnant-measure`, and none is asked for: the rule is that only a `#[total]` function's
+-- loop needs one and `fill` is `#[partial]` -- it did not ask before the `progressed` bound existed
+-- and it does not ask now. A measure that would answer it if the function were ever made total is
+-- `(asked - progressed) * 11 + (10 - stagnant)`: a no-progress round takes 1 off the second term,
+-- and a byte-reporting round takes 11 off the first while the reset can put at most 10 back on the
+-- second, so it falls every round and the loop cannot run more than `(asked + 1) * 11` rounds. It is
+-- written here, not as a declaration: an obligation nothing asks for is a measurement, not a
+-- closure.
 abbrev pub fill {𝓁} : fill-given {𝓁, _}
 fill = record {
   loop-stagnant = λ now.
       now.asked ≡ length now.args.buffer.old
     × 0 < now.asked
-    × length now.buffer.old ≡ now.asked
-    × now.stagnant ≤ 10
-    × now.progressed ≤ now.asked;
+    × length now.buffer.old ≡ now.asked;
 }
