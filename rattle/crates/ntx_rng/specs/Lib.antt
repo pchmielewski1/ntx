@@ -10,7 +10,7 @@ from RattleIntegers.Integer use pos as of_nat
 -- asked for `want` bytes with no flags -- by returning `want` itself, which is the only answer
 -- `fill` calls success. `request` and `Made` are std's own shape for a syscall
 -- (library/std/specs/System/Linux.antt), reached here rather than restated: `getrandom` is
--- declared with them at library/std/src/os/linux.rt:2586, so this is the very fact that call
+-- declared with them at library/std/src/os/linux.rt:2586, "ensures { specs.linux.Made (specs.linux.request"), so this is the very fact that call
 -- hands back, named.
 --
 -- Nothing here says *what* the bytes are. That is deliberate: the bytes are the point of the

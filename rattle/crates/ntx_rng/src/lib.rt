@@ -3,16 +3,86 @@
 #[cfg(test)]
 mod tests;
 
-/// Fills `buffer` from the kernel's random source: one `getrandom(2)` with no flags, asked for
-/// `buffer.len()` bytes. The wrapper is deliberately thin -- two statements over
-/// `std::os::linux::getrandom` (library/std/src/os/linux.rt:2584) -- because everything about
-/// this crate has to stay provable, and the one thing no contract can say about random bytes is
-/// what they are.
+/// Fills `buffer` from the kernel's random source: `getrandom(2)` with no flags, asked for
+/// `buffer.len()` bytes, and asked again as many times as it takes to get one answer that covers
+/// the whole buffer. The wrapper is deliberately thin -- two statements over
+/// `std::os::linux::getrandom` (library/std/src/os/linux.rt:2584, "pub fn getrandom(buffer_1:
+/// &mut [u8], number_2: u32) -> isize") inside one retry loop -- because everything about this
+/// crate has to stay provable, and the one thing no contract can say about random bytes is what
+/// they are.
 ///
-/// `Some(())` means the syscall reported writing every byte; `None` is any other answer, which is
-/// how this says "no randomness" without panicking. An empty buffer is answered without the
-/// syscall at all: asking for nothing is already satisfied, and `getrandom`'s own contract
-/// requires a non-empty buffer (library/std/src/os/linux.rt:2585).
+/// # Why there is a loop
+///
+/// A read may legitimately answer with fewer bytes than it was asked for. The C says so in its own
+/// comment, `accumulate until all 256 bytes are` (src/crypto/ntx_rng.c:21-23, "accumulate until all
+/// 256 bytes are"), and its refill treats a short answer as progress and asks again for the rest:
+/// `while (got < sizeof rng_buf)` (src/crypto/ntx_rng.c:27, "while (got < sizeof rng_buf)") over
+/// `read(rng_fd, rng_buf + got, sizeof rng_buf - got)` (src/crypto/ntx_rng.c:28, "read(rng_fd,
+/// rng_buf + got, sizeof rng_buf - got)") and `got += (size_t)r; eagain = 0`
+/// (src/crypto/ntx_rng.c:29, "got += (size_t)r; eagain = 0"). It has no failure return at all:
+/// `void ntx_rand_bytes(void *buf, size_t n)` (src/crypto/ntx_rng.c:56, "void ntx_rand_bytes(void
+/// *buf, size_t n)") either hands over every byte or the process dies. So one transient short
+/// answer -- the EINTR the C's own comment names -- must not end the caller, and asking exactly
+/// once, as an earlier version of this function did, made it end: `None`.
+///
+/// # What the loop does not do, and why not
+///
+/// It re-asks for the *whole* buffer rather than banking a short answer and asking for the rest at
+/// a cursor. That is a real difference from `got += (size_t)r` (src/crypto/ntx_rng.c:29, "got +=
+/// (size_t)r; eagain = 0"), and it is forced by this function's own `ensures some`: `specs.filled`
+/// (specs/Lib.antt:19, "abbrev pub filled : List ℕ → List ℕ → ℕ → Type 0") is std's shape for ONE
+/// syscall that asked for `want` bytes and answered `want` itself
+/// (library/std/src/os/linux.rt:2586, "ensures { specs.linux.Made (specs.linux.request"), so a
+/// `Some` may only be built from an answer that covers `buffer` by itself. Two rounds that each
+/// covered part hand over no such fact -- neither of them asked for `buffer.len()` -- and the
+/// contract is not there to be weakened to fit the code. The price is that the kernel may be asked
+/// for the same bytes more than once. The gain is that the `Some` answer says something the C's
+/// pool answer does not: every byte of `buffer` came from one answer that reported writing all of
+/// them.
+///
+/// # The bound, and where its number comes from
+///
+/// Ten answers in a row that reported no bytes at all. That is the C's own bound on no-progress,
+/// `if (eagain >= 10) rng_die(` (src/crypto/ntx_rng.c:34, "if (eagain >= 10) rng_die("), and like
+/// the C's it counts attempts that made no progress rather than iterations: an answer of some bytes
+/// resets it, which is what `eagain = 0` (src/crypto/ntx_rng.c:29, "got += (size_t)r; eagain = 0")
+/// does there. An unbounded retry would be neither faithful nor provable.
+///
+/// Three differences from the C, all of them here rather than hidden in the code:
+/// - The C's counter belongs to `EAGAIN` alone (src/crypto/ntx_rng.c:33, "if (errno == EAGAIN) {");
+///   `if (r == 0) continue;` (src/crypto/ntx_rng.c:30, "if (r == 0) continue;") and
+///   `if (errno == EINTR) continue;` (src/crypto/ntx_rng.c:31, "if (errno == EINTR) continue;") go
+///   round again uncounted. This answer is one number with no `errno` in it, so every answer that
+///   reports no bytes counts here: the C spins forever on a source that keeps answering zero, this
+///   one says `None` after ten.
+/// - At its bound the C does not return, it kills the process:
+///   `rng_die("ntx_rng: EAGAIN persistent` (src/crypto/ntx_rng.c:34, "if (eagain >= 10) rng_die("),
+///   and for an error it does not recognise `rng_die("ntx_rng: read error`
+///   (src/crypto/ntx_rng.c:40, "rng_die("). `#[never_panics]` is why neither is ported: no
+///   `rng_die`, no `exit(1)`, no `abort()`. `None` is how this function says the same thing.
+/// - The C takes care that the pool's tail never serves bytes already handed out
+///   (src/crypto/ntx_rng.c:21-23, "accumulate until all 256 bytes are"); this function gets a
+///   stronger property from the shape above for free -- a `Some` buffer has never been served
+///   before, because no earlier round's bytes survive into it.
+///
+/// # What `None` obliges the caller to do
+///
+/// `None` is where the C would have stopped the program: `abort();`
+/// (src/crypto/ntx_rng.c:32, "if (errno == EIO || errno == EACCES) abort();"),
+/// `rng_die("ntx_rng: EAGAIN persistent` (src/crypto/ntx_rng.c:34, "if (eagain >= 10) rng_die("),
+/// `rng_die("ntx_rng: read error` (src/crypto/ntx_rng.c:40, "rng_die("), and
+/// `if (rng_fd < 0) abort();` (src/crypto/ntx_rng.c:48, "if (rng_fd < 0) abort();"). So: **a caller
+/// that sees `None` has lost its randomness and must treat that as fatal, and must never read
+/// `buffer`.** There is deliberately no `ensures` clause about `buffer`'s contents for `None`, and
+/// none may be added: after a short positive answer the syscall may already have written a prefix of
+/// `buffer`, so `buffer.new ≡ buffer.old` is false on that path. Saying nothing is the correct
+/// contract; the obligation above is what makes it safe, and it is the caller's, not this
+/// function's.
+///
+/// `Some(())` means one answer covered the buffer; an empty buffer is answered without the syscall
+/// at all, since asking for nothing is already satisfied and `getrandom`'s own contract requires a
+/// non-empty buffer (library/std/src/os/linux.rt:2585, "requires buffer_1 { 0 < length
+/// buffer_1.old }").
 #[partial]
 #[never_panics]
 #[unconfined]
@@ -27,15 +97,30 @@ pub fn fill(buffer: &mut [u8]) -> Option<()>
         return Some(());
     }
 
-    // The length is read before the call: the syscall is allowed to write every byte of the
-    // buffer, and the answer is compared against what was asked for, not against whatever the
-    // slice looks like afterwards.
+    // The length is read before the loop: every round asks for that many bytes -- the C asks for
+    // `sizeof rng_buf - got` (src/crypto/ntx_rng.c:28, "read(rng_fd, rng_buf + got, sizeof rng_buf
+    // - got)"), which is the same number while nothing has been banked -- and the answer is
+    // compared against what was asked for, not against whatever the slice looks like afterwards.
     let asked = buffer.len();
     prove! { 0 < length buffer.old };
-    let got = std::os::linux::getrandom(buffer, 0);
-    if got == asked as isize {
-        Some(())
-    } else {
-        None
+
+    // Answers in a row that reported no bytes: the C's `int eagain = 0` (src/crypto/ntx_rng.c:26,
+    // "int eagain = 0;") with the same ceiling as `if (eagain >= 10)`
+    // (src/crypto/ntx_rng.c:34, "if (eagain >= 10) rng_die(").
+    let mut stagnant: usize = 0;
+    while stagnant < 10 {
+        let got = std::os::linux::getrandom(buffer, 0);
+        if got == asked as isize {
+            // The covering answer: one call reported writing all `asked` bytes, which is exactly
+            // what `ensures some` is allowed to claim, whatever the rounds above it left behind.
+            return Some(());
+        }
+        if 0 < got {
+            // Short, but progress: the C clears its counter on the same event.
+            stagnant = 0;
+        } else {
+            stagnant += 1;
+        }
     }
+    None
 }

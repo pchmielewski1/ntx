@@ -6,12 +6,87 @@ from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌,
-    ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+    ◌++◌, ◌+◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use elements, lengths
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.std.specs.System.Linux use AreFilled, IsCall, request
+from RattleDenotation.Platform use SystemRequest
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ntx_rng.crate.needs use
+    fill-loop-stagnant-preserved-goal, fill-returns-then-got-asked-clause-some-goal
 
--- `fill` has no loop, so there is nothing here to keep true from one round to the next. What it
--- does have is the boundary the body states for itself, `prove! { 0 < length buffer.old }` at the
--- point where the empty buffer has already gone home: that is the one check that the syscall is
--- only ever asked for bytes that exist.
+-- `fill` states its own boundary in the body, `prove! { 0 < length buffer.old }` at the point where
+-- the empty buffer has already gone home: the syscall is only ever asked for bytes that exist. The
+-- retry adds the loop in `proofs/Invariants.antt`, and this one lemma, which is what makes the
+-- rounds below the accepted one harmless.
+--
+-- Why it is true, and why it needs the answer to be a covering one. The record of a syscall is a
+-- call, its request, and what came back (library/std/src/os/linux.rt:2586, "ensures {
+-- specs.linux.Made (specs.linux.request"). `AreFilled` (library/std/specs/System/Linux.antt:71,
+-- "AreFilled (buffer ∷ rest) received =") says the buffer after is its answer's bytes at the front
+-- and, past them, exactly the buffer before -- so the buffer a round started from matters only in
+-- the tail. For an answer that reported `want` bytes, the bytes received are at least `want` of them
+-- (logic/specs/src/SystemCalls.antt:583, "count ≤ length (get_or call.received 0 [])") and the
+-- buffer is `want` bytes long, so there is no tail: two buffers of that length agree past it, and
+-- the one call that filled the round's buffer filled the caller's just as well. That is the whole
+-- reason the loop accepts only a covering answer -- with a short answer there *is* a tail, the claim
+-- is false, and no lemma could rescue it.
+--
+-- The hypothesis is spelled the way the call's own `ensures` spells it -- `[ length before, 0 ]` and
+-- the answer as it came back, not as `pos want` -- so the loop's round hands itself over as it
+-- stands (library/std/src/os/linux.rt:2586, "ensures { specs.linux.Made (specs.linux.request").
+pub filled-of-covering : (before entry after : List ℕ) (want : ℕ) (answer : ℤ) (call : Exchange)
+    → IsCall (request "getrandom" [ length before, 0 ] []) call
+    → answer ≡ call.result
+    → AreFilled [ (before, after) ] call.received
+    → answer ≡ pos want
+    → length entry ≡ want → length before ≡ want
+    → filled entry after want
+filled-of-covering before entry after want answer call is-call from-answer filled-up said len-entry len-before =
+    let fills : AreFilled [ (entry, after) ] call.received =
+        grind (filled-up, is-call.1, len-entry, len-before, elements, lengths)
+    in
+    let what-it-answered : pos want ≡ call.result = sym said ∙ from-answer
+    in
+    ( call
+    , subst (λ (asked : SystemRequest). IsCall asked call)
+            (ap (λ n. request "getrandom" [ n, 0 ] []) len-before) is-call
+    , (what-it-answered, fills) )
 
 pub ruleset default_tactic = (auto, with_elements, with_lists, with_powers)
+
+-- The round that answered for the whole buffer. Everything the earlier rounds wrote is in
+-- `known.loop-stagnant.buffer`, the buffer as it stood when this round asked; `filled-of-covering`
+-- is what says none of it survives a covering answer, so the contract's `buffer.old` is the buffer
+-- the caller came in with and not the one this round overwrote.
+pub fill-returns-then-got-asked-clause-some {𝓁} : fill-returns-then-got-asked-clause-some-goal {𝓁}
+fill-returns-then-got-asked-clause-some known _ _ =
+    let made = known.getrandom-got.ensures.value
+    in
+    let covering :
+        filled known.args.buffer.old known.borrow-getrandom.new (length known.args.buffer.old) =
+            filled-of-covering known.loop-stagnant.buffer known.args.buffer.old
+                known.borrow-getrandom.new (length known.args.buffer.old) known.getrandom-got.result
+                made.0 made.1 made.2.0 made.2.1
+                (known.if-got-asked.is ∙ ap pos known.len-asked.ensures.value)
+                refl known.loop-stagnant.buffer-keeps_length
+    in
+    grind only (covering, known.end-buffer)
+
+-- One round leaves the loop's facts as it found them: the buffer is still the length that was asked
+-- for (`getrandom` writes, it never resizes), the ask is still the entry length, and a counter that
+-- was below ten is now at most ten -- which is why that conjunct is `≤` while the loop's own test is
+-- `<`, the same pair the C has between `while (got < sizeof rng_buf)` (src/crypto/ntx_rng.c:27,
+-- "while (got < sizeof rng_buf)") and `eagain++` (src/crypto/ntx_rng.c:37, "eagain++;").
+pub fill-loop-stagnant-preserved {𝓁} : fill-loop-stagnant-preserved-goal {𝓁}
+fill-loop-stagnant-preserved known =
+    elim known.if-got.branch
+      [ inl progress ↦
+          grind (known.loop-stagnant.invariant, known.borrow-getrandom.length,
+                 known.len-asked.ensures.value, progress.if-got.is, progress.stagnant-is)
+      | inr stalled ↦
+          grind (known.loop-stagnant.invariant, known.loop-stagnant-test.is,
+                 known.borrow-getrandom.length, known.len-asked.ensures.value,
+                 stalled.if-got.is, stalled.stagnant-is, stalled.stagnant.is)
+      ]

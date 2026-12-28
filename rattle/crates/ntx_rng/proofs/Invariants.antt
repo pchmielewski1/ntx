@@ -7,8 +7,28 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌,
     ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use get_or, replicate
+from Rattle.ntx_rng.crate.given use fill-given
 
--- No loops in this crate, so no loop has an invariant to state. If `fill` ever grows one -- a
--- retry on a short read, say -- it belongs here, in the shape the other crates use: a `record`
--- under the loop's own name, naming what the bytes written so far are equal to and a measure that
--- falls.
+-- The retry. What each round has to know is that the buffer is still the length it was asked for
+-- -- `getrandom` writes into it and never resizes it (library/std/src/os/linux.rt:2586, "ensures {
+-- specs.linux.Made (specs.linux.request"), which is both what keeps the next round's ask legal
+-- (`requires buffer_1 { 0 < length buffer_1.old }`, library/std/src/os/linux.rt:2585, "requires
+-- buffer_1 { 0 < length buffer_1.old }") and what lets proofs about a covering answer ignore the
+-- rounds below it. `asked` is the entry length, read once in the body so that no round's write can
+-- move it, and `stagnant ≤ 10` is what a round may leave behind: the loop only asks while
+-- `stagnant < 10`, so the tenth answer that reports no bytes is the last one -- the C's ceiling,
+-- `if (eagain >= 10) rng_die(` (src/crypto/ntx_rng.c:34, "if (eagain >= 10) rng_die(").
+--
+-- No `loop-stagnant-measure`, and none can be given: the loop ends when an answer covers the
+-- buffer, and `#[partial]` is the promise that it may not end -- a source that always answers short
+-- keeps this loop going, exactly as `while (got < sizeof rng_buf)` (src/crypto/ntx_rng.c:27, "while
+-- (got < sizeof rng_buf)") keeps the C going. A measure would be a claim of termination this
+-- function does not make, and cannot prove.
+abbrev pub fill {𝓁} : fill-given {𝓁, _}
+fill = record {
+  loop-stagnant = λ now.
+      now.asked ≡ length now.args.buffer.old
+    × 0 < now.asked
+    × length now.buffer.old ≡ now.asked
+    × now.stagnant ≤ 10;
+}

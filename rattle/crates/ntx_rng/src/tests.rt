@@ -5,7 +5,7 @@ use crate::fill;
 ///
 /// `#[unconfined]` is what lets a test call `fill`: an unconfined call makes its caller too
 /// (`rattle/tests/runner/headers` has the same shape), and the plain harness is itself unconfined,
-/// so an unconfined test is the kind it runs. These three have no `io` clauses: `fill` does not
+/// so an unconfined test is the kind it runs. These four have no `io` clauses: `fill` does not
 /// use the io log, it asks the kernel directly, which is the thing there is no log of.
 #[test]
 #[unconfined]
@@ -34,6 +34,19 @@ fn the_boundary_is_where_the_contract_says() {
     let empty: [u8; 0] = [];
     let one: [u8; 1] = [0];
     prove! { length empty ≡ 0 × 0 < length one };
+}
+
+/// The pool's own size. `static uint8_t rng_buf[256];` (src/crypto/ntx_rng.c:11, "static uint8_t
+/// rng_buf[256];") is the ask the C's refill loop exists to serve -- `while (got < sizeof rng_buf)`
+/// (src/crypto/ntx_rng.c:27, "while (got < sizeof rng_buf)") -- and so the ask most likely to come
+/// back short. `fill` is asked once here and answers for all 256 bytes. Which round of the retry
+/// covered them is not observable from safe Rust, and nothing below pretends to check it: the claim
+/// is only that a pool-sized request is answered, which is the property the C's caller relies on.
+#[test]
+#[unconfined]
+fn a_pool_sized_request_is_answered() {
+    let mut pool: [u8; 256] = [0; 256];
+    assert!(fill(&mut pool) != None);
 }
 
 /// The wrapper over a buffer bigger than a block, and over calls in a row: each is a fresh
