@@ -16,6 +16,18 @@ from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.ntx_rng.crate.needs use
     fill-loop-stagnant-preserved-goal, fill-returns-then-got-asked-clause-some-goal
 
+-- `keep_going` has no entry here: its contract is one boolean over three numbers and the automatic
+-- tactic closes it, which is measured rather than assumed -- mutating its body to `stagnant < 10 ||
+-- progressed < asked`, and a temporary sibling's to `stagnant < 10 && asked <= progressed`, each made
+-- the obligation refuse with its caret on the two declarations' own lines (the log printed `-->`
+-- `crates/ntx_rng`'s `src/lib.rt` at line 23 column 1 and line 30 column 1, in the tree that build
+-- saw). See `fill`'s comment for the goal text. One trap for whoever does add a clause here, found by
+-- spending a build on it: in a clause position `<` is a Prop, not a Bool, so
+-- `ensures { result ≡ stagnant < 10 }` dies with "expected type `Bool`, but this has type `Type 0`",
+-- and the `Bool` comparison is `ltb` -- as in
+-- library/std/tests/collections/map_bulk/src/lib.rt:30, "ensures { result ≡ ltb 1 key.now }". The
+-- body, being code, writes `<` as usual.
+
 -- `fill` states its own boundary in the body, `prove! { 0 < length buffer.old }` at the point where
 -- the empty buffer has already gone home: the syscall is only ever asked for bytes that exist. The
 -- retry adds the loop in `proofs/Invariants.antt`, and this one lemma, which is what makes the

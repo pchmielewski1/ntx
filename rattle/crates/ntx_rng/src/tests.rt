@@ -57,6 +57,19 @@ fn a_pool_sized_request_is_answered() {
 /// test an unconfined function's loop policy at all: `keep_going` IS the loop's condition, and the
 /// kernel cannot be asked to answer short on demand. The contract gate for the same boolean is its
 /// own `ensures` in `src/lib.rt`; the round bound had neither until now.
+///
+/// Which gate this is, spelled out because it is not the obvious one: a behaviour (KAT) gate. The
+/// checker does not police `assert!`'s condition. `assert!` is
+/// (library/third_party/rust/core/src/macros.rt:19, "if $condition {} else { $crate::panic!") and a
+/// `#[test]` fn with no marks is `partial any_effects ⊤ run ⊤`
+/// (compiler/proving/statements/README.md:119, "partial any_effects ⊤ run ⊤"), so a false assertion is
+/// a spec the crate is allowed to have. Measured: flipping the third line to
+/// `assert!(keep_going(0, 64, 64))` gave `FAILED ntx_rng::tests::the_guard_stops_at_both_bounds:
+/// panicked`, `5 passed, 1 failed`, while in the same build `Checking the theorem of
+/// //crates/ntx_rng:ntx_rng.tests` passed and gate_stats said `blocks 0`
+/// (/tmp/opencode/ntx/rng13-R3FLIPPED.log). So a green `...tests` theorem says nothing about these
+/// five lines: this test is the only thing that pins the table's values, and `keep_going`'s `ensures`
+/// is the half a checker refuses on.
 #[test]
 fn the_guard_stops_at_both_bounds() {
     assert!(keep_going(9, 0, 64)); // nine answers reported nothing: one more round is allowed

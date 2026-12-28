@@ -11,9 +11,19 @@ mod tests;
 /// either (measured: a build with the guard deleted and the spin restored gained no obligation of
 /// either kind, and this crate's proof only gained stale names). A guard nothing can fail is a guard
 /// nobody can change safely. Here it is a claim of its own, the kind a checker checks: write `||`
-/// for the `&&`, or flip a comparison, and this function's own obligation is what refuses -- that
-/// mutation is not run in this commit, for want of an invocation, and `src/tests.rt`'s
-/// `the_guard_stops_at_both_bounds` is the half that is: it runs the same table.
+/// for the `&&`, or flip a comparison, and this function's own obligation is what refuses. Both
+/// directions are measured, in one build (/tmp/opencode/ntx/rng14-R4SABOTAGE.log). The body
+/// `stagnant < 10 || progressed < asked` refused with its caret on this declaration's own line
+/// (the log printed `-->` this file, line 23 column 1, in the tree that build saw -- line numbers
+/// here have moved since), and a temporary sibling with the same clause and the body
+/// `stagnant < 10 && asked <= progressed` refused at its own declaration's caret, line 30 column 1;
+/// each printed the kind
+/// `` `keep_going` has goals that its tactic doesn't prove`` and the goal itself, spelled out --
+/// `goal returns, line 26 : ⟦result ≡ ltb stagnant 10 && ltb progressed asked⟧`. Each mutation cost
+/// one error per checked target against the clean build's none (gate_stats: `blocks 6` and
+/// `found-errors lines: ['2', '2', '2']`, no UNRECOGNIZED KIND, so that build's block count is a work
+/// measure). `src/tests.rt`'s `the_guard_stops_at_both_bounds` runs the same table at run time, and it
+/// is the behaviour gate rather than the checker's -- see that test's comment for why.
 ///
 /// The two bounds and where their numbers come from are in `fill`'s comment; this is the same
 /// boolean, spelled where it can be tested. The proof is `grind`-trivial -- the body is the clause
