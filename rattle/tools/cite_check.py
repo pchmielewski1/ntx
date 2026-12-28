@@ -131,6 +131,23 @@ def scan(crate: pathlib.Path, repo: pathlib.Path, quiet: bool) -> tuple[int, int
                     continue
                 src_lines = target_lines(target)
                 lo, hi = int(lo_s), int(hi_s or lo_s)
+                if target.suffix == ".py":
+                    # A `.py` coordinate pins only what our own generator wrote, never what is true, so the
+                    # fidelity is in the quoted sentence and the line number is decoration. Measured twice on
+                    # 2026-12-28: another crate inserting lines into `tools/gen_vectors.py` turned
+                    # `crates/ntx_merkle/src/tests.rt`'s `.py` cite red -- a break in a crate nobody was
+                    # editing, over a claim about a byte the generator emits. So the sentence must exist in the
+                    # file; where it sits is whoever-next-edits-the-generator's business. C, headers, `.rt` and
+                    # `.antt` keep the line-exact rule -- those are the authorities, and line slack there is
+                    # what once let a thirty-line deletion pass as "verified".
+                    whole = norm(" ".join(strip_leader(x) for x in src_lines))
+                    want_py = norm_quote(quote)
+                    if not re.fullmatch(r"[A-Za-z0-9_.\-]+", want_py) and want_py not in whole:
+                        print(f"{src}:{at}: MISMATCH {path}:{lo} ({kind}) -- that sentence is not in the file"
+                              " anywhere, so the claim describes no generator behaviour")
+                        print(f"    comment claims : {want_py[:118]}")
+                        bad += 1
+                    continue
                 if hi > len(src_lines):
                     print(f"{src}:{at}: DEAD COORDINATE {path}:{lo} "
                           f"({target.name} has {len(src_lines)} lines)")
@@ -214,6 +231,22 @@ def self_test(repo: pathlib.Path) -> int:
     if bad != 0:
         bad_cases.append(f"prose-only cite reported {bad} bad (want 0 -- that is the false-positive class)")
 
+    # The `.py` rule, pinned: a generator cite is checked by its sentence, not by its line, because our own
+    # generator is edited by every crate's work and a line number there pins nothing about the C.
+    gen = root / "rattle" / "tools" / "demo_gen.py"
+    gen.parent.mkdir(parents=True, exist_ok=True)
+    gen.write_text("# a generator\nSENT = 'the flip row carries the honest tampered byte'\n", encoding="utf-8")
+    write_proofs("-- the tampered byte (tools/demo_gen.py:999, "
+                 "\"the flip row carries the honest tampered byte\") is what :106 compares.\n")
+    bad, _, _ = scan(crate, root, quiet=True)
+    if bad != 0:
+        bad_cases.append(f"a .py cite with a drifted line but a real sentence reported {bad} bad (want 0)")
+    write_proofs("-- the tampered byte (tools/demo_gen.py:2, "
+                 "\"the flip row carries a byte nobody writes\") is what :106 compares.\n")
+    bad, _, _ = scan(crate, root, quiet=True)
+    if bad != 1:
+        bad_cases.append(f"a .py cite quoting a sentence the generator never wrote reported {bad} bad (want 1)")
+
     # The ratchet, pinned: debt may shrink, never grow, and a ceiling that cannot be read is a stop.
     import contextlib
     import io
@@ -289,7 +322,12 @@ def ratchet(counts, path, write):
 
 def main(argv: list[str]) -> int:
     quiet = "--quiet" in argv
+    # The value after `--ratchet` is a file the gate reads, not a crate to scan. Without this the tool scanned
+    # its own baseline as a target of 0 cites and then refused it as "a new target with no recorded ceiling",
+    # i.e. it made work for itself out of its own bookkeeping.
     args = [a for a in argv if not a.startswith("-")]
+    if "--ratchet" in argv:
+        args.remove(argv[argv.index("--ratchet") + 1])
     if "--self-test" in argv:
         return self_test(pathlib.Path.cwd())
     if not args:

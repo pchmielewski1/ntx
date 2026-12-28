@@ -1,6 +1,7 @@
 {
  "crates/ntx_bencode": 91,
  "crates/ntx_bits": 10,
+ "crates/ntx_btmsg": 0,
  "crates/ntx_hash_msg": 0,
  "crates/ntx_hkdf": 29,
  "crates/ntx_hmac": 6,
@@ -14,6 +15,5 @@
  "crates/ntx_torrent_meta": 309,
  "crates/spike": 0,
  "crates/spike_bin": 0,
- "testdata": 116,
- "tools/cite-baseline.json": 0
+ "testdata": 116
 }

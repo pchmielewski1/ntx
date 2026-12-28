@@ -73,9 +73,28 @@ OBLIGATION_KINDS = (
 # silently promoted to "work" and never silently demoted to "silence", because each mistake costs the writer
 # a different way (a false silence burns builds on a build that measured; a false obligation hides a
 # non-elaborating file).
+# A contract that does not typecheck. Measured on the first build of `ntx_btmsg`
+# (`/tmp/opencode/ntx/btmsg-build-1.log`, md5 efce18a8d1e4f316f906e3f64b0b3b50): 29 of 57 blocks were these
+# three phrasings, all Bool-vs-Prop or operator-precedence, and none is an obligation -- the checker never
+# reached proving anything, so `rows that are open obligations: 0 of 57` is the truth there and the block count
+# measures nothing. Named rather than left UNRECOGNIZED so the remaining unseen phrasings still stand out; and
+# still a red build (`bad` counts them), because a contract that does not typecheck is a failure, never a
+# silence. Adding a kind here never moves a block into `is_obligation`: that reads OBLIGATION_KINDS only.
+TYPE_KINDS = (
+    r"^expected type `X`, but this has type `X`",
+    r"^expected a type, but `X` has type `X`",
+    r"^`X` \(level \d+\) begins an operand here",
+)
+
+
 def matches_known_kind(block):
     k = kind_of(block)
     return any(re.match(pat, k) for pat in OBLIGATION_KINDS)
+
+
+def is_type_error(block):
+    k = kind_of(block)
+    return any(re.match(pat, k) for pat in TYPE_KINDS)
 
 
 def is_obligation(block):
@@ -326,8 +345,10 @@ def report(log, root):
     # "has no field `bogus`" about terms that are perfectly in scope.
     parse = [b[0] for b in bl if PARSE.search(b[0])]
     unres = [b[0] for b in bl if UNRESOLVED.search(b[0])]
+    tyerr = [b[0] for b in bl if not is_obligation(b)
+             and not PARSE.search(b[0]) and not UNRESOLVED.search(b[0]) and is_type_error(b)]
     elab = [b[0] for b in bl if not is_obligation(b)
-            and not PARSE.search(b[0]) and not UNRESOLVED.search(b[0])]
+            and not PARSE.search(b[0]) and not UNRESOLVED.search(b[0]) and not is_type_error(b)]
     found = re.findall(r"found (\d+) error", text)
     failed, summaries, mute = failed_names(bl, root)
     cited = citations(root)
@@ -336,7 +357,14 @@ def report(log, root):
     print(f"   blocks {len(bl)}   found-errors lines: {found or 'none'}")
     for k, n in kinds.most_common():
         print(f"   {n:>4}  {k}")
-    print(f"   parse aborts {len(parse)}   unresolved-name errors {len(unres)}")
+    print(f"   parse aborts {len(parse)}   unresolved-name errors {len(unres)}"
+          f"   type errors in a contract {len(tyerr)}")
+    if tyerr:
+        print(f"   TYPE ERRORS: {len(tyerr)} blocks refuse to typecheck (Bool-vs-Prop, `expected a type`, operator"
+              " precedence). No proof obligation was reached, so the block count below measures no work and this"
+              " build is not a verdict. Fix the contracts before reading any number here.")
+        for e in tyerr[:5]:
+            print(f"     type: {e[:150]}")
     print(f"   rows that are open obligations: {sum(1 for b in bl if is_obligation(b))} of {len(bl)} blocks")
     if elab:
         print(f"   UNRECOGNIZED KIND {len(elab)}: the checker refused in a phrasing this tool has never seen"
@@ -364,7 +392,7 @@ def report(log, root):
             print(f"     {n}  failed at {where}  cited by {', '.join(sorted(sites)[:4])}")
     else:
         print("   poison: none (no proof cites a failing declaration)")
-    bad = bool(parse) or bool(unres) or bool(poison) or bool(elab) or (bool(mute) and not failed and bool(bl))
+    bad = bool(parse) or bool(unres) or bool(poison) or bool(elab) or bool(tyerr) or (bool(mute) and not failed and bool(bl))
     if mute and not failed and bl:
         print(f"   ATTRIBUTION BROKEN: {len(mute)} blocks carry a refusal but ZERO declarations were named"
               f" as failing, which is not a crate whose proofs all passed -- it is this tool failing to read"
@@ -470,6 +498,15 @@ def self_check():
     assert not is_obligation(unseen), "an unseen phrasing must be adjudicated by a human, not counted as work"
     assert not is_obligation(["error: expected type `Bool`, but this has type `Type 0`"]), \
         "a type error is a file that does not elaborate, never an obligation"
+    # ...and it is now a NAMED kind, so it stops crowding out the phrasings nobody has seen (measured: 29 of 57
+    # blocks in ntx_btmsg's first build). Naming it must not make it invisible: it keeps the build red.
+    assert is_type_error(["error: expected type `Bool`, but this has type `Type 0`"]), \
+        "Bool-vs-Prop is a type error"
+    assert is_type_error(["error: `¬◌` (level 3) begins an operand here that a tighter operator takes;"
+                          " parenthesize the `¬◌` application"]), "operator precedence is a type error"
+    assert not is_type_error(["error: `grind` stopped at its own limit of splits in one case, past which no"
+                              " list or tree is split, so the goal may hold"]), \
+        "an obligation is never classified as a type error"
     # Attribution depends on the tree it is pointed at, and a wrong tree used to look like an empty one.
     try:
         resolve_root("no/such/crate-anywhere")
