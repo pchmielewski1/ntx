@@ -161,8 +161,16 @@ def _decl_at(path_hint, line_no, root, printed_text):
     against a drifted file names whatever head happens to sit above, which is the exact failure the
     "read the log, not the file" rule was written to prevent.
     """
-    for cand in (pathlib.Path(root) / path_hint, pathlib.Path(path_hint),
-                 pathlib.Path(root).parent / path_hint):
+    # The log's paths are relative to the workspace the checker was run in, so every base that could be that
+    # workspace is tried: the cwd, the tool's own tree, and every ancestor of the crate root. Measured on
+    # ntx_hash_msg's round-3 verdict: run from /tmp, `root/path_hint` was `crates/…/crates/…`, the bare
+    # `path_hint` hit nothing, and the tool printed `failed: 0  unattributed: 6` for a build that, run from
+    # rattle/, names all six failing declarations. A reader seeing `failed: 0` next to six ownerless rows
+    # would conclude the proofs passed. They had not been read.
+    bases = [pathlib.Path.cwd(), pathlib.Path(__file__).resolve().parent.parent, pathlib.Path(root)]
+    bases += list(pathlib.Path(root).parents)
+    for base in bases:
+        cand = base / path_hint
         try:
             lines = cand.read_text(encoding="utf-8", errors="replace").split("\n")
         except OSError:
@@ -288,7 +296,29 @@ def citations(root):
     return out
 
 
+def resolve_root(root):
+    """The directory whose `proofs/**` the citations are read from, or a hard stop.
+
+    Measured on `ntx_hash_msg`'s round-3 verdict: run from outside `rattle/`, `--crate crates/ntx_hash_msg`
+    resolved to nothing, `failed_names` found no file to read, and the tool printed `proof declarations that
+    failed: 0   unattributed: 6` -- `0 failed` beside six ownerless rows, which a reader takes for a crate
+    whose proofs all passed. Attribution walks files, so it must be told which tree, not which directory the
+    human happened to be standing in. A missing root is an error, never an empty walk.
+    """
+    p = pathlib.Path(root)
+    if p.is_dir():
+        return p
+    beside_tool = pathlib.Path(__file__).resolve().parent.parent / root
+    if beside_tool.is_dir():
+        print(f"   (--crate {root} resolved from the tool's own tree: {beside_tool})")
+        return beside_tool
+    sys.exit(f"error: --crate {root} is a directory in no tree I can see (not from {pathlib.Path.cwd()},"
+             f" not beside this tool either). Attribution needs the crate's proofs/, so a wrong root does"
+             f" not mean nothing failed -- it means nothing was read.")
+
+
 def report(log, root):
+    root = resolve_root(root)
     text = pathlib.Path(log).read_text(encoding="utf-8", errors="replace")
     bl = blocks_of(text)
     kinds = collections.Counter(kind_of(b) for b in bl)
@@ -334,7 +364,12 @@ def report(log, root):
             print(f"     {n}  failed at {where}  cited by {', '.join(sorted(sites)[:4])}")
     else:
         print("   poison: none (no proof cites a failing declaration)")
-    bad = bool(parse) or bool(unres) or bool(poison) or bool(elab)
+    bad = bool(parse) or bool(unres) or bool(poison) or bool(elab) or (bool(mute) and not failed and bool(bl))
+    if mute and not failed and bl:
+        print(f"   ATTRIBUTION BROKEN: {len(mute)} blocks carry a refusal but ZERO declarations were named"
+              f" as failing, which is not a crate whose proofs all passed -- it is this tool failing to read"
+              f" the tree (--crate wrong, or the log built against files that have since moved). Do not quote"
+              f" this log's numbers.")
     return bad, collections.Counter((kind_of(b), terms_of(b)) for b in bl)
 
 
@@ -435,6 +470,15 @@ def self_check():
     assert not is_obligation(unseen), "an unseen phrasing must be adjudicated by a human, not counted as work"
     assert not is_obligation(["error: expected type `Bool`, but this has type `Type 0`"]), \
         "a type error is a file that does not elaborate, never an obligation"
+    # Attribution depends on the tree it is pointed at, and a wrong tree used to look like an empty one.
+    try:
+        resolve_root("no/such/crate-anywhere")
+        raise AssertionError("a missing --crate root must stop, not walk nothing")
+    except SystemExit:
+        pass
+    repo = pathlib.Path(__file__).resolve().parent.parent
+    if (repo / "crates").is_dir():
+        assert resolve_root("crates").is_dir(), "a crate root must resolve from any working directory"
     print("self-check ok")
 
 
