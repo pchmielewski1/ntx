@@ -6741,6 +6741,215 @@ def merkle_case(row: MerkleRow) -> tuple:
     return row.name, body
 
 
+# --- the per-row matrix in the crate's own test module -----------------------------------------
+#
+# Why the probes live in the crate rather than in this tool: they are the only evidence that
+# `ntx_merkle` *computes* the roots and verdicts the row table records -- `--check` above compares the
+# table with the compiled C, which says nothing about the port. So they are generated, tracked and
+# byte-compared, the way every generated `testdata/*.rt` already is; a probe set that `--check` cannot
+# re-derive is a fixture nobody can trust after the first hand-edit. `crates/ntx_merkle/src/tests.rt`
+# carries the marker pair; this tool owns everything between them.
+
+MERKLE_TESTS_RT = REPO_ROOT / "rattle" / "crates" / "ntx_merkle" / "src" / "tests.rt"
+MERKLE_PROBE_HEAD = "// ---- generated per-row matrix: rattle/tools/gen_vectors.py `merkle` family ----"
+MERKLE_PROBE_TAIL = "// ---- end generated per-row matrix ----"
+
+# One probe per row per field, each with a single `assert!` so a panic names the row and the field
+# (`library/third_party/rust/core/src/macros.rt:19, "if $condition {} else { $crate::panic!")` prints nothing, so a test that
+# asserts two things tells you only that one of them broke). `@I@` is the row index and `@N@` the test
+# name's row number; `@HONEST@` puts a flip row's tampered byte back, because a flip row's `layer` is
+# the honest level with `layer[index][0] ^ 1` (see the note over `extract_merkle`) and
+# `ntx_merkle_file_layer` answers the honest level; `@SKIP@` is the one index on a flip row where
+# flipping is the tampering undone, whose verdict the row's own `accept` field carries instead.
+MERKLE_PROBE_FIELDS: list[tuple[str, str]] = [
+    ("f1_root_of_file", """    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+"""),
+    ("f2_merkle_root", """    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+"""),
+    ("f3_layer_some_none", """    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+"""),
+    ("f4_layer_len", """    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+"""),
+    ("f5_layer_bytes", """    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+"""),
+    ("f6_verify_piece", """    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+"""),
+    ("f7_root_from_layer_some_none", """    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+"""),
+    ("f8_root_from_layer_root", """    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+"""),
+    ("f9_verify_single_piece", """    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+"""),
+    ("f10_flip_verify", """    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+"""),
+    ("f11_flip_root", """    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+"""),
+]
+
+# A row's `c_divergence` label is the generator's own words, and two of them name C clauses. Printing
+# the label verbatim into `tests.rt` would put those coordinates in front of `cite_check` with no quote
+# beside them -- a coordinate must carry its line, or it checks nothing. So the label is printed as a
+# paraphrase and each clause it points at is printed with the text of the line it is.
+MERKLE_ZERO_TARGET_CITES: tuple[tuple[str, str], ...] = (
+    ("src/core/ntx_merkle.c:124",
+     "size_t target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF);"),
+    ("src/core/ntx_merkle.c:128", "uint8_t *lev = malloc(target * 32);"),
+    ("src/core/ntx_merkle.c:145", "memcpy(root, lev, 32);"),
+)
+
+
+def merkle_probe_head(row: MerkleRow, i: int) -> str:
+    """The comment above a row's probes: every field the eleven tests read, so the generated region
+    changes when a row does. `--check`'s byte comparison is only a check if the text carries the facts."""
+    head = ("// row %d `%s` fill=0x%02x body=%d tail=%d bytes piece_len=%d cap=%d index=%d\n"
+            "//     piece_nbytes=%d layer_ok=%s root_ok=%s accept=%s single=%s flip=%s hashes=%d%s\n"
+            % (i, row.name, row.fill, row.body, len(row.tail), row.piece_len, row.cap, row.index,
+               row.piece_nbytes, row.layer_ok, row.root_ok, row.accept, row.single, row.flip,
+               len(row.layer),
+               " divergence=target == 0" if row.c_divergence else ""))
+    if not row.c_divergence:
+        return head
+    if row.c_divergence != MERKLE_ZERO_TARGET:
+        sys.exit(f"error: row {row.name} carries a divergence label this tool has no quoted rendering"
+                 " for -- give it one, do not print bare coordinates into the crate")
+    return head + (
+        "//     the generator's own label `MERKLE_ZERO_TARGET`, not the C's words: `target` is 0, the C"
+        " mallocs\n"
+        "//     a 0-byte level and reads 32 bytes of it, and nothing between the two refuses, so the port"
+        "\n"
+        "//     answers None where the C has no answer. The clauses it points at, quoted:\n"
+        + "".join("//     %s, \"%s\"\n" % c for c in MERKLE_ZERO_TARGET_CITES))
+
+def merkle_probes_text(rows: list) -> str:
+    """The whole generated region, markers included: `len(rows) * len(MERKLE_PROBE_FIELDS)` tests."""
+    out = [MERKLE_PROBE_HEAD,
+           "// Generated by rattle/tools/gen_vectors.py -- do not edit by hand. `python3",
+           "// rattle/tools/gen_vectors.py merkle` rewrites everything between the two markers from the",
+           "// rows it derives from src/core/ntx_merkle.c, and `--check merkle` re-derives them from the",
+           "// compiled C and byte-compares every line here, the way it already byte-compares the row",
+           "// table in rattle/testdata/merkle.rt. A probe whose row drifted is a line that no longer",
+           "// matches, so this region cannot quietly disagree with the vectors it reads.",
+           "//",
+           "// Eleven tests a row, one `assert!` each: the root two ways, `file_piece_layer`'s verdict,",
+           "// length and bytes, `verify_piece_layer`'s verdict on the row's stored string,",
+           "// `root_from_layer`'s verdict and value, `verify_single_piece`, and the two flipped-byte",
+           "// checks. Behaviour evidence: every one of them runs in the binary, and none of them is a",
+           "// proof -- see the note over the falsifications above for what a test does and does not",
+           "// cost the theorem action.", ""]
+    for i, row in enumerate(rows):
+        out.append(merkle_probe_head(row, i))
+        for suffix, body in MERKLE_PROBE_FIELDS:
+            n = "%02d" % i
+            out.append("#[test]")
+            out.append("fn r%s_%s() {" % (n, suffix))
+            out.append("    let kat = MERKLE_KATS[%d];" % i)
+            out.append("    let data = row_data(kat.fill, kat.body, kat.tail);")
+            out.append(body.rstrip("\n"))
+            out.append("}")
+            out.append("")
+    out.append(MERKLE_PROBE_TAIL)
+    return "\n".join(out) + "\n"
+
+def merkle_probe_region(text: str) -> tuple[int, int]:
+    """Where the region sits in `tests.rt`: (start, end-exclusive).
+
+    Fails loudly on a missing or a duplicated marker -- a probe set that silently vanished from the
+    file is the bug this whole section exists to make impossible."""
+    if text.count(MERKLE_PROBE_HEAD) != 1 or text.count(MERKLE_PROBE_TAIL) != 1:
+        sys.exit(f"error: {MERKLE_TESTS_RT.name} must carry exactly one of each marker\n  "
+                 f"{MERKLE_PROBE_HEAD!r}\n  {MERKLE_PROBE_TAIL!r}")
+    a = text.index(MERKLE_PROBE_HEAD)
+    b = text.index(MERKLE_PROBE_TAIL)
+    if b < a:
+        sys.exit(f"error: {MERKLE_TESTS_RT.name}'s markers are out of order")
+    return a, b + len(MERKLE_PROBE_TAIL) + 1
+
+def write_merkle_probes(rows: list) -> None:
+    """Replace the region, or append it to a test module that has never had one."""
+    if not MERKLE_TESTS_RT.is_file():
+        sys.exit(f"error: {MERKLE_TESTS_RT} missing -- the crate's test module is not in the tree")
+    text = MERKLE_TESTS_RT.read_text(encoding="utf-8")
+    want = merkle_probes_text(rows)
+    if MERKLE_PROBE_HEAD in text or MERKLE_PROBE_TAIL in text:
+        a, b = merkle_probe_region(text)
+        text = text[:a] + want + text[b:]
+    else:
+        text = text.rstrip("\n") + "\n\n" + want
+    MERKLE_TESTS_RT.write_text(text, encoding="utf-8")
+
+def check_merkle_probes(rows: list) -> int:
+    """Re-derive the region from the rows the C just answered and compare it to the file: 0 or 1."""
+    if not MERKLE_TESTS_RT.is_file():
+        print(f"FAIL {MERKLE_TESTS_RT.name} is missing: the per-row probes are not in the tree")
+        return 1
+    text = MERKLE_TESTS_RT.read_text(encoding="utf-8")
+    a, b = merkle_probe_region(text)
+    want = merkle_probes_text(rows)
+    if text[a:b] == want:
+        return 0
+    on_disk, expected = text[a:b].splitlines(), want.splitlines()
+    for i, (x, y) in enumerate(zip(expected, on_disk)):
+        if x != y:
+            print(f"FAIL {MERKLE_TESTS_RT.name} probe line {i + 1}:\n  on disk  {y}\n  expected {x}")
+            break
+    if len(on_disk) != len(expected):
+        print(f"FAIL {MERKLE_TESTS_RT.name} has {len(on_disk)} probe lines, re-deriving gives"
+              f" {len(expected)} -- {len(rows)} rows x {len(MERKLE_PROBE_FIELDS)} fields")
+    return 1
+
 def extract_merkle(repo: Path) -> tuple:
     rows = merkle_rows()
     blk = Block(MERKLE_STRUCT, "MerkleKat", "MERKLE_KATS", [merkle_case(r) for r in rows])
@@ -6756,6 +6965,11 @@ def extract_merkle(repo: Path) -> tuple:
              "ones are the REPEAT form and the last block is short and not the fill: the leaf of",
              "src/core/ntx_merkle.c:47-48 with a length the caller cut, not a padded one.",
              "a flip row carries the honest layer with layer[index][0] ^ 1, the byte :106 compares.",
+             # Cited, with this exact wording on this exact line, by
+             # `crates/ntx_merkle/src/tests.rt`'s `every_field_of_every_row`: `cite_check` compares the
+             # quote to this line, so rewording it or moving the sentence above it is a gate failure. The
+             # C clause underneath it is src/core/ntx_merkle.c:106. The claim here is about what *this
+             # tool* records in a row, which is all a `.py` coordinate can ever pin.
              "the four test/vectors/bep52 fixtures are asked of the same probe here, against their",
              "manifest.txt roots and layers, so a row and a fixture cannot disagree about a tree."])
 
@@ -6919,6 +7133,10 @@ def check_merkle(repo: Path, rt: Path) -> int:
                   f" {py_merkle_root(py_merkle_leaves(row.data)).hex()}, the manifest says"
                   f" {want_root.hex()}")
 
+    # and the probes that ask the port those rows' questions: derived from the same rows the probe
+    # just answered, so a table that drifted and a probe set that did not follow it cannot both pass.
+    fails += check_merkle_probes(rows)
+
     print(f"{len(rows)} rows, {fails} failure(s)")
     return 1 if fails else 0
 
@@ -7047,6 +7265,11 @@ def main(argv: list[str] | None = None) -> int:
     rt.write_text(emit(args.family, blocks, sources, notes), encoding="utf-8")
     total = sum(len(b.items) for b in blocks)
     print(f"wrote {rt.relative_to(REPO_ROOT)} ({total} cases)")
+    if args.family == "merkle":
+        # the per-row probes travel with the rows they read, into the crate that runs them
+        write_merkle_probes(merkle_rows())
+        print(f"wrote {MERKLE_TESTS_RT.relative_to(REPO_ROOT)}"
+              f" ({len(merkle_rows()) * len(MERKLE_PROBE_FIELDS)} probes)")
     return 0
 
 if __name__ == "__main__":

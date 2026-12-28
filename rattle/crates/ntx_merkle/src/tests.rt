@@ -1,6 +1,6 @@
 use crate::{
-    file_piece_layer, leaf, leaf_at, merkle_root, parent, root_from_layer, root_of_file, verify,
-    verify_piece_layer, verify_single_piece,
+    at, file_piece_layer, leaf, leaf_at, merkle_root, parent, root_from_layer, root_of_file,
+    root_of_leaves, verify, verify_piece_layer, verify_single_piece,
 };
 use ntx_sha256::digest;
 use testdata::merkle::MERKLE_KATS;
@@ -331,13 +331,16 @@ fn every_field_of_every_row() {
         assert!(&root[..] == kat.root);
         assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
 
-        // A flip row's `layer` is the honest level with one byte tampered --
-        // rattle/tools/gen_vectors.py:6758, "a flip row carries the honest layer with layer[index][0] ^ 1, the byte :106 compares." --
-        // while `ntx_merkle_file_layer` answers the honest level. So the list to compare against is the
-        // row's own tampering put back, which is `row_layer_flipped` again: flipping a byte twice is the
-        // byte it was. Comparing the crate's answer to `kat.layer` as it stands would have been comparing
-        // the honest level to a tampered one and firing on the flipped hash, which is what it did before
-        // this line existed.
+        // A flip row's `layer` is the honest level with one byte tampered, and the honest level is what
+        // `ntx_merkle_file_layer` answers. The first of those is the generator's own claim about the row
+        // it built -- words about `tools/gen_vectors.py`, not the C's -- and the byte it tampered is the
+        // one the C compares, which is the C's own clause. Both coordinates, each with its line:
+        // rattle/tools/gen_vectors.py:6967, "a flip row carries the honest layer with layer[index][0] ^ 1, the byte :106 compares."
+        // src/core/ntx_merkle.c:106, "int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;"
+        // So the list to compare against is the row's own tampering put back, which is
+        // `row_layer_flipped` again: flipping a byte twice is the byte it was. Comparing the crate's
+        // answer to `kat.layer` as it stands would have been comparing the honest level to a tampered one
+        // and firing on the flipped hash, which is what it did before this line existed.
         let honest = if kat.flip {
             row_layer_flipped(kat.layer, kat.index)
         } else {
@@ -622,3 +625,4337 @@ fn the_piece_len_guard_is_the_same_at_all_three() {
         Some(r) => assert!(r == root),
     }
 }
+
+// ---- the `specs.hashes32` requirements, falsified rather than asserted ---------------------------
+//
+// Two of this crate's `requires` are its own, not the C's: `root_of_leaves` asks
+// `requires { specs.hashes32 level }` (src/lib.rt:437, "    requires { specs.hashes32 level }") and `root_from_layer` asks
+// `requires { specs.hashes32 layer.now }` (src/lib.rt:712, "    requires { specs.hashes32 layer.now }"). A requirement that is never
+// exercised is decoration, so each was falsified: the requirement deleted from `src/lib.rt` and these
+// tests run, which is how it was measured that the code answers a torn level and a torn layer at all.
+//
+// What it answers is no buffer the C can hold. `ntx_fold_once` reads each parent's two operands out of
+// one contiguous level, 32 bytes a slot:
+// src/core/ntx_merkle.c:31, "memcpy(h, lev + j * 2 * 32, 32);"
+// src/core/ntx_merkle.c:32, "memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);"
+// so a slot is always 32 bytes of one allocation and a level is always a whole number of them. The C's
+// refusal of a stored string that is not is the first thing `ntx_merkle_root_from_layer` does after its
+// guards:
+// src/core/ntx_merkle.c:116, "if (layer_nbytes % 32 != 0) return -1;"
+// Here a torn row is a `Vec<u8>` of 31 or 33 bytes, `cat_vecs` concatenates the rows whole, and the
+// digest comes out over 63 or 65 bytes: neither the C's fold nor a zero-filled one, and `Some` where the
+// C returns -1.
+//
+// Two facts about what these tests cost the proof, both measured rather than assumed, so the next writer
+// does not fear this file. An `assert!` is
+// `if $condition {} else { $crate::panic!($($($message)*)?) }` (library/third_party/rust/core/src/macros.rt:19, "if $condition {} else { $crate::panic!") --
+// a runtime check, not a goal -- so a test that only calls functions it is entitled to call contributes
+// no obligation to the theorem action at all: the 341 probes below and the nine tests above leave the
+// crate's open rows exactly as they were. A test that calls a function at an input its `requires`
+// refuses contributes exactly one, per call site: with `src/lib.rt` as committed, the theorem action
+// stops here and says `goal assert!root_of_leaves-requires ... specs.hashes32 level` and
+// `goal root_from_layer-requires ... specs.hashes32 layer.now`. That message is the evidence, listed
+// row by row in this file's commit message: it is the checker refusing the very input these tests hand
+// the code, so it is the requirement doing its job and not a defect to be closed. The tests themselves
+// pass at runtime either way, because a `requires` constrains who may call, never what the body does.
+
+/// The 31-byte level, with the two honest leaves' digests as its rows and the first row cut short. A
+/// helper rather than an inline literal so each of the four assertions below can ask for a fresh one:
+/// `root_of_leaves` takes its level by value.
+fn torn_left(a: [u8; 32], b: [u8; 32]) -> Vec<Vec<u8>> {
+    let mut level: Vec<Vec<u8>> = Vec::new();
+    let mut row: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < 31 {
+        row.push(a[i]);
+        i += 1;
+    }
+    level.push(row);
+    let mut second: Vec<u8> = Vec::new();
+    let mut j = 0;
+    while j < 32 {
+        second.push(b[j]);
+        j += 1;
+    }
+    level.push(second);
+    level
+}
+
+fn bytes63(a: [u8; 32], b: [u8; 32]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < 31 {
+        out.push(a[i]);
+        i += 1;
+    }
+    let mut j = 0;
+    while j < 32 {
+        out.push(b[j]);
+        j += 1;
+    }
+    out
+}
+
+/// The shape first: `torn_left` really hands over two rows, one of them 31 bytes. Nothing else below
+/// means anything if this one is wrong, so it is its own test.
+#[test]
+fn falsify_hashes32_root_of_leaves_row_is_short() {
+    let a = leaf(b"left".as_slice());
+    let b = leaf(b"right".as_slice());
+    let level = torn_left(a, b);
+    assert!(level.len() == 2);
+    assert!(at(&level, 0).len() == 31);
+}
+
+/// What the port says for that level, spelled out: the digest of a 63-byte concatenation.
+#[test]
+fn falsify_hashes32_root_of_leaves_answers() {
+    let a = leaf(b"left".as_slice());
+    let b = leaf(b"right".as_slice());
+    assert!(root_of_leaves(torn_left(a, b)) == digest(&bytes63(a, b)));
+}
+
+/// And what it says is not the C's fold. The C's left operand is `memcpy(h, lev + j * 2 * 32, 32);`
+/// (src/core/ntx_merkle.c:31, "memcpy(h, lev + j * 2 * 32, 32);") -- 32 bytes of one allocation, never a
+/// byte the port has to invent.
+#[test]
+fn falsify_hashes32_root_of_leaves_is_not_the_c_fold() {
+    let a = leaf(b"left".as_slice());
+    let b = leaf(b"right".as_slice());
+    let mut c_left: [u8; 32] = [0u8; 32];
+    let mut i = 0;
+    while i < 31 {
+        c_left[i] = a[i];
+        i += 1;
+    }
+    c_left[31] = b[0];
+    assert!(root_of_leaves(torn_left(a, b)) != parent(&c_left, &b));
+}
+
+/// ... nor is it the fold a reader might guess instead, a zero filling the slot out to 32.
+#[test]
+fn falsify_hashes32_root_of_leaves_is_not_a_zero_fill() {
+    let a = leaf(b"left".as_slice());
+    let b = leaf(b"right".as_slice());
+    let mut z_left: [u8; 32] = [0u8; 32];
+    let mut j = 0;
+    while j < 31 {
+        z_left[j] = a[j];
+        j += 1;
+    }
+    assert!(root_of_leaves(torn_left(a, b)) != parent(&z_left, &b));
+}
+
+fn torn_layer(root: [u8; 32]) -> Vec<Vec<u8>> {
+    let mut torn: Vec<Vec<u8>> = Vec::new();
+    let mut row: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < 32 {
+        row.push(root[i]);
+        i += 1;
+    }
+    row.push(0xaau8);
+    torn.push(row);
+    torn
+}
+
+fn bytes65(root: [u8; 32]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < 32 {
+        out.push(root[i]);
+        i += 1;
+    }
+    out.push(0xaau8);
+    let mut j = 0;
+    while j < 32 {
+        out.push(0u8);
+        j += 1;
+    }
+    out
+}
+
+/// The stored layer of the same class: one row of 33 bytes. `layer_nbytes % 32 != 0` is the C's -1
+/// before it looks at the layer at all (src/core/ntx_merkle.c:116, "if (layer_nbytes % 32 != 0) return -1;"), and the port has no way to
+/// write that refusal once the requirement is gone -- this test's `Some` is the divergence.
+#[test]
+fn falsify_hashes32_root_from_layer_answers_at_all() {
+    let data = row_data(0x5au8, 2, b"");
+    let root = root_of_file(data.as_slice());
+    match root_from_layer(torn_layer(root).as_slice(), 16384u32, data.len() as u64) {
+        None => assert!(false),
+        Some(_) => {}
+    }
+}
+
+#[test]
+fn falsify_hashes32_root_from_layer_row_is_short_of_a_hash() {
+    let data = row_data(0x5au8, 2, b"");
+    let root = root_of_file(data.as_slice());
+    let layer = torn_layer(root);
+    assert!(layer.len() == 1);
+    assert!(at(&layer, 0).len() == 33);
+}
+
+/// The value, pinned: the single row folded with the balance-only slot, over 65 bytes.
+#[test]
+fn falsify_hashes32_root_from_layer_answer_is_a_65_byte_fold() {
+    let data = row_data(0x5au8, 2, b"");
+    let root = root_of_file(data.as_slice());
+    match root_from_layer(torn_layer(root).as_slice(), 16384u32, data.len() as u64) {
+        None => assert!(false),
+        Some(r) => assert!(r == digest(&bytes65(root))),
+    }
+}
+
+// ---- generated per-row matrix: rattle/tools/gen_vectors.py `merkle` family ----
+// Generated by rattle/tools/gen_vectors.py -- do not edit by hand. `python3
+// rattle/tools/gen_vectors.py merkle` rewrites everything between the two markers from the
+// rows it derives from src/core/ntx_merkle.c, and `--check merkle` re-derives them from the
+// compiled C and byte-compares every line here, the way it already byte-compares the row
+// table in rattle/testdata/merkle.rt. A probe whose row drifted is a line that no longer
+// matches, so this region cannot quietly disagree with the vectors it reads.
+//
+// Eleven tests a row, one `assert!` each: the root two ways, `file_piece_layer`'s verdict,
+// length and bytes, `verify_piece_layer`'s verdict on the row's stored string,
+// `root_from_layer`'s verdict and value, `verify_single_piece`, and the two flipped-byte
+// checks. Behaviour evidence: every one of them runs in the binary, and none of them is a
+// proof -- see the note over the falsifications above for what a test does and does not
+// cost the theorem action.
+
+// row 0 `empty` fill=0x5a body=0 tail=0 bytes piece_len=16384 cap=1048576 index=0
+//     piece_nbytes=16384 layer_ok=True root_ok=True accept=False single=True flip=False hashes=0
+
+#[test]
+fn r00_f1_root_of_file() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r00_f2_merkle_root() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r00_f3_layer_some_none() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r00_f4_layer_len() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r00_f5_layer_bytes() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r00_f6_verify_piece() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r00_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r00_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r00_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r00_f10_flip_verify() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r00_f11_flip_root() {
+    let kat = MERKLE_KATS[0];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 1 `one-block` fill=0xa5 body=1 tail=0 bytes piece_len=16384 cap=1048576 index=0
+//     piece_nbytes=16384 layer_ok=True root_ok=True accept=True single=True flip=False hashes=1
+
+#[test]
+fn r01_f1_root_of_file() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r01_f2_merkle_root() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r01_f3_layer_some_none() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r01_f4_layer_len() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r01_f5_layer_bytes() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r01_f6_verify_piece() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r01_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r01_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r01_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r01_f10_flip_verify() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r01_f11_flip_root() {
+    let kat = MERKLE_KATS[1];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 2 `one-block-one-piece-32768` fill=0xa5 body=1 tail=0 bytes piece_len=32768 cap=1048576 index=0
+//     piece_nbytes=32768 layer_ok=False root_ok=False accept=False single=True flip=False hashes=0 divergence=target == 0
+//     the generator's own label `MERKLE_ZERO_TARGET`, not the C's words: `target` is 0, the C mallocs
+//     a 0-byte level and reads 32 bytes of it, and nothing between the two refuses, so the port
+//     answers None where the C has no answer. The clauses it points at, quoted:
+//     src/core/ntx_merkle.c:124, "size_t target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF);"
+//     src/core/ntx_merkle.c:128, "uint8_t *lev = malloc(target * 32);"
+//     src/core/ntx_merkle.c:145, "memcpy(root, lev, 32);"
+
+#[test]
+fn r02_f1_root_of_file() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r02_f2_merkle_root() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r02_f3_layer_some_none() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r02_f4_layer_len() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r02_f5_layer_bytes() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r02_f6_verify_piece() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r02_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r02_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r02_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r02_f10_flip_verify() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r02_f11_flip_root() {
+    let kat = MERKLE_KATS[2];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 3 `one-short-tail` fill=0xa5 body=1 tail=300 bytes piece_len=32768 cap=1048576 index=0
+//     piece_nbytes=32768 layer_ok=True root_ok=True accept=True single=True flip=False hashes=1
+
+#[test]
+fn r03_f1_root_of_file() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r03_f2_merkle_root() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r03_f3_layer_some_none() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r03_f4_layer_len() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r03_f5_layer_bytes() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r03_f6_verify_piece() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r03_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r03_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r03_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r03_f10_flip_verify() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r03_f11_flip_root() {
+    let kat = MERKLE_KATS[3];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 4 `one-short-tail-flip` fill=0xa5 body=1 tail=300 bytes piece_len=32768 cap=1048576 index=0
+//     piece_nbytes=32768 layer_ok=True root_ok=False accept=False single=True flip=True hashes=1
+
+#[test]
+fn r04_f1_root_of_file() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r04_f2_merkle_root() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r04_f3_layer_some_none() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r04_f4_layer_len() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r04_f5_layer_bytes() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r04_f6_verify_piece() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r04_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r04_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r04_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r04_f10_flip_verify() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r04_f11_flip_root() {
+    let kat = MERKLE_KATS[4];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 5 `four-hundred-block-bytes` fill=0x3c body=0 tail=400 bytes piece_len=16384 cap=1048576 index=0
+//     piece_nbytes=16384 layer_ok=True root_ok=True accept=True single=True flip=False hashes=1
+
+#[test]
+fn r05_f1_root_of_file() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r05_f2_merkle_root() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r05_f3_layer_some_none() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r05_f4_layer_len() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r05_f5_layer_bytes() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r05_f6_verify_piece() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r05_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r05_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r05_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r05_f10_flip_verify() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r05_f11_flip_root() {
+    let kat = MERKLE_KATS[5];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 6 `two-blocks` fill=0x77 body=2 tail=0 bytes piece_len=16384 cap=1048576 index=0
+//     piece_nbytes=16384 layer_ok=True root_ok=True accept=True single=True flip=False hashes=2
+
+#[test]
+fn r06_f1_root_of_file() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r06_f2_merkle_root() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r06_f3_layer_some_none() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r06_f4_layer_len() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r06_f5_layer_bytes() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r06_f6_verify_piece() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r06_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r06_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r06_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r06_f10_flip_verify() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r06_f11_flip_root() {
+    let kat = MERKLE_KATS[6];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 7 `two-blocks-i1` fill=0x77 body=2 tail=0 bytes piece_len=16384 cap=1048576 index=1
+//     piece_nbytes=16384 layer_ok=True root_ok=True accept=True single=True flip=False hashes=2
+
+#[test]
+fn r07_f1_root_of_file() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r07_f2_merkle_root() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r07_f3_layer_some_none() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r07_f4_layer_len() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r07_f5_layer_bytes() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r07_f6_verify_piece() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r07_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r07_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r07_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r07_f10_flip_verify() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r07_f11_flip_root() {
+    let kat = MERKLE_KATS[7];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 8 `two-blocks-i1-flip` fill=0x77 body=2 tail=0 bytes piece_len=16384 cap=1048576 index=1
+//     piece_nbytes=16384 layer_ok=True root_ok=False accept=False single=True flip=True hashes=2
+
+#[test]
+fn r08_f1_root_of_file() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r08_f2_merkle_root() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r08_f3_layer_some_none() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r08_f4_layer_len() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r08_f5_layer_bytes() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r08_f6_verify_piece() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r08_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r08_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r08_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r08_f10_flip_verify() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r08_f11_flip_root() {
+    let kat = MERKLE_KATS[8];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 9 `three-leaves` fill=0xc3 body=2 tail=7 bytes piece_len=16384 cap=1048576 index=0
+//     piece_nbytes=16384 layer_ok=True root_ok=True accept=True single=True flip=False hashes=3
+
+#[test]
+fn r09_f1_root_of_file() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r09_f2_merkle_root() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r09_f3_layer_some_none() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r09_f4_layer_len() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r09_f5_layer_bytes() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r09_f6_verify_piece() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r09_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r09_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r09_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r09_f10_flip_verify() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r09_f11_flip_root() {
+    let kat = MERKLE_KATS[9];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 10 `three-leaves-i1` fill=0xc3 body=2 tail=7 bytes piece_len=16384 cap=1048576 index=1
+//     piece_nbytes=16384 layer_ok=True root_ok=True accept=True single=True flip=False hashes=3
+
+#[test]
+fn r10_f1_root_of_file() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r10_f2_merkle_root() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r10_f3_layer_some_none() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r10_f4_layer_len() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r10_f5_layer_bytes() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r10_f6_verify_piece() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r10_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r10_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r10_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r10_f10_flip_verify() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r10_f11_flip_root() {
+    let kat = MERKLE_KATS[10];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 11 `three-leaves-i2` fill=0xc3 body=2 tail=7 bytes piece_len=16384 cap=1048576 index=2
+//     piece_nbytes=16384 layer_ok=True root_ok=True accept=True single=True flip=False hashes=3
+
+#[test]
+fn r11_f1_root_of_file() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r11_f2_merkle_root() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r11_f3_layer_some_none() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r11_f4_layer_len() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r11_f5_layer_bytes() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r11_f6_verify_piece() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r11_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r11_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r11_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r11_f10_flip_verify() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r11_f11_flip_root() {
+    let kat = MERKLE_KATS[11];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 12 `three-leaves-i2-flip` fill=0xc3 body=2 tail=7 bytes piece_len=16384 cap=1048576 index=2
+//     piece_nbytes=16384 layer_ok=True root_ok=False accept=False single=True flip=True hashes=3
+
+#[test]
+fn r12_f1_root_of_file() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r12_f2_merkle_root() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r12_f3_layer_some_none() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r12_f4_layer_len() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r12_f5_layer_bytes() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r12_f6_verify_piece() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r12_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r12_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r12_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r12_f10_flip_verify() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r12_f11_flip_root() {
+    let kat = MERKLE_KATS[12];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 13 `five-leaves` fill=0xe9 body=4 tail=500 bytes piece_len=32768 cap=1048576 index=0
+//     piece_nbytes=32768 layer_ok=True root_ok=True accept=True single=True flip=False hashes=3
+
+#[test]
+fn r13_f1_root_of_file() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r13_f2_merkle_root() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r13_f3_layer_some_none() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r13_f4_layer_len() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r13_f5_layer_bytes() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r13_f6_verify_piece() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r13_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r13_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r13_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r13_f10_flip_verify() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r13_f11_flip_root() {
+    let kat = MERKLE_KATS[13];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 14 `five-leaves-i1` fill=0xe9 body=4 tail=500 bytes piece_len=32768 cap=1048576 index=1
+//     piece_nbytes=32768 layer_ok=True root_ok=True accept=True single=True flip=False hashes=3
+
+#[test]
+fn r14_f1_root_of_file() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r14_f2_merkle_root() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r14_f3_layer_some_none() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r14_f4_layer_len() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r14_f5_layer_bytes() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r14_f6_verify_piece() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r14_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r14_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r14_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r14_f10_flip_verify() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r14_f11_flip_root() {
+    let kat = MERKLE_KATS[14];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 15 `five-leaves-i2` fill=0xe9 body=4 tail=500 bytes piece_len=32768 cap=1048576 index=2
+//     piece_nbytes=32768 layer_ok=True root_ok=True accept=True single=True flip=False hashes=3
+
+#[test]
+fn r15_f1_root_of_file() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r15_f2_merkle_root() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r15_f3_layer_some_none() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r15_f4_layer_len() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r15_f5_layer_bytes() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r15_f6_verify_piece() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r15_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r15_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r15_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r15_f10_flip_verify() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r15_f11_flip_root() {
+    let kat = MERKLE_KATS[15];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 16 `five-leaves-i2-flip` fill=0xe9 body=4 tail=500 bytes piece_len=32768 cap=1048576 index=2
+//     piece_nbytes=32768 layer_ok=True root_ok=False accept=False single=True flip=True hashes=3
+
+#[test]
+fn r16_f1_root_of_file() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r16_f2_merkle_root() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r16_f3_layer_some_none() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r16_f4_layer_len() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r16_f5_layer_bytes() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r16_f6_verify_piece() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r16_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r16_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r16_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r16_f10_flip_verify() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r16_f11_flip_root() {
+    let kat = MERKLE_KATS[16];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 17 `sixteen-leaves` fill=0x1f body=16 tail=0 bytes piece_len=65536 cap=1048576 index=0
+//     piece_nbytes=65536 layer_ok=True root_ok=True accept=True single=True flip=False hashes=4
+
+#[test]
+fn r17_f1_root_of_file() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r17_f2_merkle_root() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r17_f3_layer_some_none() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r17_f4_layer_len() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r17_f5_layer_bytes() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r17_f6_verify_piece() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r17_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r17_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r17_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r17_f10_flip_verify() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r17_f11_flip_root() {
+    let kat = MERKLE_KATS[17];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 18 `sixteen-leaves-i1` fill=0x1f body=16 tail=0 bytes piece_len=65536 cap=1048576 index=1
+//     piece_nbytes=65536 layer_ok=True root_ok=True accept=True single=True flip=False hashes=4
+
+#[test]
+fn r18_f1_root_of_file() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r18_f2_merkle_root() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r18_f3_layer_some_none() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r18_f4_layer_len() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r18_f5_layer_bytes() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r18_f6_verify_piece() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r18_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r18_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r18_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r18_f10_flip_verify() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r18_f11_flip_root() {
+    let kat = MERKLE_KATS[18];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 19 `sixteen-leaves-i2` fill=0x1f body=16 tail=0 bytes piece_len=65536 cap=1048576 index=2
+//     piece_nbytes=65536 layer_ok=True root_ok=True accept=True single=True flip=False hashes=4
+
+#[test]
+fn r19_f1_root_of_file() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r19_f2_merkle_root() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r19_f3_layer_some_none() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r19_f4_layer_len() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r19_f5_layer_bytes() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r19_f6_verify_piece() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r19_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r19_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r19_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r19_f10_flip_verify() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r19_f11_flip_root() {
+    let kat = MERKLE_KATS[19];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 20 `sixteen-leaves-i3` fill=0x1f body=16 tail=0 bytes piece_len=65536 cap=1048576 index=3
+//     piece_nbytes=65536 layer_ok=True root_ok=True accept=True single=True flip=False hashes=4
+
+#[test]
+fn r20_f1_root_of_file() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r20_f2_merkle_root() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r20_f3_layer_some_none() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r20_f4_layer_len() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r20_f5_layer_bytes() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r20_f6_verify_piece() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r20_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r20_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r20_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r20_f10_flip_verify() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r20_f11_flip_root() {
+    let kat = MERKLE_KATS[20];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 21 `sixteen-leaves-i3-flip` fill=0x1f body=16 tail=0 bytes piece_len=65536 cap=1048576 index=3
+//     piece_nbytes=65536 layer_ok=True root_ok=False accept=False single=True flip=True hashes=4
+
+#[test]
+fn r21_f1_root_of_file() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r21_f2_merkle_root() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r21_f3_layer_some_none() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r21_f4_layer_len() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r21_f5_layer_bytes() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r21_f6_verify_piece() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r21_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r21_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r21_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r21_f10_flip_verify() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r21_f11_flip_root() {
+    let kat = MERKLE_KATS[21];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 22 `seventeen-leaves` fill=0x1f body=16 tail=1 bytes piece_len=65536 cap=1048576 index=0
+//     piece_nbytes=65536 layer_ok=True root_ok=True accept=True single=True flip=False hashes=5
+
+#[test]
+fn r22_f1_root_of_file() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r22_f2_merkle_root() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r22_f3_layer_some_none() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r22_f4_layer_len() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r22_f5_layer_bytes() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r22_f6_verify_piece() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r22_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r22_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r22_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r22_f10_flip_verify() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r22_f11_flip_root() {
+    let kat = MERKLE_KATS[22];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 23 `seventeen-leaves-i4` fill=0x1f body=16 tail=1 bytes piece_len=65536 cap=1048576 index=4
+//     piece_nbytes=65536 layer_ok=True root_ok=True accept=True single=True flip=False hashes=5
+
+#[test]
+fn r23_f1_root_of_file() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r23_f2_merkle_root() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r23_f3_layer_some_none() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r23_f4_layer_len() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r23_f5_layer_bytes() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r23_f6_verify_piece() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r23_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r23_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r23_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r23_f10_flip_verify() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r23_f11_flip_root() {
+    let kat = MERKLE_KATS[23];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 24 `seventeen-leaves-i4-flip` fill=0x1f body=16 tail=1 bytes piece_len=65536 cap=1048576 index=4
+//     piece_nbytes=65536 layer_ok=True root_ok=False accept=False single=True flip=True hashes=5
+
+#[test]
+fn r24_f1_root_of_file() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r24_f2_merkle_root() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r24_f3_layer_some_none() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r24_f4_layer_len() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r24_f5_layer_bytes() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r24_f6_verify_piece() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r24_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r24_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r24_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r24_f10_flip_verify() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r24_f11_flip_root() {
+    let kat = MERKLE_KATS[24];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 25 `index-past-layer` fill=0x77 body=2 tail=0 bytes piece_len=16384 cap=1048576 index=7
+//     piece_nbytes=16384 layer_ok=True root_ok=True accept=False single=True flip=False hashes=2
+
+#[test]
+fn r25_f1_root_of_file() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r25_f2_merkle_root() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r25_f3_layer_some_none() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r25_f4_layer_len() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r25_f5_layer_bytes() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r25_f6_verify_piece() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r25_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r25_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r25_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r25_f10_flip_verify() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r25_f11_flip_root() {
+    let kat = MERKLE_KATS[25];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 26 `piece-longer-than-piece-len` fill=0x77 body=2 tail=0 bytes piece_len=16384 cap=1048576 index=0
+//     piece_nbytes=32768 layer_ok=True root_ok=True accept=False single=True flip=False hashes=2
+
+#[test]
+fn r26_f1_root_of_file() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r26_f2_merkle_root() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r26_f3_layer_some_none() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r26_f4_layer_len() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r26_f5_layer_bytes() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r26_f6_verify_piece() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r26_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r26_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r26_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r26_f10_flip_verify() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r26_f11_flip_root() {
+    let kat = MERKLE_KATS[26];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 27 `piece-len-not-pow2` fill=0xa5 body=1 tail=0 bytes piece_len=24576 cap=1048576 index=0
+//     piece_nbytes=24576 layer_ok=False root_ok=False accept=False single=False flip=False hashes=0
+
+#[test]
+fn r27_f1_root_of_file() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r27_f2_merkle_root() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r27_f3_layer_some_none() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r27_f4_layer_len() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r27_f5_layer_bytes() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r27_f6_verify_piece() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r27_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r27_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r27_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r27_f10_flip_verify() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r27_f11_flip_root() {
+    let kat = MERKLE_KATS[27];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 28 `piece-len-below-leaf` fill=0xa5 body=1 tail=0 bytes piece_len=8192 cap=1048576 index=0
+//     piece_nbytes=8192 layer_ok=False root_ok=False accept=False single=False flip=False hashes=0
+
+#[test]
+fn r28_f1_root_of_file() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r28_f2_merkle_root() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r28_f3_layer_some_none() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r28_f4_layer_len() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r28_f5_layer_bytes() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r28_f6_verify_piece() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r28_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r28_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r28_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r28_f10_flip_verify() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r28_f11_flip_root() {
+    let kat = MERKLE_KATS[28];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 29 `cap-too-small` fill=0x77 body=2 tail=0 bytes piece_len=16384 cap=32 index=0
+//     piece_nbytes=16384 layer_ok=False root_ok=False accept=False single=True flip=False hashes=0
+
+#[test]
+fn r29_f1_root_of_file() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r29_f2_merkle_root() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r29_f3_layer_some_none() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r29_f4_layer_len() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r29_f5_layer_bytes() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r29_f6_verify_piece() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r29_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r29_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r29_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r29_f10_flip_verify() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r29_f11_flip_root() {
+    let kat = MERKLE_KATS[29];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// row 30 `target-zero` fill=0x11 body=0 tail=1 bytes piece_len=32768 cap=1048576 index=0
+//     piece_nbytes=32768 layer_ok=False root_ok=False accept=False single=True flip=False hashes=0 divergence=target == 0
+//     the generator's own label `MERKLE_ZERO_TARGET`, not the C's words: `target` is 0, the C mallocs
+//     a 0-byte level and reads 32 bytes of it, and nothing between the two refuses, so the port
+//     answers None where the C has no answer. The clauses it points at, quoted:
+//     src/core/ntx_merkle.c:124, "size_t target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF);"
+//     src/core/ntx_merkle.c:128, "uint8_t *lev = malloc(target * 32);"
+//     src/core/ntx_merkle.c:145, "memcpy(root, lev, 32);"
+
+#[test]
+fn r30_f1_root_of_file() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(&root[..] == kat.root);
+}
+
+#[test]
+fn r30_f2_merkle_root() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+}
+
+#[test]
+fn r30_f3_layer_some_none() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => assert!(!kat.layer_ok),
+        Some(l) => assert!(kat.layer_ok),
+    }
+}
+
+#[test]
+fn r30_f4_layer_len() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => assert!(l.len() == kat.layer.len()),
+    }
+}
+
+#[test]
+fn r30_f5_layer_bytes() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let honest = if kat.flip { row_layer_flipped(kat.layer, kat.index) } else { row_layer(kat.layer) };
+    match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+        None => {}
+        Some(l) => {
+            assert!(l.len() == honest.len());
+            let mut j = 0;
+            while j < l.len() {
+                assert!(&l[j][..] == &honest[j][..]);
+                j += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn r30_f6_verify_piece() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+    assert!(verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice()) == kat.accept);
+}
+
+#[test]
+fn r30_f7_root_from_layer_some_none() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => assert!(!kat.root_ok),
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r30_f8_root_from_layer_root() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+        None => {}
+        Some(r) => assert!((&r[..] == kat.root) == kat.root_ok),
+    }
+}
+
+#[test]
+fn r30_f9_verify_single_piece() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let root = root_of_file(data.as_slice());
+    assert!(verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single);
+}
+
+#[test]
+fn r30_f10_flip_verify() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        let piece = row_piece(data.as_slice(), j, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, j, piece.as_slice()));
+        j += 1;
+    }
+}
+
+#[test]
+fn r30_f11_flip_root() {
+    let kat = MERKLE_KATS[30];
+    let data = row_data(kat.fill, kat.body, kat.tail);
+    let stored = row_layer(kat.layer);
+    let mut j = 0;
+    while j < stored.len() {
+        if kat.flip && j == kat.index {
+            j += 1;
+            continue;
+        }
+        let bad = row_layer_flipped(kat.layer, j);
+        match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+            None => {}
+            Some(r) => assert!(&r[..] != kat.root),
+        }
+        j += 1;
+    }
+}
+
+// ---- end generated per-row matrix ----
