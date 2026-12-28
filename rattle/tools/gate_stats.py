@@ -58,12 +58,28 @@ OBLIGATION_KINDS = (
     r"^list a lemma about the terms that it did not look into",
     r"^`X` has goals that its tactic doesn" + chr(39) + "t prove",
     r"^prove a part of the goal as a lemma of its own",
+    # Measured on ntx_merkle's `final.log` (md5 cd735c35dc3cdb973de3908ba7491346), where six of sixteen
+    # blocks were these two phrasings and the tool called the whole build "not a work measure". Both are the
+    # checker explaining why it did NOT prove an obligation -- grind ran, hit a resource limit, gave up -- so
+    # they are open rows, and a build full of them is exactly the measurement a writer needs. They are not a
+    # file failing to elaborate: that shows as PARSE or UNRESOLVED, which are counted separately.
+    r"^`X` stopped at its own limit",
+    r"^check the values shown by hand",
 )
+
+# The three-way split is the point. `is_obligation` says a row is work; the silence classes (PARSE,
+# UNRESOLVED) say the build stopped reporting rows at all, which is the only thing that makes a block count
+# untrustworthy; and a head that is neither is a phrasing this file has never seen -- reported, never
+# silently promoted to "work" and never silently demoted to "silence", because each mistake costs the writer
+# a different way (a false silence burns builds on a build that measured; a false obligation hides a
+# non-elaborating file).
+def matches_known_kind(block):
+    k = kind_of(block)
+    return any(re.match(pat, k) for pat in OBLIGATION_KINDS)
 
 
 def is_obligation(block):
-    k = kind_of(block)
-    return any(re.match(pat, k) for pat in OBLIGATION_KINDS)
+    return matches_known_kind(block)
 
 
 UNRESOLVED = re.compile(
@@ -280,7 +296,8 @@ def report(log, root):
     # "has no field `bogus`" about terms that are perfectly in scope.
     parse = [b[0] for b in bl if PARSE.search(b[0])]
     unres = [b[0] for b in bl if UNRESOLVED.search(b[0])]
-    elab = [b[0] for b in bl if not is_obligation(b)]
+    elab = [b[0] for b in bl if not is_obligation(b)
+            and not PARSE.search(b[0]) and not UNRESOLVED.search(b[0])]
     found = re.findall(r"found (\d+) error", text)
     failed, summaries, mute = failed_names(bl, root)
     cited = citations(root)
@@ -290,10 +307,13 @@ def report(log, root):
     for k, n in kinds.most_common():
         print(f"   {n:>4}  {k}")
     print(f"   parse aborts {len(parse)}   unresolved-name errors {len(unres)}")
+    print(f"   rows that are open obligations: {sum(1 for b in bl if is_obligation(b))} of {len(bl)} blocks")
     if elab:
-        print(f"   UNRECOGNIZED KIND {len(elab)}: not an obligation refusal, so this build's block count"
-              f" is NOT a work measure -- either the file does not elaborate (which silences the rows that"
-              f" depend on it) or the tactic was inert. Revert and re-measure, or --diff against the baseline.")
+        print(f"   UNRECOGNIZED KIND {len(elab)}: the checker refused in a phrasing this tool has never seen"
+              f" (not a parse or scope failure -- those are counted separately above), so this build's block"
+              f" count is NOT a work measure until a human reads each head and either adds it to"
+              f" OBLIGATION_KINDS in tools/gate_stats.py or says what it silences. A file that does not"
+              f" elaborate prints a LOWER count, which reads as progress and is not.")
         for e in elab[:6]:
             print(f"     not an obligation: {e[:150]}")
     for p in parse[:5]:
@@ -401,6 +421,20 @@ def self_check():
         drifted, _, mute2 = failed_names([tactic_block], d)
     assert drifted == {}, f"a log whose file has drifted must not be guessed, got {drifted}"
     assert list(mute2) == ["crates/x/proofs/Lib.antt:3"], f"a refused name must be reported, got {mute2}"
+    # Classification, measured on ntx_merkle's `final.log`: the checker's resource-limit refusals are open
+    # rows. Calling them silence burned builds, because a writer rebuilds a log that already measured the work.
+    splits = ["error: `grind` stopped at its own limit of splits in one case, past which no list or tree is"
+              " split, so the goal may hold; prove a part of the goal as a lemma of its own",
+              "  --> crates/x/proofs/Lib.antt:5:1"]
+    values = ["error: check the values shown by hand: change the goal if they break it, or list a lemma that"
+              " rules them out -- `grind` found no proof, and could not check either way",
+              "  --> crates/x/proofs/Lib.antt:6:1"]
+    unseen = ["error: the obligation is underdetermined by the ambient context", "  --> crates/x/proofs/Lib.antt:7:1"]
+    for b in (splits, values):
+        assert is_obligation(b), f"a resource-limit refusal is an open row, not silence: {b[0][:70]}"
+    assert not is_obligation(unseen), "an unseen phrasing must be adjudicated by a human, not counted as work"
+    assert not is_obligation(["error: expected type `Bool`, but this has type `Type 0`"]), \
+        "a type error is a file that does not elaborate, never an obligation"
     print("self-check ok")
 
 
