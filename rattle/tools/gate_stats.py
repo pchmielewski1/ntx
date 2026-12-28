@@ -11,6 +11,11 @@ Why this exists, all of it learned the hard way in Task 9:
   * and the one nobody had a check for: citing a declaration whose own tactic failed makes the blocks that
     depended on it vanish, so a green count rests on an open lemma. That is what `poison` is for.
 
+A block whose printed line is the tactic rather than the declaration (`48 | grind only (filled-up)`) used to
+be attributed to no declaration at all, so `poison` could not see a green proof leaning on a lemma that had
+just turned red. Those are now attributed by walking up from the caret to the declaration's column-0 head:
+indentation, not a line window, is what separates a head from a tactic.
+
 Usage:
   gate_stats.py LOG...                 report each log (blocks, kinds, parse aborts, unresolved, poison)
 
@@ -26,6 +31,7 @@ import collections
 import pathlib
 import re
 import sys
+import tempfile
 
 KIND = re.compile(r"^error:\s*(.*)")
 LOC = re.compile(r"--> (\S+?):(\d+):(\d+)")
@@ -104,19 +110,75 @@ def terms_of(block):
     return tuple(sorted({t for t in TERMISH.findall("\n".join(block)) if len(t) < 90}))
 
 
-def failed_names(blocks):
+# A declaration head in AnTT starts at column 0. That is the whole discriminator: tactic lines are indented,
+# so walking up from a caret to the first unindented head cannot over-attribute to whatever `pub` sat above.
+DECL_HEAD = re.compile(
+    r"(?:pub\s+|mutual\s+|partial\s+)*(?:abbrev\s+|theorem\s+|lemma\s+|def\s+|data\s+|record\s+|structure\s+|mod\s+)*"
+    r"([A-Za-z_][^\s,;:=()\[\]{}|;<>*+/%\\]*)\s*[:=({]"
+)
+KEYWORDS = ("pub ", "mutual ", "partial ", "fn ", "let ", "abbrev ", "theorem ", "lemma ", "def ", "data ",
+            "record ", "structure ", "mod ")
+
+
+def _decl_at(path_hint, line_no, root, printed_text):
+    """The declaration a caret inside its tactic body belongs to, by walking up to its column-0 head.
+
+    Only used when the log's own printed line is the tactic (`48 | grind only (filled-up)`), which names
+    nothing. `ntx_rng`'s sabotage round was exactly that shape: the failing lemma was invisible to the
+    counts, so a green proof citing it would have been invisible to `poison` too.
+
+    Refuses when the file no longer says at that line what the log printed there. Logs outlive the files they
+    were built from -- `j491-VERDICT.log` and `proofs/Lib.antt` are eight lines apart today -- and guessing
+    against a drifted file names whatever head happens to sit above, which is the exact failure the
+    "read the log, not the file" rule was written to prevent.
+    """
+    for cand in (pathlib.Path(root) / path_hint, pathlib.Path(path_hint),
+                 pathlib.Path(root).parent / path_hint):
+        try:
+            lines = cand.read_text(encoding="utf-8", errors="replace").split("\n")
+        except OSError:
+            continue
+        if line_no > len(lines) or lines[line_no - 1].strip() != printed_text.strip():
+            return None
+        for i in range(line_no - 1, -1, -1):
+            text = lines[i]
+            if not text.strip() or text[0].isspace() or text.lstrip().startswith("--"):
+                continue
+            m = DECL_HEAD.match(text)
+            if m and m.group(1) not in TACTICS:
+                return m.group(1)
+        return None
+    return None
+
+
+def _strip_keywords(text):
+    changed = True
+    while changed:
+        changed = False
+        for kw in KEYWORDS:
+            if text.startswith(kw):
+                text = text[len(kw):]
+                changed = True
+    return text
+
+
+def failed_names(blocks, root="."):
     """Declaration names whose own tactic failed, read from the log itself.
 
     The checker prints the offending source line inside every block (`2650 | name known = grind (known)`),
     so the name is taken from there -- not from the file at the `-->` location. Reading the file was wrong:
     a comment-only commit moved the count 16 -> 15 with no tactic changed, and a wider window over-attributed
-    to whatever `pub` sat above. The log's own line is immune to edits and needs no file at all.
+    to whatever `pub` sat above. The log's own line is immune to edits and needs no file at all -- except when
+    the printed line is a bare tactic, where `_decl_at`'s column-0 walk is the only name available.
+
+    Returns `(failing declarations, code-side summaries, names it could not attribute)`. The third is reported,
+    never swallowed: an uncounted failing declaration is how a poisoned proof hid once already.
     """
-    names, summaries = {}, {}
+    names, summaries, mute = {}, {}, {}
     printed = re.compile(r"^\s*(\d+)\s*\|\s(.*)$")
     for b in blocks:
         target, where = None, "?"
-        path_hint = "?" 
+        path_hint = "?"
         for line in b:
             m = LOC.search(line)
             if m:
@@ -128,20 +190,22 @@ def failed_names(blocks):
             m = printed.match(line)
             if m and int(m.group(1)) == target:
                 text = m.group(2).strip()
+                head = re.split(r"[\s(:=⦃{]|→", text, 1)[0]
+                if head in TACTICS:
+                    name = _decl_at(path_hint, target, root, text)
+                    (names if name else mute).setdefault(name or where, where)
+                    break
                 # A code-side summary names the function whose contract is open. Citing a function is not a
                 # proof depending on an unproved lemma -- every proof cites the functions it talks about --
-                # so those are counted but never fed to the poison check.
-                if re.split(r"[\s(:=⦃{]|→", text, 1)[0] in TACTICS:
-                    break
-                bucket = summaries if text.startswith(("fn ", "data ", "record ")) else names
-                for kw in ("pub ", "fn ", "let ", "abbrev ", "data ", "record "):
-                    if text.startswith(kw):
-                        text = text[len(kw):]
-                name = re.split(r"[\s(:=⦃{]|→", text, 1)[0]
-                if name and not name.endswith("-goal") and name != "where":
+                # so those are counted but never fed to the poison check. `pub fn` used to fall into the
+                # other bucket with the name `fn`, because only the first keyword was stripped.
+                bucket = summaries if text.startswith(("fn ", "data ", "record ", "pub fn ", "pub data ",
+                                                       "pub record ")) else names
+                name = re.split(r"[\s(:=⦃{]|→", _strip_keywords(text), 1)[0]
+                if name and not name.endswith("-goal") and name not in ("where",) and name not in TACTICS:
                     bucket.setdefault(name, where)
                 break
-    return names, summaries
+    return names, summaries, mute
 
 
 def citations(root):
@@ -180,7 +244,7 @@ def report(log, root):
     unres = [b[0] for b in bl if UNRESOLVED.search(b[0])]
     elab = [b[0] for b in bl if not is_obligation(b)]
     found = re.findall(r"found (\d+) error", text)
-    failed, summaries = failed_names(bl)
+    failed, summaries, mute = failed_names(bl, root)
     cited = citations(root)
     poison = {n: (where, cited[n]) for n, where in failed.items() if n in cited}
     print(f"== {log}")
@@ -198,7 +262,14 @@ def report(log, root):
         print(f"     parse: {p[:150]}")
     for u in unres[:5]:
         print(f"     unresolved: {u[:150]}")
-    print(f"   proof declarations that failed: {len(failed)}   code-side summaries: {len(summaries)}")
+    print(f"   proof declarations that failed: {len(failed)}   code-side summaries: {len(summaries)}"
+          f"   unattributed: {len(mute)}")
+    if mute:
+        print("   UNATTRIBUTED: a caret sat on a bare tactic and the file at that line no longer says what the"
+              " log printed there, so the declaration could not be named -- `poison` cannot see these. Rebuild"
+              " the log against the current tree if this is the build you are committing.")
+        for where in sorted(set(mute.values()))[:6]:
+            print(f"     - {where}")
     if poison:
         print(f"   POISON {len(poison)}: a proof cites a declaration that did not prove")
         for n, (where, sites) in sorted(poison.items()):
@@ -233,5 +304,53 @@ def main():
     return 1 if bad else 0
 
 
+def self_check():
+    """The two attribution rules this tool got wrong, pinned as asserts.
+
+    The sabotage round in `ntx_rng` printed a block whose only source line was the tactic
+    (`48 | grind only (filled-up)`), and the code-side row printed `pub fn fill(...)`. The first named no
+    declaration, so `poison` could not see a green proof leaning on the red lemma; the second was counted as a
+    proof declaration called `fn`, because only the first keyword was stripped.
+    """
+    tactic_block = [
+        "error: grind found no proof. It did not look into `length entry`",
+        "  --> crates/x/proofs/Lib.antt:3:9",
+        "   |",
+        " 3 |         grind only (nothing)",
+        "   |         ^^^^^^^^^^^^^^^^^^^^",
+    ]
+    code_block = [
+        "error: `fill` has goals that its tactic doesn't prove",
+        "  --> crates/x/src/lib.rt:1:1",
+        "   |",
+        " 1 | pub fn fill(buffer: &mut [u8]) -> Option<()>",
+        "   | ^",
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        (pathlib.Path(d) / "crates/x/proofs").mkdir(parents=True)
+        (pathlib.Path(d) / "crates/x/src").mkdir(parents=True)
+        (pathlib.Path(d) / "crates/x/proofs/Lib.antt").write_text(
+            "lemma-thing : Type 0\nlemma-thing =\n    grind only (nothing)\n", encoding="utf-8")
+        (pathlib.Path(d) / "crates/x/src/lib.rt").write_text("pub fn fill(x: u8) -> u8 { x }\n", encoding="utf-8")
+        names, summaries, mute = failed_names([tactic_block, code_block], d)
+    assert set(names) == {"lemma-thing"}, f"a caret on a bare tactic must name its declaration, got {names}"
+    assert set(summaries) == {"fill"}, f"`pub fn` must name the function, not `fn`, got {summaries}"
+    assert mute == {}, f"a matching file must attribute, got {mute}"
+    # The same log against a file that has since been edited must name nothing rather than guess: line 3 no
+    # longer says what the log printed there, and guessing would blame whichever head sits above.
+    with tempfile.TemporaryDirectory() as d:
+        (pathlib.Path(d) / "crates/x/proofs").mkdir(parents=True)
+        (pathlib.Path(d) / "crates/x/proofs/Lib.antt").write_text(
+            "-- four comment lines were committed on top of this file\n" * 4
+            + "lemma-thing : Type 0\nlemma-thing =\n    grind only (nothing)\n", encoding="utf-8")
+        drifted, _, mute2 = failed_names([tactic_block], d)
+    assert drifted == {}, f"a log whose file has drifted must not be guessed, got {drifted}"
+    assert list(mute2) == ["crates/x/proofs/Lib.antt:3"], f"a refused name must be reported, got {mute2}"
+    print("self-check ok")
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    if len(sys.argv) > 1 and sys.argv[1] == "--self-check":
+        self_check()
+    else:
+        sys.exit(main())
