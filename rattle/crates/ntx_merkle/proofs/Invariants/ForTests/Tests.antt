@@ -1,0 +1,65 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The two loops in `src/tests.rt` that carry arithmetic. Everything else in the file is a copy loop over
+-- a row's bytes or a row's hashes, whose bounds the generated rows already fix.
+--
+-- `tests-t_log2` counts halvings of `x` into `r`, and `r += 1` is an addition on a `usize` the checker
+-- will not let run away: `src/tests.rt`'s guard has said `x ≤ MAX_FILE` by the time the loop starts, a
+-- halving never raises `v`, and one count per halving cannot pass `x` -- which is the fact the overflow
+-- check on `r += 1` is answered with. `tests-bytes_of` copies a row's last block into a `Vec`, and the
+-- ensures that `leaf`'s `length block.now ≤ specs.LEAF` reads is only true of a list the loop has kept
+-- even with its own counter.
+--
+-- Why here: `rattle_library` compiles `proofs/` twice (bazel/proofs.bzl:247 and :252) and a
+-- `tests-<name>-given` record exists only in the `--tests` pass, so anything naming one lives under a
+-- `ForTests` path component (rattle/compiler/proving/prover/src/prover.rt:25, "module.split('/').any(|name| name == FOR_TESTS)"). Shape copied from
+-- `crates/ntx_torrent_meta/proofs/Invariants/ForTests/Tests.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Tests {𝓁} ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use length, max, ⊤, ℕ, ◌*◌, ◌-◌, ◌≡◌, ◌≤◌
+from Rattle.ntx_merkle.specs use LEAF, hashes32, pow2
+use Rattle.ntx_merkle.crate.given {𝓁} as goal
+
+-- `v` comes down to 1 by halving and `r` counts those halvings, so neither leaves the range `x` was
+-- given: `r ≤ x` is the fact `r += 1` needs, and `v ≤ x` is what makes the induction's step legitimate.
+abbrev pub tests-t_log2 : goal.tests-t_log2-given {0}
+tests-t_log2 = record {
+  loop-v = λ now. now.v ≤ now.args.x × now.v * pow2 now.r ≤ max 1 now.args.x × now.r ≤ now.args.x
+}
+
+-- One byte per turn, from `from` up. The list is the counter's distance from `from` -- that is what the
+-- block guard reads, since it refuses on `out.len()` and the ensures is a bound on the same length.
+abbrev pub tests-bytes_of : goal.tests-bytes_of-given {0}
+tests-bytes_of = record {
+  loop-i = λ now. now.args.from ≤ now.i × length now.out ≤ LEAF
+}
+
+-- The two helpers that build a row's hashes and a row's leaves. `tests-row_layer`'s inner loop stops at
+-- `v.len() < 32`, so the invariant is that it has not run past the literal and the exit condition then
+-- pins the length at 32 -- which is the one thing `ensures { specs.hashes32 result }` needs of each entry.
+-- `tests-row_leaves` pushes one leaf per turn up to `n`, the file's leaf count.
+abbrev pub tests-row_layer : goal.tests-row_layer-given {0}
+tests-row_layer = record {
+  loop-i = λ now. hashes32 now.out × now.i ≤ length now.hashes.now;
+  loop-v = λ now. length now.v ≤ 32
+}
+
+abbrev pub tests-row_leaves : goal.tests-row_leaves-given {0}
+tests-row_leaves = record {
+  loop-i = λ now. length now.out ≡ now.i × now.i ≤ now.n
+}
+
+-- `tests-one_hash_layer` and `tests-row_layer_flipped` both copy to the literal `32` with the counter
+-- being the list's own length, so the invariant is only that the copy has not run past it; the loop's exit
+-- condition then pins the length at 32, which is all `ensures { specs.hashes32 result }` asks of an entry.
+abbrev pub tests-one_hash_layer : goal.tests-one_hash_layer-given {0}
+tests-one_hash_layer = record {
+  loop-v = λ now. length now.v ≤ 32
+}
+
+abbrev pub tests-row_layer_flipped : goal.tests-row_layer_flipped-given {0}
+tests-row_layer_flipped = record {
+  loop-i = λ now. hashes32 now.out × now.i ≤ length now.hashes.now;
+  loop-v = λ now. length now.v ≤ 32
+}

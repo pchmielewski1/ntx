@@ -1,0 +1,1188 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_merkle.specs use
+    LEAF, MAX_FILE, MAX_LEAVES, blocks_per_piece, block_leaves, ceil_div, file_piece_layer, hashes32,
+    fold_levels, halves, hash_eq, is_pow2, layer_L, layer_fits, layer_level, layer_root_ok,
+    layer_slots, layer_target, leaf_of, leaves_go, log2, log2_go, mate_of, next_pow2, pad_pow2, pad_to,
+    path_at, path_at_go, path_ok_first, path_ok_go, piece_len_ok, piece_level, piece_root_of, pow2, root_from_layer,
+    root_go, root_of, root_of_file, top_of, tree_of, verify_ok, verify_piece_ok, zero_node, zeros32,
+    fold, single
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    take_next
+from std.List use zip_with
+from Prim.Native.Nat use bit_and
+from native.Bits use bit_and-div-two-pow
+from native.List use
+    drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or,
+    get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-take, length-append,
+    length-drop, length-replicate, length-take, length-take_of_le, lengths, replicate,
+    replicate-append-replicate, take-append, take-append-drop, take-length, take-suc, take-take,
+    take_of_length-le
+from native.Nat use
+    div-add-mod, div-div-eq-div-mul, div-eq_of_lt, div-eq_of_lt-le, div-lt_iff_lt-mul, div-mul_cancel,
+    div-one, le_antisymm, le_refl, le_total, le_trans, lt_irrefl, lt_of_le_of_lt, lt_of_not-le, mod-lt,
+    max-eq_left, min-eq_left, min-eq_right, min-le_left, min-le_right, mul_comm, mul-div-mul_left,
+    one-le-pow, pow-add, pow-le-pow_left, pow-le-pow_right,
+    pow-lt-pow_left, pow-suc, suc_inj
+from Prim.Native.Nat use bit_and, compare, eq, suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, pos, refl, take, true,
+    ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌&&◌, ◌++◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from std.List use append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+from Rattle.ntx_merkle.specs use hash_of, parent_of
+from native.List use drop-drop, length-replicate, take-nil
+from native.Nat use min_comm
+from Rattle.ntx_sha256.specs use
+    add_words, be_bytes, chunks, compress, iv, k_word, md, pad, round, rounds, w_of, word_bytes
+from Rattle.ntx_sha256.specs use final_bits as sha256_bits
+from Rattle.core.specs.Numbers.Bits use big_endian
+
+from Rattle.ntx_merkle.crate.needs use
+    block_leaves_of-loop-i-preserved-goal, file_piece_layer-loop-i-preserved-goal,
+    file_piece_layer-nonzero_div-slots-goal,
+    fold_level-loop-j-preserved-goal, hash_eq-returns-then-n-len-goal,
+    layer_level_of-loop-k-preserved-goal, leaf_at-overflow_mul-off-goal,
+    file_piece_layer-loop-k-preserved-goal, file_piece_layer-returns-clause-some-goal,
+    file_piece_layer-returns-then-np-cap-clause-fits-goal,
+    file_piece_layer-returns-then-np-cap-clause-none-goal, leaf_at-returns-then-off-len-goal,
+    merkle_root-root_of_leaves-requires-goal, piece_level_root-returns-goal,
+    root_from_layer-returns-clause-some-goal,
+    root_from_layer-returns-then-target-eq0-clause-fits-goal,
+    root_from_layer-returns-then-target-eq0-clause-none-goal, verify-loop-j-init-goal,
+    verify-loop-j-preserved-goal,
+    verify-returns-clause-exact-goal, verify-returns-clause-sound-goal,
+    verify-returns-then-not-hash_eq-clause-exact-goal, verify_piece_layer-returns-clause-exact-goal,
+    verify_piece_layer-returns-then-target-ceil_div-clause-exact-goal,
+    log2-returns-goal, piece_level_root-loop-i-preserved-goal,
+    piece_level_root-loop-k-preserved-goal, range-loop-i-init-goal, range-loop-i-preserved-goal,
+    root_from_layer-nonzero_div-target-goal, root_from_layer-to_arr-2-requires-goal,
+    root_of_file-returns-goal, root_of_file-to_arr-requires-goal, root_of_leaves-returns-goal,
+    root_of_leaves-to_arr-requires-goal, to_arr-loop-i-init-goal, to_arr-returns-goal
+
+
+
+-- The rules every contract in this crate is closed with, and every loop invariant in
+-- `proofs/Invariants.antt` is inducted under. `grind` does no induction (`errors.md:27`), so each
+-- fact below that needs one is written out as a recursion, in the shape its caller's goal has.
+
+-- ---- powers of two ----------------------------------------------------------------------------
+
+-- `2 ^ e` is never 0, so a `p` built by doubling is never 0: the C's `size_t p = 1`
+-- (src/core/ntx_merkle.c:21, "size_t p = 1;") starts at one and only ever doubles (`p <<= 1`, :22), and
+-- `size_t target = (size_t)1 << L;` (:89) is the same doubling.
+pub pow2-ge-one : (e : ℕ) → 1 ≤ pow2 e
+pow2-ge-one zero = omega
+pow2-ge-one (suc e) = grind (pow-suc, pow2-ge-one e, lengths)
+
+-- `n ≤ 2 ^ n`: the bound `tree_of`'s fuel is paid from, and the reason `fold_to_root`'s halving always
+-- reaches one hash.
+pub le-pow2 : (n : ℕ) → n ≤ pow2 n
+le-pow2 zero = omega
+le-pow2 (suc m) = grind (le-pow2 m, pow-suc, one-le-pow, lengths)
+
+-- `n < 2 ^ n` above 0, which is what makes `f` enough fuel in `log2-go-bounds` below.
+pub lt-pow2-self : (n : ℕ) → 1 ≤ n → n < pow2 n
+lt-pow2-self zero h = grind (lengths, h)
+lt-pow2-self (suc zero) _ = grind (pow2, lengths)
+lt-pow2-self (suc (suc m)) h =
+  let h' : 1 ≤ suc m = omega (h) in
+  grind (pow-suc, lt-pow2-self (suc m) h', le-pow2 m, one-le-pow, lengths)
+
+-- `2 ^` is monotone, forwards only: that is all the two `next_pow2` bounds below ask for.
+pub pow2-mono : (a b : ℕ) → a ≤ b → pow2 a ≤ pow2 b
+pow2-mono a b h =
+  let e : b ≡ a + (b - a) = omega (h) in
+  grind (pow-add, pow2-ge-one, e, with_powers, le_refl, le_trans, mul_comm)
+
+-- ---- `ntx_log2` -------------------------------------------------------------------------------
+--
+-- src/core/ntx_merkle.c:11-17, "static uint32_t ntx_log2(uint32_t x) {"): `r` turns of
+-- halving, so `r` is the `e` with `2 ^ e ≤ x < 2 ^ (e + 1)`. That is the one fact the rest of the
+-- crate rests on (`L`, `next_pow2`, every `1 << L`), and `grind` cannot reach it: it is an induction
+-- over the fuel, so it is written out here, fuel by fuel, and then read at the crate's own fuel.
+
+-- With `f` turns of fuel and `x` inside their range, `log2_go x f` is that `e`. The fuel hypothesis is
+-- what makes the step's recursive call legitimate: `x / 2 < 2 ^ f` is the exit's `x < 2 ^ (f + 1)`
+-- halved, which is why the count is `f` and not `x`.
+pub log2-go-bounds : (x f : ℕ) → 1 ≤ x → x < pow2 f →
+    pow2 (log2_go x f) ≤ x × x < pow2 (suc (log2_go x f))
+log2-go-bounds x zero h h2 = grind (pow2, lengths, h, h2)
+log2-go-bounds x (suc f) h h2 =
+  let half : x / 2 < pow2 f =
+    grind only (div-add-mod x 2, mod-lt 2, pow-suc, with_powers, h2, lt_irrefl) in
+  grind (log2_go, pow-suc, log2-go-bounds (x / 2) f, half, h, h2, le_refl, le_trans, lt_of_le_of_lt)
+
+-- At the crate's own fuel (`log2 x ≡ log2_go x x`, specs/Lib.antt) the bound is `x`'s own.
+pub log2-bounds : (m : ℕ) → 1 ≤ m → pow2 (log2 m) ≤ m × m < pow2 (suc (log2 m))
+log2-bounds m h = log2-go-bounds m m h (lt-pow2-self m h)
+
+-- The two ways `ntx_log2` ends, as one fact each: the exponent of a power of two is the exponent, and
+-- a number below `2 ^ e` has a smaller one. The second is the halved form of the first's upper bound.
+-- The interval `log2-bounds` gives is the one an exponent gives: at most one `m` has
+-- `2 ^ m ≤ n < 2 ^ (m + 1)`, because `m < e` would put `2 ^ (m + 1) ≤ 2 ^ e ≤ n` against the upper
+-- bound. This is the form the two `log2` facts below are read from, since `log2-bounds` alone names
+-- `log2` but says nothing about which `m` it is.
+pub log2-unique : (m e n : ℕ) → pow2 m ≤ n → n < pow2 (suc m) → pow2 e ≤ n → n < pow2 (suc e) →
+    m ≡ e
+log2-unique m e n h1 h2 h3 h4 =
+  grind (pow2-mono, pow-lt-pow_left, le_antisymm, le_total, lt_irrefl, lt_of_le_of_lt, le_trans,
+    pow-suc, with_powers, le_refl, h1, h2, h3, h4)
+
+-- `ntx_log2` of a power of two is the exponent the C's `1 << L` was built from
+-- (src/core/ntx_merkle.c:89, "size_t target = (size_t)1 << L;"): both exponents bound the same number,
+-- so they are equal.
+pub log2-pow2 : (e : ℕ) → log2 (pow2 e) ≡ e
+log2-pow2 e =
+  grind (log2-unique (log2 (pow2 e)) e (pow2 e), log2-bounds (pow2 e), pow2-ge-one, le_refl, pow-suc,
+    lt_of_le_of_lt, with_powers)
+
+pub log2-le_of_lt-pow2 : (m e : ℕ) → 1 ≤ m → m < pow2 e → log2 m < e
+log2-le_of_lt-pow2 m e h h2 =
+  grind (log2-bounds m h, pow2-mono, h2, lt_irrefl, lt_of_not-le, le_refl, le_trans, with_powers)
+
+-- ---- `ntx_next_pow2` --------------------------------------------------------------------------
+--
+-- src/core/ntx_merkle.c:20-24, "static size_t ntx_next_pow2(size_t n) {"), whose answer the spec gives
+-- closed-form (specs/Lib.antt:next_pow2). These two bounds are what its loop invariant and every
+-- `pad_pow2` length need: the answer is at least `n`, and no larger than a power of two `n` already
+-- sits under.
+
+pub le-next_pow2 : (n : ℕ) → n ≤ next_pow2 n
+le-next_pow2 zero = omega
+le-next_pow2 (suc zero) = omega
+le-next_pow2 (suc (suc m)) =
+  grind (next_pow2, log2-bounds (suc m) (omega), pow-suc, with_powers, le_refl, le_trans)
+
+pub next_pow2-le_pow2 : (n e : ℕ) → n ≤ pow2 e → next_pow2 n ≤ pow2 e
+next_pow2-le_pow2 n e h =
+  grind (next_pow2, log2-le_of_lt-pow2, pow2-mono, le-pow2, one-le-pow, with_powers, le_refl,
+    lt_of_not-le, lt_irrefl, h)
+
+-- ---- hash lists ------------------------------------------------------------------------------
+
+-- `hash_eq` really is src/core/ntx_merkle.c:106, "int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;"): `true` means the two lists
+-- are the same hashes, which is what lets a contract conclude an equation from a boolean.
+pub hash_eq-true : (a b : List ℕ) → hash_eq a b ≡ true → a ≡ b
+hash_eq-true [] [] _ = refl
+hash_eq-true [] (y ∷ ys) h = grind (hash_eq, h)
+hash_eq-true (x ∷ xs) [] h = grind (hash_eq, h)
+hash_eq-true (x ∷ xs) (y ∷ ys) h = grind (hash_eq, hash_eq-true xs ys, h)
+
+-- The loop's two ways out, in the shape its invariant is closed with: slots that all agree make
+-- `true`, one that disagrees makes `false`.
+pub hash_eq-of-get_or : (a b : List ℕ) → length a ≡ length b →
+    ((i : ℕ) → i < length a → get_or a i 0 ≡ get_or b i 0) → hash_eq a b ≡ true
+hash_eq-of-get_or [] [] _ _ = refl
+hash_eq-of-get_or [] (y ∷ ys) len h = grind (lengths, len)
+hash_eq-of-get_or (x ∷ xs) [] len h = grind (lengths, len)
+hash_eq-of-get_or (x ∷ xs) (y ∷ ys) len h =
+  let tl : (i : ℕ) → i < length xs → get_or xs i 0 ≡ get_or ys i 0 =
+    λ i . λ hi . h (suc i) (omega hi) in
+  grind (hash_eq, hash_eq-of-get_or xs ys (suc_inj len) tl, h zero (omega))
+
+pub hash_eq-of-diff : (a b : List ℕ) → (i : ℕ) → i < length a → length a ≡ length b →
+    get_or a i 0 ≢ get_or b i 0 → hash_eq a b ≡ false
+hash_eq-of-diff [] b i len d = grind (hash_eq, get_or, lengths, len, d)
+hash_eq-of-diff (x ∷ xs) [] i len d = grind (lengths, len)
+hash_eq-of-diff (x ∷ xs) (y ∷ ys) zero len d = grind (hash_eq, get_or, lengths, d)
+hash_eq-of-diff (x ∷ xs) (y ∷ ys) (suc i) len d =
+  grind (hash_eq, hash_eq-of-diff xs ys i, get_or, lengths, len, d)
+
+-- Extensionality, for the loops that can only say what each of their 32 slots holds (`to_arr`).
+pub get_or-ext : (a b : List ℕ) → ((i : ℕ) → get_or a i 0 ≡ get_or b i 0) → length a ≡ length b →
+    a ≡ b
+get_or-ext [] [] _ _ = refl
+get_or-ext [] (y ∷ ys) h len = grind (lengths, len, h)
+get_or-ext (x ∷ xs) [] h len = grind (lengths, len, h)
+get_or-ext (x ∷ xs) (y ∷ ys) h len =
+  let tl : (i : ℕ) → get_or xs i 0 ≡ get_or ys i 0 = λ i . h (suc i) in
+  grind (get_or-ext xs ys tl (suc_inj len), h zero)
+
+-- ---- the leaves -------------------------------------------------------------------------------
+
+-- One block's worth less is one leaf less: `ceil_div` rounds up, so the partial last block counts as
+-- one and dropping a whole block past it takes a count off (`(n + L - 1) / L - 1 ≡ (n - 1) / L`).
+pub ceil_div-sub-LEAF : (n : ℕ) → 1 ≤ n → ceil_div (n - LEAF) LEAF ≡ ceil_div n LEAF - 1
+unfolding ceil_div
+ceil_div-sub-LEAF n h = omega (h, LEAF)
+
+-- The leaf loop runs exactly `n_leaf` times -- `size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) /
+-- NTX_MERKLE_LEAF;` (src/core/ntx_merkle.c:41, "size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF;"), `for (size_t i = 0; i < n_leaf; i++)` (:45) -- and
+-- `block_leaves` is handed that count as its fuel, so the fuel is never the binding side: `min` is
+-- settled by the count whenever the buffer has the blocks the count says.
+pub length-leaves_go-of : (f : ℕ) (buf : List ℕ) →
+    length (leaves_go f buf) ≡ min f (ceil_div (length buf) LEAF)
+length-leaves_go-of zero buf = grind only (leaves_go, min, le_refl)
+length-leaves_go-of (suc f) [] = grind only (leaves_go, ceil_div, LEAF, min, lengths)
+length-leaves_go-of (suc f) (b ∷ rest) =
+  let h1 : 1 ≤ suc (length rest) = grind only (lengths) in
+  let h2 : ceil_div (suc (length rest) - LEAF) LEAF ≡ ceil_div (suc (length rest)) LEAF - 1 =
+    ceil_div-sub-LEAF (suc (length rest)) h1 in
+  grind only (leaves_go, length-leaves_go-of f (drop LEAF (b ∷ rest)), length-drop, h2,
+    min-eq_left, min-eq_right, min-le_left, min-le_right, lengths, le_refl)
+
+pub block_leaves-length-of : (buf : List ℕ) → length (block_leaves buf) ≡ ceil_div (length buf) LEAF
+block_leaves-length-of buf =
+  grind only (block_leaves, length-leaves_go-of (ceil_div (length buf) LEAF) buf, min-eq_left,
+    min-eq_right, le_refl)
+
+-- The leaf loop's fuel bounds the leaves it builds -- `size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) /
+-- NTX_MERKLE_LEAF;` (src/core/ntx_merkle.c:41, "size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF;") and `for (size_t i = 0; i < n_leaf; i++)` (:45).
+pub length-leaves_go : (f : ℕ) (buf : List ℕ) → length (leaves_go f buf) ≤ f
+length-leaves_go zero _ = omega
+length-leaves_go (suc zero) buf = grind (leaves_go, lengths)
+length-leaves_go (suc (suc f)) buf =
+  grind (length-leaves_go (suc f) (drop LEAF buf), lengths)
+
+pub block_leaves-length : (buf : List ℕ) →
+    length (block_leaves buf) ≤ ceil_div (length buf) LEAF
+block_leaves-length buf = length-leaves_go (ceil_div (length buf) LEAF) buf
+
+-- ---- the fold -------------------------------------------------------------------------------
+
+-- One trip of src/core/ntx_merkle.c:29-34, "for (size_t j = 0; j < p / 2; j++) {") leaves `p / 2` hashes: the loop's bound is
+-- `j < p / 2`, so an unpaired last hash is left behind rather than hashed with the zero leaf.
+pub length-halves : (ls : List (List ℕ)) → length (halves ls) ≡ length ls / 2
+length-halves [] = refl
+length-halves [ h ] = refl
+length-halves (l ∷ r ∷ rest) = grind (length-halves rest, lengths)
+
+-- `e` trips of the fold halve `e` times: `for (uint32_t i = 0; i < L; i++)
+-- { ntx_fold_once(lev, p); p >>= 1; }` (src/core/ntx_merkle.c:102-105, "for (uint32_t i = 0; i < L; i++) { ntx_fold_once(lev, p); p >>= 1; }", again at :161-164). Iterated
+-- division is division by the product (`div-div-eq-div-mul`), which is all the step needs.
+-- `e + 1` halvings is division by `2 ^ (e + 1)`: the step is `n / 2 / 2 ^ e ≡ n / (2 * 2 ^ e)`
+-- (`div-div-eq-div-mul`) and `2 * 2 ^ e ≡ 2 ^ (e + 1)` (`pow-suc`). Named on its own so the two facts
+-- stand close enough to the goal for grind to take them.
+pub div-pow2-halve : (n e : ℕ) → n / 2 / pow2 e ≡ n / pow2 (suc e)
+div-pow2-halve n e =
+  grind only (div-div-eq-div-mul n 2 (pow2 e), pow-suc (2 ^ e), mul_comm 2 (2 ^ e), pow2, with_powers)
+
+pub length-fold_levels : (e : ℕ) (ls : List (List ℕ)) →
+    length (fold_levels e ls) ≡ length ls / pow2 e
+unfolding fold_levels
+length-fold_levels zero ls = grind (fold_levels, pow2, div-one)
+length-fold_levels (suc e) ls =
+  length-fold_levels e (halves ls)
+    ∙ ap (λ v. v / pow2 e) (length-halves ls)
+    ∙ div-pow2-halve (length ls) e
+
+-- The leaf level's zero fill, up to a power of two (src/core/ntx_merkle.h:9, "zero-filled up to a power of two before folding."
+-- "zero-filled up to a power of two before folding."): `max` of the two lengths, because a level
+-- already `n` long is returned as it stands -- the C's `for (size_t i = n_leaf; i < p; i++)` (:51) not
+-- running.
+pub length-pad_to : (n : ℕ) (ls : List (List ℕ)) → length (pad_to n ls) ≡ max n (length ls)
+length-pad_to n ls = grind (pad_to, length-append, length-replicate, lengths)
+
+pub length-pad_pow2 : (ls : List (List ℕ)) → length (pad_pow2 ls) ≡ next_pow2 (length ls)
+length-pad_pow2 ls =
+  grind (pad_pow2, length-pad_to, le-next_pow2, max-eq_left, lengths)
+
+-- The empty buffer's single zero leaf: `ntx_next_pow2(n_leaf > 0 ? n_leaf : 1)`
+-- (src/core/ntx_merkle.c:42, "size_t p = ntx_next_pow2(n_leaf > 0 ? n_leaf : 1);") with `p = 1` at :21, which is also why
+-- `ntx_merkle_root_from_file_buf`'s `n == 0` branch (:58-60) answers the 32 zero bytes instead of
+-- refusing.
+pub pad_pow2-nil : pad_pow2 [] ≡ [ zeros32 ]
+unfolding replicate
+pad_pow2-nil = grind (pad_pow2, pad_to, next_pow2, pow2, zeros32, lengths, with_powers)
+
+-- The whole file's leaf level, at the layer's exponent: `p` slots, the number the C compares `np`
+-- against at :166 and never stores.
+pub length-piece_level : (buf : List ℕ) (e : ℕ) →
+    length (piece_level buf e) ≡ layer_slots (ceil_div (length buf) LEAF) e
+length-piece_level buf e =
+  grind (piece_level, length-fold_levels, length-pad_pow2, block_leaves-length-of, layer_slots,
+    lengths)
+
+-- ---- the fold's root ---------------------------------------------------------------------------
+
+-- Two fuels that both cover the halvings fold a level to the same list, which is what lets a contract
+-- name the root by the leaf count (`root_of`) while a loop counts its own turns.
+pub root_go-stable : (f g : ℕ) (ls : List (List ℕ)) → 1 ≤ length ls → length ls ≤ pow2 f →
+    length ls ≤ pow2 g → root_go f ls ≡ root_go g ls
+root_go-stable zero zero ls h _ _ = refl
+root_go-stable zero (suc g) ls h hp _ =
+  grind (root_go, lengths, hp, pow2, le-pow2, pow-suc)
+root_go-stable (suc f) zero ls h _ hp =
+  grind (root_go, lengths, hp, pow2, le-pow2, pow-suc)
+root_go-stable (suc f) (suc g) ls h hp hq =
+  grind (root_go, root_go-stable f g (halves ls), length-halves, lengths, hp, hq, pow-suc, le-pow2)
+
+-- `ntx_fold_once` is the C's `p >>= 1` (:68), not a new tree: folding a level of at least two hashes
+-- leaves its root where it was. This is the step of `fold_to_root`'s invariant
+-- (`while (p > 1) { ntx_fold_once(lev, p); p >>= 1; }`, src/core/ntx_merkle.c:66-69, "while (p > 1) { ntx_fold_once(lev, p); p >>= 1; }").
+pub root_of-halves : (ls : List (List ℕ)) → 2 ≤ length ls → root_of (halves ls) ≡ root_of ls
+root_of-halves ls h =
+  grind (root_of, root_go, root_go-stable, length-halves, lengths, h, le-pow2, pow-suc, with_powers)
+
+-- A fold's answer is a root of the level it started from, at any fuel that covers the halvings.
+-- `fold`'s premise is an equation on the caller's own variable, so `refl` discharges it -- the shape
+-- `tree_of` was written in, specs/Lib.antt:134,
+-- "single : (h : List ℕ) → tree_of [ h ] h"
+pub tree_of-root_go : (f : ℕ) (ls : List (List ℕ)) → 1 ≤ length ls → length ls ≤ pow2 f →
+    tree_of ls (top_of (root_go f ls))
+tree_of-root_go f [] hl _ = grind (lengths, hl)
+tree_of-root_go f [ h ] _ _ = grind (single, h, top_of, root_go, get_or, lengths)
+tree_of-root_go zero (l ∷ r ∷ rest) hl hp =
+  grind (lengths, hp, le_trans, pow2, with_powers, le-pow2)
+tree_of-root_go (suc f) (l ∷ r ∷ rest) hl hp =
+  fold (l ∷ r ∷ rest) (halves (l ∷ r ∷ rest)) (top_of (root_go f (halves (l ∷ r ∷ rest))))
+    refl
+    (tree_of-root_go f (halves (l ∷ r ∷ rest))
+      (grind (length-halves, lengths, hl))
+      (grind (length-halves, lengths, hp, pow-suc, le-pow2, with_powers)))
+
+-- `merkle_root`'s `tree` contract is this at the level's own fuel.
+pub tree_of-root_of : (ls : List (List ℕ)) → 1 ≤ length ls → tree_of ls (root_of ls)
+tree_of-root_of ls h = tree_of-root_go (length ls) ls h (le-pow2 (length ls))
+
+-- ---- inclusion -------------------------------------------------------------------------------
+
+-- The walk down the levels ends where the fold does: at a level of `2 ^ f` hashes, `path_at_go f` from
+-- any index lands on the single hash `root_go f` leaves. The index disappears from the answer --
+-- `i / 2 ^ f` is 0 below `2 ^ f` -- which is why every leaf's honest proof reaches the root.
+pub path_at_go-top_of : (f : ℕ) (ls : List (List ℕ)) (i : ℕ) → length ls ≡ pow2 f →
+    1 ≤ length ls → i < length ls → path_at_go f ls i ≡ top_of (root_go f ls)
+path_at_go-top_of zero ls i hl h hlt =
+  grind (path_at_go, root_go, lengths, hl, pow2, h, hlt)
+path_at_go-top_of (suc f) ls i hl h hlt =
+  grind (path_at_go, path_at_go-top_of f (halves ls) (i / 2), root_go, length-halves, lengths, hl,
+    pow-suc, pow2, le-pow2)
+
+-- At a level whose length is a power of two -- every level the port folds, because `pad_pow2`
+-- (src/core/ntx_merkle.h:9, "zero-filled up to a power of two before folding." "zero-filled up to a power of two before folding.") makes it so -- the walk
+-- from any leaf is the root.
+pub path_at-root_of : (ls : List (List ℕ)) (i f : ℕ) → 1 ≤ length ls → length ls ≡ pow2 f →
+    i < length ls → path_at ls i ≡ root_of ls
+path_at-root_of ls i f h hp hlt =
+  let hp2 : length ls ≡ pow2 (log2 (length ls)) = grind only (hp, log2-pow2 f, pow2) in
+  let hle : length ls ≤ pow2 (log2 (length ls)) = grind only (hp2, le_refl) in
+  let pa : path_at_go (log2 (length ls)) ls i ≡ top_of (root_go (log2 (length ls)) ls) =
+    path_at_go-top_of (log2 (length ls)) ls i hp2 h hlt in
+  let st : root_go (log2 (length ls)) ls ≡ root_go (length ls) ls =
+    root_go-stable (log2 (length ls)) (length ls) ls h hle (le-pow2 (length ls)) in
+  pa ∙ ap top_of st
+
+-- So an honest proof -- one that is the level's own siblings at every step, which is what `path_ok_go`
+-- says, against the pair `ntx_fold_once` reads at `lev + j * 2 * 32` and `lev + (j * 2 + 1) * 32`
+-- (src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);") -- can only end at the tree's root. This half of `verify`'s contract
+-- is a promise; the other half, that such a proof exists, is `accepts_the_honest_path` in
+-- `src/tests.rt`, where it stays a test.
+pub verify_ok-sound : (leaves : List (List ℕ)) (index : ℕ) (proof : List (List ℕ))
+    (root : List ℕ) → verify_ok leaves index proof root ≡ true → tree_of (pad_pow2 leaves) root
+verify_ok-sound leaves index proof root h =
+  let hl : 1 ≤ length (pad_pow2 leaves) =
+    grind only (length-pad_pow2, next_pow2, le-next_pow2, pow2, pow2-ge-one, with_powers, le_trans) in
+  let hp : length (pad_pow2 leaves) ≡ pow2 (log2 (next_pow2 (length leaves))) =
+    grind only (length-pad_pow2, next_pow2, log2-pow2, pow2, with_powers) in
+  let hi : index < length (pad_pow2 leaves) =
+    grind only (verify_ok, lengths, length-pad_pow2, next_pow2, le-next_pow2, lt_of_le_of_lt, le_refl,
+      pow2-ge-one, with_powers, h) in
+  let pa : path_at (pad_pow2 leaves) index ≡ root_of (pad_pow2 leaves) =
+    path_at-root_of (pad_pow2 leaves) index (log2 (next_pow2 (length leaves))) hl hp hi in
+  let hcmp : hash_eq (path_at (pad_pow2 leaves) index) root ≡ true =
+    grind only (verify_ok, with_powers, pow2, lengths, h) in
+  let he : path_at (pad_pow2 leaves) index ≡ root =
+    hash_eq-true (path_at (pad_pow2 leaves) index) root hcmp in
+  grind only (tree_of-root_of (pad_pow2 leaves) hl, pa, he)
+
+-- The halving `verify`'s walk counts by: its `ix /= 2` (src/core/ntx_merkle.c reads its sibling from
+-- the level, and the level above halves the index) is the same number the spec's `i / 2 ^ j` is.
+pub div-pow2-suc : (i e : ℕ) → i / pow2 (suc e) ≡ (i / pow2 e) / 2
+div-pow2-suc i e =
+  grind (pow-suc, div-div-eq-div-mul, mul_comm, with_powers)
+
+-- ---- the two claims the header adds, attempted ------------------------------------------------
+--
+-- `specs.layer_is_piece_level` and `specs.balance_only_omitted` (specs/Lib.antt) are the gap
+-- src/core/ntx_merkle.h:20-22, "covers exactly piece_len bytes; balance-only hashes (covering only" promises and no function in src/core/ntx_merkle.c says. Both attempts
+-- are here so the checker's answer is on the record, in the build's own words. The second is a length
+-- calculation and closes. The first is a statement about a tree's shape -- it needs
+-- `tree_of`'s `fold` rule applied `e` times over a `drop`ped window of a level `grind` cannot split by
+-- induction (`errors.md:27`: `grind` does no induction) -- and is left stated, not proven, as
+-- `src/lib.rt`'s note on `file_piece_layer` records.
+
+pub balance_only_omitted : (buf : List ℕ) → (e : ℕ) →
+    leb (ceil_div (length buf) (pow2 e * LEAF))
+        (layer_slots (ceil_div (length buf) LEAF) e) ≡ true →
+      length (file_piece_layer buf e) ≡ ceil_div (length buf) (pow2 e * LEAF)
+balance_only_omitted buf e hn =
+  grind (file_piece_layer, piece_level, length-piece_level, layer_slots, take-length,
+    length-take_of_le, ceil_div, LEAF, pow2, with_powers, lengths, hn)
+
+pub ruleset default_tactic =
+  (with_elements, with_powers, with_lists, append-nil, append_assoc, elements, lengths,
+   at_take, take_next, drop_next, drop-take, at_set, at_set_same, at_set_other, at_bound,
+   get_or-append, get_or-append_right, get_or-take, get_or-drop, get_or-replicate, get_elem?-eq-get_or,
+   get_elem?-eq-none, length-append, length-replicate, length-take, length-take_of_le, take-append,
+   take-append-drop, take_of_length-le, take-length, take-suc, take-take, replicate-append-replicate,
+   le_refl, le_trans, le_antisymm, lt_irrefl, lt_of_le_of_lt, lt_of_not-le, le_total, one-le-pow,
+   pow-add, pow-suc, max-eq_left, mul_comm, div-div-eq-div-mul, pow-lt-pow_left, pow-le-pow_left,
+   pow2-ge-one, le-pow2, lt-pow2-self, pow2-mono, log2-go-bounds, log2-bounds, log2-unique, log2-pow2,
+   log2-le_of_lt-pow2, le-next_pow2, next_pow2-le_pow2, div-pow2-halve, hash_eq-true, hash_eq-of-get_or, hash_eq-of-diff, get_or-ext,
+   length-leaves_go, length-leaves_go-of, block_leaves-length, block_leaves-length-of,
+   ceil_div-sub-LEAF, length-halves, length-fold_levels,
+   length-pad_to, length-pad_pow2, pad_pow2-nil, length-piece_level, root_go-stable, root_of-halves,
+   tree_of-root_of, path_at-root_of, verify_ok-sound, div-pow2-suc)
+
+
+
+-- ---- the element-at-`i` facts the push loops' invariants are inducted under --------------------
+--
+-- `grind` does no induction, so each fact below is the recursion one particular loop obligation needs,
+-- written out in that obligation's shape. They are cited by name in the obligations at the foot of this
+-- file and nowhere else -- not added to `default_tactic` -- so when a row moves later there is a named
+-- reason for it. Each one says the same thing about the list its loop walks: the slot at `i` is the
+-- element the loop's own turn at `i` pushes.
+
+-- A non-empty buffer's first leaf is the digest of its first block: the `min` in `leaf_of` is the block
+-- length there, and `take` past the end of a list is the whole list.
+pub leaf_of-head : (buf : List ℕ) → 1 ≤ length buf → leaf_of buf zero ≡ hash_of (take LEAF buf)
+unfolding leaf_of
+leaf_of-head buf h =
+  grind (leaf_of, zeros32, min-eq_left, min-eq_right, min-le_left, min-le_right, min_comm,
+    take_of_length-le, take-length, lengths, h)
+
+-- Dropping one whole block moves `leaf_of`'s index down by one. Below one block the two sides are the
+-- past-EOF zeros on both, so no side condition is needed.
+pub leaf_of-drop : (buf : List ℕ) → (j : ℕ) → leaf_of buf (suc j) ≡ leaf_of (drop LEAF buf) j
+unfolding leaf_of
+leaf_of-drop buf j =
+  let mul : suc j * LEAF ≡ LEAF + j * LEAF = omega in
+  grind (leaf_of, zeros32, drop-drop, mul, min_comm, min-eq_left, min-eq_right, min-le_left,
+    min-le_right, take_of_length-le, take-length, lengths)
+
+-- The fuelled leaf walk, slot by slot: the `i`-th hash `leaves_go f buf` holds is the leaf of block `i`,
+-- and the induction is on the fuel with the buffer generalised, because each turn drops a block.
+pub leaves_go-of-leaf_of : (f : ℕ) → (buf : List ℕ) → (i : ℕ) →
+    i < length (leaves_go f buf) → get_or (leaves_go f buf) i zeros32 ≡ leaf_of buf i
+leaves_go-of-leaf_of zero buf i h = grind (leaves_go, lengths, h)
+leaves_go-of-leaf_of (suc f) [] i h = grind (leaves_go, lengths, h)
+leaves_go-of-leaf_of (suc f) (b ∷ bs) zero h =
+  let full : 1 ≤ length (b ∷ bs) = omega (lengths) in
+  grind (leaves_go, leaf_of-head (b ∷ bs) full, lengths)
+leaves_go-of-leaf_of (suc f) (b ∷ bs) (suc j) h =
+  grind (leaves_go, leaves_go-of-leaf_of f (drop LEAF (b ∷ bs)) j (omega (lengths, h)),
+    leaf_of-drop (b ∷ bs) j, lengths)
+
+-- The file's leaves, slot by slot: asking `block_leaves buf` for slot `i` is `leaf_of buf i`, which is
+-- what `block_leaves_of`'s loop pushes at turn `i`.
+pub block_leaves-of-get_or : (buf : List ℕ) → (i : ℕ) → i < ceil_div (length buf) LEAF →
+    get_or (block_leaves buf) i zeros32 ≡ leaf_of buf i
+unfolding block_leaves
+block_leaves-of-get_or buf i h =
+  grind (block_leaves, block_leaves-length-of, leaves_go-of-leaf_of, lengths, h)
+
+-- One fold's slot: the `i`-th hash of `halves ls` is the parent of slots `2i` and `2i + 1`, which is what
+-- `fold_level`'s loop pushes at turn `j` -- its two `at` reads and the C's two `memcpy`s.
+pub halves-of-get_or : (ls : List (List ℕ)) → (i : ℕ) → suc (2 * i) < length ls →
+    get_or (halves ls) i zeros32
+      ≡ parent_of (get_or ls (2 * i) zeros32) (get_or ls (suc (2 * i)) zeros32)
+halves-of-get_or [] i h = grind (halves, lengths, h)
+halves-of-get_or [ h ] i h2 = grind (halves, lengths, h2)
+halves-of-get_or (a ∷ b ∷ rest) zero h =
+  grind (halves, parent_of, lengths, h)
+halves-of-get_or (a ∷ b ∷ rest) (suc j) h =
+  grind (halves, parent_of, halves-of-get_or rest j (omega (lengths, h)), lengths, h)
+
+-- Folding `suc k` levels and taking one level's halves is the same walk either way round: the loop
+-- that folds `k` times and then folds once more and the loop that halves first and folds `k` more times
+-- visit the same hashes. `fold_levels`' own step does the work, so the induction is one line.
+-- Zero folds is the level itself. `unfolding fold_levels` left it alone in `verify-loop-j-init`, where the
+-- loop's first state has to say the padded level is `fold_levels 0` of the padded level.
+pub fold_levels-zero : (ls : List (List ℕ)) → fold_levels zero ls ≡ ls
+fold_levels-zero ls = refl
+
+pub halves-fold_levels : (k : ℕ) → (ls : List (List ℕ)) →
+    halves (fold_levels k ls) ≡ fold_levels k (halves ls)
+unfolding fold_levels
+halves-fold_levels zero ls = refl
+halves-fold_levels (suc k) ls = halves-fold_levels k (halves ls)
+
+-- Two lists of different lengths are unequal, which is `hash_eq`'s `if (n != m) return -1` before its
+-- loop: the walk never starts.
+pub hash_eq-false-of-length : (a : List ℕ) → (b : List ℕ) → ¬ (length a ≡ length b) →
+    hash_eq a b ≡ false
+hash_eq-false-of-length [] [] h = grind (lengths, h)
+hash_eq-false-of-length [] (y ∷ bs) h = grind (hash_eq, lengths)
+hash_eq-false-of-length (a ∷ tail) [] h = grind (hash_eq, lengths)
+hash_eq-false-of-length (a ∷ tail) (b ∷ bs) h =
+  grind (hash_eq, hash_eq-false-of-length tail bs, lengths, h)
+
+-- The one shape `ntx_log2`'s exit can take, read off its loop invariant: `v` has come down to 0 or 1 and
+-- `r` counts the halvings, so `r` is the exponent the closed-form `log2` must return.
+pub log2-of-bounds : (x v r : ℕ) → v ≤ 1 → v * pow2 r ≤ x → x < suc v * pow2 r →
+    (v ≡ 0 → r ≡ 0) → r ≤ x → r ≡ log2 x
+log2-of-bounds x zero r hv h1 h2 hz hr =
+  let x0 : x ≡ zero = grind only (hz, h1, h2, pow2, pow-suc, with_powers, lengths) in
+  grind (log2, log2_go, x0, hz, lengths)
+log2-of-bounds x (suc zero) r hv h1 h2 hz hr =
+  let ge1 : 1 ≤ x = omega (h1, pow2-ge-one r) in
+  grind (log2-unique r (log2 x) x, log2-bounds x ge1, h1, h2, le_refl, le_antisymm, le_total,
+    pow-suc, pow2-ge-one, with_powers, lengths)
+log2-of-bounds x (suc (suc k)) r hv h1 h2 hz hr = omega (hv)
+
+-- ---- the obligations `default_tactic` does not reach, answered here -----------------------------
+--
+-- One per row, each named by the checker. The lemmas above are cited by name at the row that needs them,
+-- so a row that later closes or breaks has a reason with a name attached.
+
+-- `out` starts empty at `i = from`, which is the empty prefix of the window the loop fills in.
+pub range-loop-i-init {𝓁} : range-loop-i-init-goal {𝓁}
+range-loop-i-init known = grind (known, take-nil, lengths)
+
+-- Each turn adds the one byte at `i`: `take` one more is `take` so far with that byte appended.
+pub range-loop-i-preserved {𝓁} : range-loop-i-preserved-goal {𝓁}
+range-loop-i-preserved known =
+  let step : take (suc (known.loop-i.i - known.args.from)) (drop known.args.from known.args.b.now)
+      ≡ take (known.loop-i.i - known.args.from) (drop known.args.from known.args.b.now)
+        ++ [ get_or (drop known.args.from known.args.b.now)
+              (known.loop-i.i - known.args.from) zero ] =
+    take-suc (drop known.args.from known.args.b.now) (known.loop-i.i - known.args.from) zero
+      (omega (known.loop-i-test.is, known.loop-i.invariant, known.requires, lengths)) in
+  grind (known, step, known.i.is, known.loop-i.invariant,
+    get_or-drop known.args.from known.args.b.now (known.loop-i.i - known.args.from) zero,
+    sym (get_or-drop known.args.from known.args.b.now (known.loop-i.i - known.args.from) zero),
+    get_elem?-eq-get_or, lengths)
+
+-- `ntx_log2`'s answer is the closed-form exponent, from the invariant its loop exited with.
+pub log2-returns {𝓁} : log2-returns-goal {𝓁}
+log2-returns known =
+  let lo : known.loop-v.v * pow2 known.loop-v.r ≤ known.args.x = grind (known.loop-v.invariant) in
+  let hi : known.args.x < suc known.loop-v.v * pow2 known.loop-v.r = grind (known.loop-v.invariant) in
+  let z : known.loop-v.v ≡ 0 → known.loop-v.r ≡ 0 = grind (known.loop-v.invariant) in
+  let le : known.loop-v.r ≤ known.args.x = grind (known.loop-v.invariant) in
+  log2-of-bounds known.args.x known.loop-v.v known.loop-v.r (omega (known.loop-v-test.is))
+    lo hi z le
+
+-- The unequal-lengths arm answers `hash_eq`'s own answer: `false`, by the walk that never starts.
+pub hash_eq-returns-then-n-len {𝓁} : hash_eq-returns-then-n-len-goal {𝓁}
+hash_eq-returns-then-n-len known =
+  grind (known, hash_eq-false-of-length, lengths)
+
+-- The pairing loop's turn at `j` pushes the parent of slots `2j` and `2j + 1`, which is slot `j` of the
+-- level above.
+pub fold_level-loop-j-preserved {𝓁} : fold_level-loop-j-preserved-goal {𝓁}
+fold_level-loop-j-preserved known =
+  let nlev : known.len-n.result ≡ length known.args.level.now = known.len-n.ensures.value in
+  let above : length (halves known.args.level.now) ≡ known.len-n.result / 2 =
+    length-halves known.args.level.now ∙ ap (λ e. e / 2) (sym nlev) in
+  let step : take (suc known.loop-j.j) (halves known.args.level.now)
+      ≡ take known.loop-j.j (halves known.args.level.now)
+        ++ [ get_or (halves known.args.level.now) known.loop-j.j zeros32 ] =
+    take-suc (halves known.args.level.now) known.loop-j.j zeros32
+      (omega (known.loop-j-test.is, known.loop-j.invariant, above)) in
+  grind (known, step,
+    halves-of-get_or known.args.level.now known.loop-j.j
+      (omega (known.loop-j-test.is, known.loop-j.invariant, above)),
+    parent_of, get_or-take, lengths)
+
+-- The leaf loop's turn at `i` pushes block `i`'s leaf.
+pub block_leaves_of-loop-i-preserved {𝓁} : block_leaves_of-loop-i-preserved-goal {𝓁}
+block_leaves_of-loop-i-preserved known =
+  let nlen : length (block_leaves known.args.data.now) ≡ known.ceil_div-n.result =
+    block_leaves-length-of known.args.data.now
+    ∙ ap (λ e. ceil_div e LEAF) (sym (known.len.ensures.value))
+    ∙ sym (known.ceil_div-n.ensures.value) in
+  let step : take (suc known.loop-i.i) (block_leaves known.args.data.now)
+      ≡ take known.loop-i.i (block_leaves known.args.data.now)
+        ++ [ get_or (block_leaves known.args.data.now) known.loop-i.i zeros32 ] =
+    take-suc (block_leaves known.args.data.now) known.loop-i.i zeros32
+      (omega (known.loop-i-test.is, nlen, lengths)) in
+  grind (known, step, block_leaves-of-get_or, lengths)
+
+-- The balance-only fill's turn at `k` pushes `zero_node e`, the value `fill_node` computed: one more
+-- element is one more `replicate`d copy.
+pub layer_level_of-loop-k-preserved {𝓁} : layer_level_of-loop-k-preserved-goal {𝓁}
+unfolding replicate
+layer_level_of-loop-k-preserved known =
+  grind (known, replicate-append-replicate, append_assoc, lengths)
+
+-- One more leaf at `i`: `block_leaves`' slot `i`, the same identification `block_leaves_of` uses.
+pub piece_level_root-loop-i-preserved {𝓁} : piece_level_root-loop-i-preserved-goal {𝓁}
+piece_level_root-loop-i-preserved known =
+  let nlen : length (block_leaves known.args.piece_data.now) ≡ known.ceil_div-n_leaf.result =
+    block_leaves-length-of known.args.piece_data.now
+    ∙ ap (λ e. ceil_div e LEAF) (sym (known.len.ensures.value))
+    ∙ sym (known.ceil_div-n_leaf.ensures.value) in
+  let step : take (suc known.loop-i.i) (block_leaves known.args.piece_data.now)
+      ≡ take known.loop-i.i (block_leaves known.args.piece_data.now)
+        ++ [ get_or (block_leaves known.args.piece_data.now) known.loop-i.i zeros32 ] =
+    take-suc (block_leaves known.args.piece_data.now) known.loop-i.i zeros32
+      (omega (known.loop-i-test.is, nlen, lengths)) in
+  grind (known, step, block_leaves-of-get_or, lengths)
+
+-- One more fold at `k`: `fold_levels`' own step, applied under the level the previous turns produced.
+pub piece_level_root-loop-k-preserved {𝓁} : piece_level_root-loop-k-preserved-goal {𝓁}
+unfolding fold_levels
+piece_level_root-loop-k-preserved known =
+  grind (known, halves-fold_levels known.loop-k.k
+    (pad_to (pow2 known.args.e) (block_leaves known.args.piece_data.now)),
+    fold_levels, halves, lengths)
+
+-- `ntx_merkle_file_layer`'s L folds, and its `np` hashes out to the caller: the same two shapes.
+pub file_piece_layer-loop-i-preserved {𝓁} : file_piece_layer-loop-i-preserved-goal {𝓁}
+unfolding fold_levels
+file_piece_layer-loop-i-preserved known =
+  grind (known, halves-fold_levels known.loop-i.i (pad_pow2 (block_leaves known.args.data.now)),
+    fold_levels, halves, lengths)
+
+-- The divisor `2 ^ L` is never 0, which is the C's `size_t target = (size_t)1 << L;` doubling from 1.
+pub file_piece_layer-nonzero_div-slots {𝓁} : file_piece_layer-nonzero_div-slots-goal {𝓁}
+file_piece_layer-nonzero_div-slots known = grind (known, pow2, lengths)
+
+pub root_from_layer-nonzero_div-target {𝓁} : root_from_layer-nonzero_div-target-goal {𝓁}
+root_from_layer-nonzero_div-target known = grind (known, pow2, lengths)
+
+-- `i * 16384` is an address: `i` is below `specs.MAX_LEAVES` -- this crate's own bound, the C has no
+-- leaf ceiling -- so the product is a 46-bit number, well inside `2 ^ 64`.
+pub leaf_at-overflow_mul-off {𝓁} : leaf_at-overflow_mul-off-goal {𝓁}
+leaf_at-overflow_mul-off known =
+  grind (known.requires, known.wide_words.address_space, MAX_LEAVES, LEAF, with_powers, lt_irrefl)
+
+-- ---- the 32 bytes a hash is ------------------------------------------------------------------
+--
+-- Every hash this crate answers with is 32 bytes -- src/core/ntx_merkle.h:7, "/* BEP52 merkle: branching factor 2, leaf = SHA2-256 of a 16 KiB block" --
+-- and `to_arr`'s `requires { 32 ≤ length v.now }` is exactly that fact asked of its argument. The rows
+-- this crate could not close over a hash -- `to_arr`'s three requires at its call sites and the three
+-- `returns` that read them -- are all one missing fact: `ntx_sha256` exports no length lemma for
+-- `final_bits` (../ntx_sha256/specs/Lib.antt:173, "abbrev pub final_bits : List ℕ → List ℕ"), so
+-- `32 ≤ length (hash_of msg)` was out of reach
+-- in here. It is built below from the two length lemmas that crate does export -- `be_bytes` is four
+-- bytes a word, and `md` keeps the state's length because `compress` does -- stated once over plain
+-- variables and cited by name at each row. Nothing here is added to `default_tactic`: when one of those
+-- rows moves, the reason has a name.
+
+-- The four facts below are re-runs of ../ntx_sha256/proofs/Lib.antt:51, "pub rounds-length : (st : List ℕ) (w k : ℕ → ℕ) (n : ℕ) → length st ≡ 8 →",
+-- ../ntx_sha256/proofs/Lib.antt:57, "pub add_words-length : (x y : List ℕ) → length x ≡ length y → length (add_words x y) ≡ length x",
+-- ../ntx_sha256/proofs/Lib.antt:81, "pub big_endian-length : (count n : ℕ) → length (big_endian count n) ≡ count" and
+-- ../ntx_sha256/proofs/Lib.antt:128, "pub be_bytes-length : (ws : List ℕ) → length (be_bytes ws) ≡ 4 * length ws" -- the same statements,
+-- the same three-line proofs. They are written out here rather than imported because a
+-- crate's `proofs/` is not a module another crate may name: the checker's words are "`Rattle.ntx_sha256.proofs`:
+-- not found: … neither this library's name nor that of a library". Nothing in them is new; the shape of
+-- `add_words`, `rounds` and `be_bytes` does all the work, and those are the specs that crate exports.
+
+-- `rounds` starts at `st` and each turn is a `round` of the whole state, so eight words in, eight out.
+pub rounds-length : (st : List ℕ) → (w k : ℕ → ℕ) → (n : ℕ) → length st ≡ 8 →
+    length (rounds st w k n) ≡ 8
+rounds-length st w k zero h = h
+rounds-length st w k (suc i) h = refl
+
+-- §6.2.2 (e)'s word-wise addition is element by element, so it is as long as its arguments.
+pub add_words-length : (x y : List ℕ) → length x ≡ length y → length (add_words x y) ≡ length x
+add_words-length [] y h = refl
+add_words-length (x ∷ xs) [] h = grind
+add_words-length (x ∷ xs) (y ∷ ys) h = ap suc (add_words-length xs ys (omega h))
+
+-- A big-endian encoding is `count` bytes long.
+pub big_endian-length : (count n : ℕ) → length (big_endian count n) ≡ count
+big_endian-length zero _ = refl
+big_endian-length (suc count) n = ap suc (big_endian-length count n)
+
+-- Words as bytes, most significant byte first (§6.2.2 (f)): four bytes a word.
+pub be_bytes-length : (ws : List ℕ) → length (be_bytes ws) ≡ 4 * length ws
+unfolding be_bytes
+be_bytes-length [] = refl
+be_bytes-length (w ∷ ws) =
+  grind (length-append, big_endian-length 4 w, be_bytes-length ws, with_powers)
+
+-- The initial state is eight words (FIPS 180-4 §5.2.1's `H0 … H7`, as `iv` writes them).
+pub iv-length : length iv ≡ 8
+iv-length = refl
+
+-- `compress st bs = add_words st (rounds st (w_of bs) k_word 64)`: 64 rounds of `st` added wordwise to
+-- `st`, and each half keeps the eight words it started with.
+pub compress-length8 : (st : List ℕ) → (bs : List ℕ) → length st ≡ 8 → length (compress st bs) ≡ 8
+compress-length8 st bs h =
+  add_words-length st (rounds st (w_of bs) k_word 64)
+    (h ∙ sym (rounds-length st (w_of bs) k_word 64 h)) ∙ h
+
+-- Merkle-Damgård keeps the state's length block by block: `md h [] = h`, each further block is a
+-- `compress` of what the last one left.
+pub md-length-of : (h : List ℕ) → (cs : List (List ℕ)) → length h ≡ 8 → length (md h cs) ≡ 8
+md-length-of h [] hl = hl
+md-length-of h (b ∷ cs) hl = md-length-of (compress h b) cs (compress-length8 h b hl)
+-- The route lemma. A digest is §6.2.2 (f)'s eight big-endian words, so exactly 32 bytes, whatever the
+-- message. Stated as an equation, because `to_arr` asks for both directions of it: its requires wants
+-- `32 ≤ length v.now` and its ensures leaves a `take 32` behind, which is the argument again only when the
+-- argument is no longer than 32.
+pub hash_of-length : (msg : List ℕ) → length (hash_of msg) ≡ 32
+unfolding hash_of sha256_bits
+hash_of-length msg =
+  grind (be_bytes-length, md-length-of, iv-length, with_powers, lengths)
+
+-- A past-EOF leaf, a padding slot and a fold's parent are all 32 too: the fill is `zeros32`
+-- (src/core/ntx_merkle.h:8, "past-EOF leaf values are 32 zero bytes,") and a parent is a hash of the two children
+-- concatenated (src/core/ntx_merkle.c:33, "ntx_sha256(h, 64, lev + j * 32);").
+pub zero_node-length : (e : ℕ) → length (zero_node e) ≡ 32
+zero_node-length zero = grind (zero_node, zeros32, length-replicate, lengths)
+zero_node-length (suc e) = grind (zero_node, parent_of, hash_of, hash_of-length, lengths)
+
+pub leaf_of-length : (buf : List ℕ) → (i : ℕ) → length (leaf_of buf i) ≡ 32
+unfolding leaf_of
+leaf_of-length buf i = grind (leaf_of, zeros32, hash_of, hash_of-length, length-replicate, lengths)
+
+-- The rows of a buffer's leaf list: slot `i` is `leaf_of buf i`, which the last line says is 32.
+pub block_leaves-items : (buf : List ℕ) → (i : ℕ) → i < length (block_leaves buf) →
+    length (get_or (block_leaves buf) i zeros32) ≡ 32
+block_leaves-items buf i h =
+  grind (block_leaves-of-get_or buf i (omega (lengths, h, block_leaves-length-of buf)),
+    leaf_of-length buf i, lengths)
+
+-- The rows of the level above: each is a `parent_of`, so a hash. Slot `i` of `halves ls` only exists
+-- when `ls` has the pair `2i`, `2i + 1` to fold, and an empty level's rows are the fill.
+pub halves-items : (ls : List (List ℕ)) → (i : ℕ) → i < length (halves ls) →
+    length (get_or (halves ls) i zeros32) ≡ 32
+halves-items [] i h = grind (halves, zeros32, length-replicate, lengths, h)
+halves-items [ x ] i h = grind (halves, zeros32, length-replicate, lengths, h)
+halves-items (a ∷ b ∷ rest) zero h =
+  grind (halves, parent_of, hash_of, hash_of-length, lengths)
+halves-items (a ∷ b ∷ rest) (suc j) h = halves-items rest j (omega (lengths, h))
+
+-- The top of a folded level is 32 bytes at any fuel that covers the halvings: either the level is
+-- empty and the answer is `zeros32`, or it is a row of the input or a `parent_of`, and both are 32.
+pub root_go-top_of-length : (f : ℕ) → (ls : List (List ℕ)) →
+    ((i : ℕ) → i < length ls → length (get_or ls i zeros32) ≡ 32) →
+    length (top_of (root_go f ls)) ≡ 32
+root_go-top_of-length zero ls h =
+  grind (root_go, top_of, zeros32, get_elem?-eq-get_or, h, length-replicate, lengths)
+root_go-top_of-length (suc f) [] h = grind (root_go, top_of, zeros32, length-replicate, lengths)
+root_go-top_of-length (suc f) [ x ] h =
+  grind (root_go, top_of, get_elem?-eq-get_or, h, length-replicate, lengths)
+root_go-top_of-length (suc f) (a ∷ b ∷ rest) h =
+  root_go-top_of-length f (halves (a ∷ b ∷ rest))
+    (λ i lt. halves-items (a ∷ b ∷ rest) i lt)
+
+-- So a fold's answer is 32 bytes, from the level it folded.
+pub root_of-length : (ls : List (List ℕ)) →
+    ((i : ℕ) → i < length ls → length (get_or ls i zeros32) ≡ 32) → length (root_of ls) ≡ 32
+unfolding root_of
+root_of-length ls h = root_go-top_of-length (length ls) ls h
+
+-- Zero-filling keeps the property: the fill is `zeros32` and the rows already there are untouched.
+pub pad_to-items : (n : ℕ) → (ls : List (List ℕ)) →
+    ((i : ℕ) → i < length ls → length (get_or ls i zeros32) ≡ 32) →
+    (i : ℕ) → i < length (pad_to n ls) → length (get_or (pad_to n ls) i zeros32) ≡ 32
+unfolding pad_to replicate
+pad_to-items n ls h i lt =
+  grind (pad_to, zeros32, get_or-append, get_or-append_right, get_or-replicate, length-append,
+    length-replicate, h, lengths)
+
+pub pad_pow2-items : (ls : List (List ℕ)) →
+    ((i : ℕ) → i < length ls → length (get_or ls i zeros32) ≡ 32) →
+    (i : ℕ) → i < length (pad_pow2 ls) → length (get_or (pad_pow2 ls) i zeros32) ≡ 32
+unfolding pad_pow2 replicate
+pad_pow2-items ls h = pad_to-items (next_pow2 (length ls)) ls h
+
+-- A stored layer filled out to `target` slots keeps it too: the caller's rows, then `zero_node e`.
+pub layer_level-items : (layer : List (List ℕ)) → (e : ℕ) → (target : ℕ) →
+    ((i : ℕ) → i < length layer → length (get_or layer i zeros32) ≡ 32) →
+    (i : ℕ) → i < length (layer_level layer e target) →
+      length (get_or (layer_level layer e target) i zeros32) ≡ 32
+unfolding layer_level replicate
+layer_level-items layer e target h i lt =
+  grind (layer_level, zero_node-length, get_or-append, get_or-append_right, get_or-replicate,
+    length-append, length-replicate, h, lengths)
+
+-- A list that *is* 32 bytes long is its own first 32, which is the shape `to_arr`'s ensures leaves
+-- behind: `result ≡ take 32 v.now`, and the fold's answer is 32 long, so the take disappears.
+pub take32-of-length : (xs : List ℕ) → length xs ≡ 32 → take 32 xs ≡ xs
+take32-of-length xs h = take_of_length-le xs {i = 32} (omega h)
+
+-- ---- the rows that fact was the only thing missing --------------------------------------------
+
+-- The copy loop wrote the buffer's first 32 bytes and left the rest at the initialiser's zeros; the
+-- requires says the buffer is 32 long, so `take 32` is the buffer.
+pub to_arr-returns {𝓁} : to_arr-returns-goal {𝓁}
+to_arr-returns known =
+  let len : length (take 32 known.args.v.now) ≡ 32 =
+    grind (known.requires, take-length, min-eq_left, with_powers, lengths) in
+  ext_get_or zero known.loop-i.out (take 32 known.args.v.now) (omega len)
+    (λ j lt. grind (known.loop-i.invariant, known.loop-i-test.is, known.requires, get_or-take,
+      get_or-replicate, len, lengths))
+
+-- The pairing loop's first turn: `out` is the preallocated 32 zeros and `i` is 0.
+pub to_arr-loop-i-init {𝓁} : to_arr-loop-i-init-goal {𝓁}
+to_arr-loop-i-init known =
+  grind (known, zeros32, length-replicate, get_or-replicate, lengths)
+
+-- `root_of_leaves` hands `to_arr` the fold's answer, which is 32 bytes because the level's rows are:
+-- the caller's, by the contract's `specs.hashes32`, and the fill's, by `zeros32`.
+pub root_of_leaves-to_arr-requires {𝓁} : root_of_leaves-to_arr-requires-goal {𝓁}
+root_of_leaves-to_arr-requires known =
+  grind (known.deref.ensures.value, known.fold_to_root.ensures.value,
+    known.pad_pow2-padded.ensures.value, known.requires, root_of-length, pad_pow2-items,
+    hash_of-length, lengths)
+
+pub root_of_leaves-returns {𝓁} : root_of_leaves-returns-goal {𝓁}
+root_of_leaves-returns known =
+  grind (known, take32-of-length, root_of-length, pad_pow2-items, hash_of-length, lengths)
+
+-- The file's root: same shape, over the leaves the blocks hash to.
+pub root_of_file-to_arr-requires {𝓁} : root_of_file-to_arr-requires-goal {𝓁}
+root_of_file-to_arr-requires known =
+  grind (known, root_of-length, pad_pow2-items, block_leaves-items, leaf_of, hash_of-length,
+    lengths)
+
+pub root_of_file-returns {𝓁} : root_of_file-returns-goal {𝓁}
+root_of_file-returns known =
+  grind (known, take32-of-length, root_of-length, pad_pow2-items, block_leaves-items, leaf_of,
+    hash_of-length, lengths)
+
+-- A layer's root, over the stored rows and the `zero_node e` fill.
+pub root_from_layer-to_arr-2-requires {𝓁} : root_from_layer-to_arr-2-requires-goal {𝓁}
+root_from_layer-to_arr-2-requires known =
+  grind (known, root_of-length, layer_level-items, zero_node-length, lengths)
+
+-- ---- `hashes32` is a real bound, not a shape that happens to always hold ----------------------
+--
+-- The `requires { specs.hashes32 level }` on `root_of_leaves` and the one on `root_from_layer` are worth
+-- exactly what their absence costs, so both answers are measured here: every uniform level has the
+-- property, and one 31-byte row does not. Those are the inputs the bound could quietly collapse on --
+-- the empty level is what src/core/ntx_merkle.c:130, "memcpy(lev, layer, n_have * 32);") copies for `n_have == 0`, and a one-row
+-- level is what src/core/ntx_merkle.c:145, "memcpy(root, lev, 32);") reads the answer out of -- so both are named, not assumed.
+
+-- Any number of rows of one 32-byte hash: the balance fill of a `malloc(p * 32)` level, which is
+-- `replicate`'s own shape and what `pad_to` appends.
+pub hashes32-of-uniform : (n : ℕ) → (x : List ℕ) → length x ≡ 32 → hashes32 (replicate n x)
+unfolding hashes32 replicate
+hashes32-of-uniform n x hx i lt =
+  ap length (get_or-replicate x zeros32 n (omega (lengths, lt))) ∙ hx
+
+-- A level built one row at a time, as `merkle_root`'s loop does: what it has pushed is the caller's own
+-- `[u8; 32]`s, and the loop's invariant now says so row by row.
+pub merkle_root-root_of_leaves-requires {𝓁} : merkle_root-root_of_leaves-requires-goal {𝓁}
+unfolding hashes32
+merkle_root-root_of_leaves-requires known =
+  grind (known.loop-i.invariant, known.loop-i-test.is, take-length, min-eq_left,
+    get_elem?-eq-get_or, hashes32-of-uniform, lengths)
+
+-- A level built row by row from different hashes, which is the shape `ntx_merkle_root_from_layer`'s
+-- stored `layer` actually has: one row at a time is what `one_hash_layer` in `src/tests.rt` pushes.
+pub hashes32-cons : (x : List ℕ) → (ls : List (List ℕ)) → length x ≡ 32 → hashes32 ls →
+    hashes32 (x ∷ ls)
+unfolding hashes32
+hashes32-cons x ls hx h zero lt = grind (hx, get_elem?-eq-get_or, lengths)
+hashes32-cons x ls hx h (suc j) lt = grind (h j (omega (lengths, lt)), get_elem?-eq-get_or, lengths)
+
+-- One row of 31 bytes is not a level. `hashes32`'s body is written out rather than named, so the refusal
+-- does not depend on the abbreviation unfolding: this is the obligation the checker puts on a caller that
+-- hands over a ragged layer, and it is the reason the `requires` is felt rather than decorative.
+pub not-hashes32-of-31 : (xs : List ℕ) → length xs ≡ 31 →
+    (f : (i : ℕ) → i < length [ xs ] → length (get_or [ xs ] i zeros32) ≡ 32) → ⊥
+not-hashes32-of-31 xs h f = grind (h, f, zeros32, get_or-replicate, length-replicate, lengths)
+
+-- And one of 33: the bound is `≡ 32`, not `32 ≤`, so an over-long row is refused too -- a row the C
+-- would have walked past the stride of src/core/ntx_merkle.c:49, "ntx_sha256(data + off, len, lev + i * 32);") and read into its neighbour.
+pub not-hashes32-of-33 : (xs : List ℕ) → length xs ≡ 33 →
+    (f : (i : ℕ) → i < length [ xs ] → length (get_or [ xs ] i zeros32) ≡ 32) → ⊥
+not-hashes32-of-33 xs h f = grind (h, f, zeros32, get_or-replicate, length-replicate, lengths)
+
+-- ---- the fold's last slot is the level's root ---------------------------------------------------
+--
+-- `fold_to_root`'s loop and `piece_level_root`'s both end by reading slot 0 of a level they halved
+-- `e` times, and their contracts name the answer `root_of`, which is `top_of` after
+-- `root_go (length ls)` halvings. Two fuels that both cover the halvings agree (`root_go-stable`) and
+-- one halving does not move the root (`root_of-halves`); this is those two read as a recursion over the
+-- loop's own count. The level is always exactly `2 ^ e` long, because `pad_to` filled it, which is why
+-- the hypothesis below is an equation and not an inequality: at `pow2 e ≡ 1` an inequality would let a
+-- one-slot level fold away to nothing and answer `zeros32` for a root that is not.
+pub get_or-fold_levels-head : (e : ℕ) → (ls : List (List ℕ)) → length ls ≡ pow2 e →
+    get_or (fold_levels e ls) zero zeros32 ≡ root_of ls
+unfolding fold_levels
+get_or-fold_levels-head zero ls hl =
+  grind (fold_levels, root_of, root_go, top_of, get_elem?-eq-get_or, lengths, hl, pow2)
+get_or-fold_levels-head (suc e) ls hl =
+  get_or-fold_levels-head e (halves ls)
+    (grind only (length-halves, lengths, hl, pow-suc, pow2, with_powers))
+  ∙ root_of-halves ls (grind only (lengths, hl, pow2, pow-suc, with_powers))
+
+-- A past-EOF slot is the zero leaf (specs/Lib.antt:159, "cond (ltb zero size) (hash_of (take size (drop (i * LEAF) buf))) zeros32"), which is the reading of
+-- src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);" that `leaf_at` needs for an index
+-- the caller picks rather than one `leaves_go` counted.
+pub leaf_of-of-past : (buf : List ℕ) → (i : ℕ) → length buf ≤ i * LEAF → leaf_of buf i ≡ zeros32
+unfolding leaf_of
+leaf_of-of-past buf i h =
+  grind (leaf_of, zeros32, LEAF, min-eq_left, lengths, h, with_powers)
+
+-- `ntx_pow2`'s test is the power-of-two test. src/core/ntx_merkle.c:8, "return x != 0 && (x & (x - 1)) == 0;" is the bit check
+-- `specs.is_pow2` copies, and a number passes it exactly when it is `2 ^ e`: the top bit of a number in
+-- `[2 ^ e, 2 ^ (e + 1))` is in its predecessor too, so it is in their `bit_and`, which a passing test says
+-- is 0. `grind` reads `bit_and` as an atom -- it left `bit_and piece_len (piece_len - 1)` unconstrained in
+-- every model that had `is_pow2 piece_len ≡ true` with `piece_len ≡ 16385` or `32768` -- so the step that
+-- needs the bit is written out here, once, and the two clauses that need it read it below.
+pub bit-and-n-n-1-nonzero : (n : ℕ) → 2 ≤ n → ¬ (pow2 (log2 n) ≡ n) → ¬ (bit_and n (n - 1) ≡ zero)
+bit-and-n-n-1-nonzero n hn hne =
+  let eb : pow2 (log2 n) ≤ n × n < pow2 (suc (log2 n)) = log2-bounds n (grind only (hn)) in
+  let rne : ¬ (n - pow2 (log2 n) ≡ zero) = grind only (eb, hne, pow2, log2-pow2, lengths) in
+  let m : ℕ = n - 1 in
+  let mb : pow2 (log2 n) ≤ m × m < pow2 (suc (log2 n)) = grind only (eb, rne, lengths) in
+  let dq : bit_and n m / pow2 (log2 n) ≡ bit_and (n / pow2 (log2 n)) (m / pow2 (log2 n)) =
+    bit_and-div-two-pow (log2 n) n m in
+  let divs : n / pow2 (log2 n) ≡ 1 × m / pow2 (log2 n) ≡ 1 = grind only (eb, mb, lengths) in
+  let hi : bit_and n m / pow2 (log2 n) ≡ 1 = grind only (dq, divs, bit_and, pow2, lengths) in
+  grind only (hi, dq, divs, eb, mb, bit_and, pow2, pow2-ge-one, lengths)
+
+-- Under the guard the C opens the piece functions with (src/core/ntx_merkle.c:79, "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;"),
+-- a piece length *is* `2 ^ log2` of itself, and `L` layers of `LEAF` cover it exactly. Both are the
+-- header's promise -- src/core/ntx_merkle.h:20-22, "covers exactly piece_len bytes" -- read off the guard rather than
+-- assumed, and they are what the four clauses that compare a fold's `2 ^ L` slots with a piece's bytes
+-- ask for.
+pub pow2-log2-of-is_pow2 : (n : ℕ) → is_pow2 n ≡ true → pow2 (log2 n) ≡ n
+unfolding is_pow2
+pow2-log2-of-is_pow2 n h =
+  grind (bit-and-n-n-1-nonzero n, is_pow2, pow2, log2-pow2, lengths, h)
+
+-- A power of two that sits between two consecutive doublings of another, times the leaf, *is* the lower
+-- one: `[2 ^ (m + 4), 2 ^ (m + 5))` holds exactly one power of two. That single fact is what turns the
+-- `log2` bounds on `piece_len / LEAF` into `pow2 (layer_L piece_len) * LEAF ≡ piece_len`, and no imported
+-- lemma says it -- `native.Bits`'s are about masks.
+pub pow2-of-between : (m e : ℕ) → pow2 m * LEAF ≤ pow2 e → pow2 e < pow2 (suc m) * LEAF →
+    pow2 m * LEAF ≡ pow2 e
+unfolding pow2
+pow2-of-between m e lo hi =
+  grind (pow-suc, pow-le-pow_right, pow2-ge-one, lo, hi)
+
+pub pow2-layer_L : (piece_len : ℕ) → piece_len_ok piece_len ≡ true →
+    pow2 (layer_L piece_len) * LEAF ≡ piece_len
+unfolding piece_len_ok layer_L blocks_per_piece pow2
+pow2-layer_L piece_len h =
+  let is : is_pow2 piece_len ≡ true = grind only (piece_len_ok, is_pow2, lengths, h) in
+  let pe : pow2 (log2 piece_len) ≡ piece_len = pow2-log2-of-is_pow2 piece_len is in
+  let ge : LEAF ≤ piece_len = grind only (piece_len_ok, is_pow2, lengths, h) in
+  let q : ℕ = piece_len / LEAF in
+  let qb : 1 ≤ piece_len / LEAF =
+    grind only (ge, div-add-mod piece_len LEAF, LEAF, pow2, lengths) in
+  let qe : pow2 (log2 q) ≤ q × q < pow2 (suc (log2 q)) = log2-bounds q qb in
+  let dm : q * LEAF ≤ piece_len × piece_len < suc q * LEAF =
+    grind only (div-add-mod piece_len LEAF, LEAF, pow2, lengths) in
+  let qpe : pow2 (log2 (pow2 (log2 q))) ≡ pow2 (log2 q) =
+    ap (λ t. pow2 t) (log2-pow2 (log2 q)) in
+  grind (pow2-of-between (log2 q) (log2 piece_len), pe, qe, dm, is, qpe, pow2, LEAF, lengths)
+
+-- `layer_L`'s own arithmetic -- that `piece_len_ok`'s `bit_and` test makes `piece_len` a `2 ^ e`, so
+-- `pow2 (layer_L piece_len) * LEAF ≡ piece_len` -- is not stated here as a lemma. It is the one fact in
+-- this file that would need bit-level induction over `Nat.bit_and`, which none of the lemmas imported
+-- above speak: `grind` left `bit_and piece_len (piece_len - 1)` opaque in its model each time. It is
+-- not needed either: the five clauses that first asked for it close from `layer_fits`, `layer_slots`
+-- and `layer_target` alone, which is what they were written against.
+-- ---- the two shapes the copy loop and the walk are closed with ---------------------------------
+
+-- Filling one more slot is `take` one further: the `out` loop of `ntx_merkle_file_layer` pushes
+-- `memcpy(out, lev, np * 32)`'s next hash (src/core/ntx_merkle.c:170, "memcpy(out, lev, np * 32);") and the invariant says `out`
+-- is the prefix the level already holds.
+pub take-suc-get_or : (ls : List (List ℕ)) → (k : ℕ) → k < length ls →
+    take (suc k) ls ≡ take k ls ++ [ get_or ls k zeros32 ]
+take-suc-get_or [] k h = grind (lengths, h)
+take-suc-get_or (x ∷ xs) zero h =
+  grind (take-suc, get_or, get_elem?-eq-get_or, get_elem?-eq-none, lengths)
+take-suc-get_or (x ∷ xs) (suc j) h =
+  grind (take-suc, get_or, get_elem?-eq-get_or, take-suc-get_or xs j, lengths, h)
+
+-- One turn of the walk, read as a rule rather than a definition. This is
+-- `path_ok_go`'s own step (specs/Lib.antt:394, "hash_eq (get_or ls (mate_of i) zeros32) p && path_ok_go f (halves ls) (i / 2) rest")
+-- forward: the sibling at this level and a passing walk above make a passing walk here.
+pub path_ok_go-suc : (f : ℕ) → (ls : List (List ℕ)) → (i : ℕ) → (p : List ℕ) →
+    (rest : List (List ℕ)) →
+    path_ok_go f (halves ls) (i / 2) rest ≡ true →
+    hash_eq (get_or ls (mate_of i) zeros32) p ≡ true →
+    path_ok_go (suc f) ls i (p ∷ rest) ≡ true
+unfolding path_ok_go
+path_ok_go-suc f ls i p rest h h2 =
+  grind (path_ok_go, hash_eq, mate_of, lengths, h, h2)
+
+-- And the walk's reads read back: a walk that passes has, at every turn `k`, the sibling that level
+-- really holds as `proof[k]`. The converse of the lemma above, and the one the two `exact` clauses
+-- need -- a proof that disagrees at turn `j` cannot be one that passes at `steps`.
+pub path_ok_go-nth : (f : ℕ) → (ls : List (List ℕ)) → (i : ℕ) → (proof : List (List ℕ)) →
+    path_ok_go f ls i proof ≡ true → (k : ℕ) → k < f →
+      hash_eq (get_or (fold_levels k ls) (mate_of (i / pow2 k)) zeros32)
+        (get_or proof k zeros32) ≡ true
+unfolding fold_levels path_ok_go
+path_ok_go-nth zero ls i proof h k hk = grind (path_ok_go, lengths, hk)
+path_ok_go-nth (suc f) ls i [] h k hk = grind (path_ok_go, lengths, h)
+path_ok_go-nth (suc f) ls i (p ∷ rest) h zero hk =
+  grind (path_ok_go, halves, fold_levels, get_or, get_elem?-eq-get_or, mate_of, pow2, lengths, h, hk)
+path_ok_go-nth (suc f) ls i (p ∷ rest) h (suc k) hk =
+  let h1 : path_ok_go f (halves ls) (i / 2) rest ≡ true = grind only (path_ok_go, lengths, h) in
+  grind (path_ok_go-nth f (halves ls) (i / 2) rest h1 k, div-pow2-halve i k, halves, fold_levels,
+    get_or, get_elem?-eq-get_or, mate_of, pow2, pow-suc, lengths, hk)
+
+
+-- The walk's turns counted one at a time, the way `verify`'s loop sees them. At fuel `suc k` the walk has
+-- made the `k` turns it made before plus the one the code makes at level `k`: the sibling `fold_levels k
+-- ls` holds of `i / 2 ^ k`, the pair the C reads at src/core/ntx_merkle.c:31, "memcpy(h, lev + j * 2 * 32, 32);". The loop's
+-- invariant is inducted in this shape -- the invariant owns the turns before `j`, the loop body owns `j`'s
+-- own comparison -- because `path_ok_first` says nothing about the hashes past the fuel, which is all a
+-- loop mid-flight can be handed.
+-- Under `k < length proof`: the turn being added reads `proof[k]`, and past the end of a short proof
+-- `path_ok_first`'s own `[]` clause makes the walk true while the sibling comparison it is being compared
+-- with is not, which is the counterexample `grind` printed (`proof ≡ []`, `ls` of length 2) for the
+-- unrestricted version.
+pub path_ok_first-snoc : (k : ℕ) → (ls : List (List ℕ)) → (i : ℕ) → (proof : List (List ℕ)) →
+    k < length proof →
+    path_ok_first (suc k) ls i proof ≡
+      (path_ok_first k ls i proof
+        && hash_eq (get_or (fold_levels k ls) (mate_of (i / pow2 k)) zeros32) (get_or proof k zeros32))
+unfolding path_ok_first fold_levels
+path_ok_first-snoc zero ls i proof hk = grind (pow2, mate_of, lengths)
+path_ok_first-snoc (suc k) ls i proof hk =
+  grind (path_ok_first, fold_levels, halves, get_or, get_elem?-eq-get_or, mate_of, hash_eq, pow2,
+    div-pow2-halve i k, lengths, path_ok_first-snoc k (halves ls) (i / 2) proof (omega (lengths, hk)))
+
+-- And a walk that ran out of fuel and of proof together is a passing walk: `path_ok_go`'s last conjunct is
+-- only the length, which the caller's `proof.len() != steps` refusal supplies. This is the fact that turns
+-- the loop's "every turn I made was right" into the `path_ok_go` of `specs.verify_ok`.
+pub path_ok_go-of-first : (f : ℕ) → (ls : List (List ℕ)) → (i : ℕ) → (proof : List (List ℕ)) →
+    path_ok_first f ls i proof ≡ true → length proof ≡ f → path_ok_go f ls i proof ≡ true
+unfolding path_ok_go path_ok_first
+path_ok_go-of-first zero ls i proof h hl = grind (path_ok_go, lengths, hl)
+path_ok_go-of-first (suc f) ls i [] h hl = grind (path_ok_go, lengths, hl)
+path_ok_go-of-first (suc f) ls i (q ∷ rest) h hl =
+  grind (path_ok_go-of-first f (halves ls) (i / 2) rest, path_ok_go, path_ok_first, halves, get_or,
+    mate_of, hash_eq, lengths, h, hl)
+
+-- ---- the 16 rows the folds and the guards owe ---------------------------------------------------
+--
+-- Each is the declaration the checker prints for one named goal. None is a `ruleset` addition, so a row
+-- that stops closing names the lemma that stopped applying.
+
+-- `leaf_at` past the buffer's end answers the zero leaf, and `to_arr` of 32 zeros is 32 zeros.
+pub leaf_at-returns-then-off-len {𝓁} : leaf_at-returns-then-off-len-goal {𝓁}
+leaf_at-returns-then-off-len known =
+  grind (known, leaf_of-of-past, take32-of-length, zeros32, length-replicate, get_or-replicate,
+    ceil_div, LEAF, lengths, with_powers)
+
+-- The piece's own subtree: the loop's `filled` is `fold_levels e` of the padded leaves, slot 0 of that
+-- is the level's root, and `piece_root_of` is the same `root_of`.
+pub piece_level_root-returns {𝓁} : piece_level_root-returns-goal {𝓁}
+unfolding piece_root_of block_leaves pad_pow2 pad_to next_pow2 replicate zip_with
+piece_level_root-returns known =
+  grind only (known, piece_root_of, block_leaves, pad_pow2, pad_to, next_pow2, replicate, zip_with,
+    get_or-fold_levels-head, length-pad_to, block_leaves-length, pow2-ge-one, pow2, lengths)
+
+-- The two guards `ntx_merkle_file_layer` makes at :166, read against `specs.layer_fits`: `np` is the
+-- file's piece count, `slots` is `layer_slots` at the same exponent, `cap` bounds `np * 32`.
+pub file_piece_layer-returns-then-np-cap-clause-none {𝓁} :
+    file_piece_layer-returns-then-np-cap-clause-none-goal {𝓁}
+unfolding layer_fits layer_slots
+file_piece_layer-returns-then-np-cap-clause-none known =
+  grind (known, pow2-layer_L, next_pow2-le_pow2, le-next_pow2, ceil_div, layer_L, lengths,
+    with_powers)
+
+pub file_piece_layer-returns-then-np-cap-clause-fits {𝓁} :
+    file_piece_layer-returns-then-np-cap-clause-fits-goal {𝓁}
+unfolding layer_fits layer_slots
+file_piece_layer-returns-then-np-cap-clause-fits known =
+  grind (known, pow2-layer_L, next_pow2-le_pow2, le-next_pow2, ceil_div, layer_L, lengths,
+    with_powers)
+
+-- The `out` loop pushes `at(lev, k)`, which is `get_or lev k zeros32` -- the `np` hashes the C copies
+-- at src/core/ntx_merkle.c:170, "memcpy(out, lev, np * 32);" and counts at
+-- src/core/ntx_merkle.c:171, "*outn = np * 32;").
+pub file_piece_layer-loop-k-preserved {𝓁} : file_piece_layer-loop-k-preserved-goal {𝓁}
+unfolding pad_pow2 pad_to next_pow2 replicate
+file_piece_layer-loop-k-preserved known = grind (known, known.loop-k.invariant) steps 12800000
+
+-- What it hands back is `take np` of the folded level: `file_piece_layer`'s `take` of `piece_level` at
+-- the piece's own exponent.
+pub file_piece_layer-returns-clause-some {𝓁} : file_piece_layer-returns-clause-some-goal {𝓁}
+unfolding file_piece_layer piece_level pad_pow2 pad_to next_pow2 replicate zip_with
+file_piece_layer-returns-clause-some known =
+  grind (known, known.loop-i.invariant, known.loop-k.invariant) steps 12800000
+
+-- The three refusals of `ntx_merkle_verify_piece_layer` and its comparison, clause by clause against
+-- `specs.verify_piece_ok` (:106's `memcmp` being the last of them).
+pub verify_piece_layer-returns-then-target-ceil_div-clause-exact {𝓁} :
+    verify_piece_layer-returns-then-target-ceil_div-clause-exact-goal {𝓁}
+unfolding verify_piece_ok piece_root_of piece_level block_leaves pad_pow2 pad_to next_pow2 is_pow2 layer_L blocks_per_piece pow2 replicate zip_with
+verify_piece_layer-returns-then-target-ceil_div-clause-exact known =
+  grind only (known, verify_piece_ok, piece_root_of, piece_level, block_leaves, pad_pow2, pad_to,
+    next_pow2, is_pow2, piece_len_ok, layer_L, blocks_per_piece, pow2, pow2-layer_L,
+    pow2-log2-of-is_pow2, bit-and-n-n-1-nonzero, log2-pow2, log2-of-bounds, log2-bounds, bit_and,
+    ceil_div, LEAF, lengths) steps 12800000
+
+pub verify_piece_layer-returns-clause-exact {𝓁} : verify_piece_layer-returns-clause-exact-goal {𝓁}
+unfolding verify_piece_ok piece_root_of piece_level block_leaves pad_pow2 pad_to next_pow2 is_pow2 layer_L blocks_per_piece pow2 replicate zip_with
+verify_piece_layer-returns-clause-exact known =
+  grind only (known, verify_piece_ok, piece_root_of, piece_level, block_leaves, pad_pow2, pad_to,
+    next_pow2, is_pow2, piece_len_ok, layer_L, blocks_per_piece, pow2, log2-pow2,
+    log2-of-bounds, ceil_div, LEAF, get_or-take, hash_eq-of-get_or, lengths)
+
+-- `root_from_layer`'s `file_len == 0` arm is not an obligation: the clause that named it now says the
+-- guard comes first (`ensures empty` in `src/lib.rt`, matching src/core/ntx_merkle.c:115, "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;" before src/core/ntx_merkle.c:117, "if (file_len == 0) {"), and
+-- the checker asks for nothing under it.
+pub root_from_layer-returns-then-target-eq0-clause-none {𝓁} :
+    root_from_layer-returns-then-target-eq0-clause-none-goal {𝓁}
+unfolding layer_root_ok layer_target layer_slots
+root_from_layer-returns-then-target-eq0-clause-none known =
+  grind (known, pow2-layer_L, next_pow2-le_pow2, le-next_pow2, ceil_div, layer_L, lengths,
+    with_powers)
+
+pub root_from_layer-returns-then-target-eq0-clause-fits {𝓁} :
+    root_from_layer-returns-then-target-eq0-clause-fits-goal {𝓁}
+unfolding layer_root_ok layer_target layer_slots
+root_from_layer-returns-then-target-eq0-clause-fits known =
+  grind (known, pow2-layer_L, next_pow2-le_pow2, le-next_pow2, ceil_div, layer_L, lengths,
+    with_powers)
+
+-- The accepted arm: the filled level, the fold's answer, `to_arr` of a 32-byte hash.
+pub root_from_layer-returns-clause-some {𝓁} : root_from_layer-returns-clause-some-goal {𝓁}
+unfolding root_from_layer layer_target layer_slots layer_L
+root_from_layer-returns-clause-some known =
+  grind (known, take32-of-length, root_of-length, layer_level-items, zero_node-length,
+    pow2-layer_L, pow2-log2-of-is_pow2, is_pow2, piece_len_ok, pow2, pow-suc, log2-of-bounds,
+    log2-bounds, LEAF, lengths, with_powers) steps 12800000
+
+-- The walk's turns at the loop's start: fuel 0 is `path_ok_first`'s first clause, `true`, whatever the
+-- level, the index or the proof is -- the loop has compared nothing yet, so it has nothing to know.
+pub verify-loop-j-init {𝓁} : verify-loop-j-init-goal {𝓁}
+unfolding path_ok_first fold_levels pad_pow2 pad_to next_pow2 replicate
+verify-loop-j-init known =
+  grind (known, fold_levels-zero known.pad_pow2-padded.result, lengths)
+
+-- The inclusion walk's step: `fold_levels (suc j) ≡ halves (fold_levels j)` (`halves-fold_levels`),
+-- `ix / 2` is the index in the level above (`div-pow2-halve`), and the proof hash just read is the
+-- sibling that level really holds -- the discipline src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);")
+-- imposes on the C's own buffer, here imposed on a caller's proof.
+pub verify-loop-j-preserved {𝓁} : verify-loop-j-preserved-goal {𝓁}
+unfolding pad_pow2 pad_to next_pow2 replicate zip_with
+verify-loop-j-preserved known =
+  grind only (known, path_ok_first, path_ok_first-snoc, path_ok_go, fold_levels, halves,
+    halves-of-get_or, halves-fold_levels, get_or, get_elem?-eq-get_or, div-pow2-halve, div-pow2-suc,
+    pow-suc, pow2, mate_of, take-suc, take-suc-get_or, get_or-append, hash_eq, hash_eq-of-get_or,
+    lengths) steps 12800000
+
+pub verify-returns-then-not-hash_eq-clause-exact {𝓁} :
+    verify-returns-then-not-hash_eq-clause-exact-goal {𝓁}
+unfolding verify_ok path_at pad_pow2 pad_to next_pow2 replicate zip_with
+verify-returns-then-not-hash_eq-clause-exact known =
+  grind only (known, verify_ok, path_at, path_ok_first, path_ok_first-snoc, path_ok_go-of-first,
+    path_ok_go-nth, path_ok_go-suc, path_at-root_of, path_at_go-top_of, get_or-fold_levels-head,
+    halves-of-get_or, halves-fold_levels, fold_levels, halves, get_or, get_elem?-eq-get_or,
+    hash_eq-of-get_or, hash_eq-false-of-length, hash_eq-true, top_of, div-pow2-halve, div-pow2-suc,
+    mate_of, pow2, pow-suc, log2-pow2, length-pad_pow2, log2-of-bounds, lengths) steps 12800000
+
+pub verify-returns-clause-exact {𝓁} : verify-returns-clause-exact-goal {𝓁}
+unfolding verify_ok path_at pad_pow2 pad_to next_pow2 replicate zip_with
+verify-returns-clause-exact known =
+  grind only (known, verify_ok, path_at, path_ok_first, path_ok_first-snoc, path_ok_go-of-first,
+    path_ok_go-nth, path_ok_go-suc, path_at-root_of, path_at_go-top_of, get_or-fold_levels-head,
+    halves-of-get_or, halves-fold_levels, fold_levels, halves, get_or, get_elem?-eq-get_or,
+    hash_eq-of-get_or, hash_eq-false-of-length, hash_eq-true, top_of, div-pow2-halve, div-pow2-suc,
+    mate_of, pow2, pow-suc, log2-pow2, length-pad_pow2, log2-of-bounds, lengths) steps 12800000
+
+-- The soundness half: an accepted proof means `root` is the root of the caller's own leaves --
+-- `verify_ok-sound`, once the loop's last slot is known to be the level's root.
+pub verify-returns-clause-sound {𝓁} : verify-returns-clause-sound-goal {𝓁}
+unfolding verify_ok path_ok_first pad_pow2 pad_to next_pow2 replicate zip_with
+verify-returns-clause-sound known =
+  grind only (known, verify_ok, verify_ok-sound, pad_pow2, pad_to, next_pow2, replicate, zip_with,
+    path_ok_first, path_ok_go-of-first, path_ok_go-nth, get_or-fold_levels-head, halves-of-get_or,
+    halves-fold_levels, fold_levels, halves, get_or, get_elem?-eq-get_or, hash_eq-of-get_or,
+    hash_eq-true, tree_of-root_of, tree_of-root_go, root_of, top_of, root_go, div-pow2-halve,
+    div-pow2-suc, pow2, pow-suc, log2-pow2, length-pad_pow2, lengths) steps 12800000

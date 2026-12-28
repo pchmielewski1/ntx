@@ -1,0 +1,233 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_merkle.crate.given use
+    block_leaves_of-given, cat32-given, cat_vecs-given, copy_bytes-given, fill_node-given,
+    file_piece_layer-given, fold_level-given, fold_to_root-given, hash_eq-given, layer_level_of-given,
+    log2-given, merkle_root-given, pad_to-given, piece_level_root-given, pow2-given, range-given,
+    to_arr-given, verify-given, zeros-given
+from Rattle.ntx_merkle.specs use
+    block_leaves, fold_levels, halves, layer_L, leaf_of, log2 as spec_log2, mate_of, pad_pow2,
+    pad_to as spec_pad_to, path_ok_first, path_ok_go, pow2 as spec_pow2, root_of, zero_node, zeros32
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from native.List use elements, get_or, lengths, replicate
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, pos, take, true, ℕ,
+    ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌≡◌, ◌&&◌, ◌∷◌
+from std.List use append-nil, append_assoc, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Every loop's invariant, one record per loop. Each says what the mutable locals hold after the turns
+-- taken so far, in the terms the function's own `ensures` uses, so `proofs/Lib.antt` can read the exit
+-- state and finish the contract. The measures are the countdowns the C counts by hand: `r` in
+-- src/core/ntx_merkle.c:11-17, "static uint32_t ntx_log2(uint32_t x) {"), and the `i` or `j` of each
+-- `for (size_t i = 0; i < …; i++)`.
+
+-- The padding fill: `for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);`
+-- (src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);"), one zero byte at a time here, so `out` is the `i` zeros so far.
+abbrev pub zeros {𝓁} : zeros-given {𝓁, _}
+zeros = record {
+  loop-i = λ now. now.out ≡ take now.i zeros32 × now.i ≤ 32;
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+-- src/core/ntx_merkle.c:30-32, "uint8_t h[64]; memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);"),
+-- half at a time.
+abbrev pub cat_vecs {𝓁} : cat_vecs-given {𝓁, _}
+cat_vecs = record {
+  loop-i = λ now. now.out ≡ take now.i now.l.now × now.i ≤ length now.l.now;
+  loop-i-measure = λ now. length now.l - now.i;
+  loop-j = λ now.
+    now.out ≡ now.l.now ++ take now.j now.r.now
+    × now.j ≤ length now.r.now × now.i ≡ length now.l.now;
+  loop-j-measure = λ now. length now.r - now.j;
+}
+
+-- The same pair buffer with both halves hashes -- the C's fixed 32-byte `memcpy`s (:30-31).
+abbrev pub cat32 {𝓁} : cat32-given {𝓁, _}
+cat32 = record {
+  loop-i = λ now. now.out ≡ take now.i now.l.now × now.i ≤ 32;
+  loop-i-measure = λ now. 32 - now.i;
+  loop-j = λ now. now.out ≡ now.l.now ++ take now.j now.r.now × now.j ≤ 32 × now.i ≡ 32;
+  loop-j-measure = λ now. 32 - now.j;
+}
+
+-- `data + off` for `len` bytes (src/core/ntx_merkle.c:47-48, "size_t len = n - off; if (len > NTX_MERKLE_LEAF) len = NTX_MERKLE_LEAF;"): the bytes from `from`, one at a time.
+abbrev pub range {𝓁} : range-given {𝓁, _}
+range = record {
+  loop-i = λ now.
+    now.out ≡ take (now.i - now.args.from) (drop now.args.from now.b.now)
+    × now.args.from ≤ now.i × now.i ≤ now.args.to;
+  loop-i-measure = λ now. now.args.to - now.i;
+}
+
+abbrev pub copy_bytes {𝓁} : copy_bytes-given {𝓁, _}
+copy_bytes = record {
+  loop-i = λ now. now.out ≡ take now.i now.b.now × now.i ≤ length now.b.now;
+  loop-i-measure = λ now. length now.b - now.i;
+}
+
+-- src/core/ntx_merkle.c:11-17, "static uint32_t ntx_log2(uint32_t x) {"): `v` is what is left of `x` after `r` shifts, so `x` sits
+-- in `[v * 2^r, (v + 1) * 2^r)`. The third clause is the exit the C cannot write: `r` has only ever
+-- been raised while `v` was above 1, so a `v` of 0 means the loop never turned, which is the C's
+-- `x ≤ 1` answer; the fourth bounds the count for the measure.
+abbrev pub log2 {𝓁} : log2-given {𝓁, _}
+log2 = record {
+  loop-v = λ now.
+    now.v * spec_pow2 now.r ≤ now.args.x × now.args.x < suc now.v * spec_pow2 now.r
+    × (now.v ≡ 0 → now.r ≡ 0) × now.r ≤ now.args.x;
+  loop-v-measure = λ now. now.v;
+}
+
+-- `2 ^ e`: the C's src/core/ntx_merkle.c:89, "size_t target = (size_t)1 << L;") and the `p <<= 1` of
+-- `ntx_next_pow2` (:22), with the cap this port adds for totality. `p` is `2^i` after `i` turns and
+-- the count never passes `e`, so an exit through the cap is the only way to stop early.
+abbrev pub pow2 {𝓁} : pow2-given {𝓁, _}
+pow2 = record {
+  loop-i = λ now. now.p ≡ spec_pow2 now.i × now.i ≤ now.args.e;
+  loop-i-measure = λ now. now.args.e - now.i;
+}
+
+-- src/core/ntx_merkle.c:106, "int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;"): the slots read so far agree, the two buffers
+-- are one length (the C's `if (n != m) return -1;` before the loop), and the walk has `n - i` left.
+abbrev pub hash_eq {𝓁} : hash_eq-given {𝓁, _}
+hash_eq = record {
+  loop-i = λ now.
+    now.i ≤ now.n × length now.a.now ≡ length now.b.now
+    × ((j : ℕ) → j < now.i → get_or now.a.now j 0 ≡ get_or now.b.now j 0);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+-- The 32 bytes of `uint8_t root[32]` (src/core/ntx_merkle.c:56, "int ntx_merkle_root_from_file_buf(const uint8_t *data, size_t n, uint8_t root[32]) {") that
+-- src/core/ntx_merkle.c:70, "memcpy(root, lev, 32);") fills, written here one at a time: the slots
+-- written carry the source's bytes and the ones still untouched are the initialiser's zeros.
+abbrev pub to_arr {𝓁} : to_arr-given {𝓁, _}
+to_arr = record {
+  loop-i = λ now.
+    now.i ≤ 32 × length now.out ≡ 32
+    × ((j : ℕ) → j < now.i → get_or now.out j 0 ≡ get_or now.v.now j 0)
+    × ((j : ℕ) → now.i ≤ j → j < 32 → get_or now.out j 0 ≡ 0);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+-- `fill` after `i` of its rounds (src/core/ntx_merkle.c:134-137, "for (uint32_t i = 0; i < L; i++) { memcpy(tmp, fill, 32); memcpy(tmp + 32, fill, 32); ntx_sha256(tmp, 64, fill);"), which is `zero_node i`: the
+-- balance-only value src/core/ntx_merkle.h:47, "filled with their merkle value (L folds of the 32-byte zero leaf) before" calls "their merkle value (L folds of the 32-byte zero
+-- leaf)".
+abbrev pub fill_node {𝓁} : fill_node-given {𝓁, _}
+fill_node = record {
+  loop-i = λ now. now.fill ≡ zero_node now.i × now.i ≤ now.args.e;
+  loop-i-measure = λ now. now.args.e - now.i;
+}
+
+-- src/core/ntx_merkle.c:29-34, "for (size_t j = 0; j < p / 2; j++) {"): `j` trips of the pairing loop, so `out` is the first
+-- `j` hashes of the level above -- `j` of the C's `j < p / 2`, never more than half the level.
+abbrev pub fold_level {𝓁} : fold_level-given {𝓁, _}
+fold_level = record {
+  loop-j = λ now. now.out ≡ take now.j (halves now.level.now) × now.j ≤ now.n / 2;
+  loop-j-measure = λ now. now.n / 2 - now.j;
+}
+
+-- The zero-fill: `for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);`
+-- (src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);", again at :100 and :139), where the value written is the 32 zero bytes
+-- themselves and never their hash.
+abbrev pub pad_to {𝓁} : pad_to-given {𝓁, _}
+pad_to = record {
+  loop-i = λ now.
+    now.out ≡ now.out-initial ++ replicate (now.i - length now.out-initial) zeros32
+    × length now.out-initial ≤ now.i × now.i ≤ max now.args.n (length now.out-initial);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+-- The leaf loop (src/core/ntx_merkle.c:45-50, "for (size_t i = 0; i < n_leaf; i++) {"): `out` is the first `i` leaves, one SHA-256 per 16 KiB
+-- block and the last over only the bytes that are there.
+abbrev pub block_leaves_of {𝓁} : block_leaves_of-given {𝓁, _}
+block_leaves_of = record {
+  loop-i = λ now. now.out ≡ take now.i (block_leaves now.data.now) × now.i ≤ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+-- src/core/ntx_merkle.c:66-69, "while (p > 1) { ntx_fold_once(lev, p); p >>= 1; }"): the level still
+-- to fold has the root the caller asked for, because one trip of `ntx_fold_once` is the same tree's
+-- level above, and a level of one hash is its own root (`root_go`'s `[ h ]` clause, the C's `p > 1`
+-- test not entering the body).
+abbrev pub fold_to_root {𝓁} : fold_to_root-given {𝓁, _}
+fold_to_root = record {
+  loop-lev = λ now. 1 ≤ length now.lev × root_of now.lev ≡ root_of now.lev-initial;
+  loop-lev-measure = λ now. length now.lev;
+}
+
+-- `merkle_root`'s copy of the caller's leaves into the level the fold reads: `ntx_fold_once` reads its
+-- children out of `lev` alone (src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);"), so what is copied here is what is folded.
+abbrev pub merkle_root {𝓁} : merkle_root-given {𝓁, _}
+merkle_root = record {
+  loop-i = λ now.
+    now.level ≡ take now.i now.leaves.now × now.i ≤ length now.leaves.now
+    × ((j : ℕ) → j < now.i → length (get_or now.level j zeros32) ≡ 32);
+  loop-i-measure = λ now. length now.leaves - now.i;
+}
+
+-- The two fills of `ntx_merkle_root_from_layer`: the stored hashes
+-- (`for (size_t i = 0; i < n_have; i++) memcpy(lev + i * 32, layer + i * 32, 32);`
+-- src/core/ntx_merkle.c:131-133, "/* Balance-only slots: L folds of the 32-byte zero leaf value. */ uint8_t fill[32], tmp[64]; memset(fill, 0, 32);") and then `fill` in the balance-only slots
+-- (`for (size_t i = n_have; i < target; i++) memcpy(lev + i * 32, fill, 32);` :139).
+abbrev pub layer_level_of {𝓁} : layer_level_of-given {𝓁, _}
+layer_level_of = record {
+  loop-i = λ now.
+    now.lev ≡ take now.i now.layer.now × now.i ≤ length now.layer.now;
+  loop-i-measure = λ now. length now.layer - now.i;
+  loop-k = λ now.
+    now.lev ≡ now.lev-initial
+      ++ replicate (now.k - length now.lev-initial) (zero_node now.args.e)
+    × length now.lev-initial ≤ now.k × now.k ≤ max now.args.target (length now.lev-initial);
+  loop-k-measure = λ now. now.args.target - now.k;
+}
+
+-- One piece's own level: the `n_leaf` leaves (`for (size_t i = 0; i < n_leaf; i++)
+-- { … ntx_sha256(data + off, len, lev + i * 32); }` src/core/ntx_merkle.c:94-99, "for (size_t i = 0; i < n_leaf; i++) {"), the zeros up to
+-- `1 << L` (:100), then the L folds (`for (uint32_t i = 0; i < L; i++)
+-- { ntx_fold_once(lev, p); p >>= 1; }` :102-105).
+abbrev pub piece_level_root {𝓁} : piece_level_root-given {𝓁, _}
+piece_level_root = record {
+  loop-i = λ now.
+    now.lev ≡ take now.i (block_leaves now.piece_data.now) × now.i ≤ now.n_leaf;
+  loop-i-measure = λ now. now.n_leaf - now.i;
+  loop-k = λ now.
+    now.filled ≡ fold_levels now.k (spec_pad_to (spec_pow2 now.args.e) (block_leaves now.piece_data.now))
+    × now.k ≤ now.args.e;
+  loop-k-measure = λ now. now.args.e - now.k;
+}
+
+-- `ntx_merkle_file_layer`'s two loops: the L folds of the padded leaf level (:161-164) and the `np`
+-- hashes copied out to the caller (`for (size_t i = 0; i < np; i++) memcpy(out + i * 32, …);` :170).
+--
+-- The `k` loop's third conjunct, `k ≤ length lev`, is what makes the push be a `take` of one more: past
+-- the level's end `at` answers zeros (src/core/ntx_merkle.c:170, "memcpy(out, lev, np * 32);") copies
+-- only what the level holds, so the count the guard allows is a count of real rows. Without it the
+-- invariant is simply false -- `take (suc k) lev ≡ take k lev ++ [at lev k]` fails at `k ≡ length lev`,
+-- where the right side is one hash longer than the left.
+abbrev pub file_piece_layer {𝓁} : file_piece_layer-given {𝓁, _}
+file_piece_layer = record {
+  loop-i = λ now.
+    now.lev ≡ fold_levels now.i (pad_pow2 (block_leaves now.data.now)) × now.i ≤ now.e;
+  loop-i-measure = λ now. now.e - now.i;
+  loop-k = λ now. now.out ≡ take now.k now.lev × now.k ≤ now.np × now.k ≤ length now.lev;
+  loop-k-measure = λ now. now.np - now.k;
+}
+
+-- The inclusion walk. `padded` is the level `j` folds above the zero-filled leaves, `ix` the index that
+-- level knows, and the `j` proof hashes read so far are the siblings those levels really hold -- the
+-- discipline `ntx_fold_once` imposes by reading only `lev` (src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);"), stated for a
+-- caller's proof. Each turn reads `at(padded, mate)` against `proof[j]` before folding, so a proof that
+-- disagrees with the leaves leaves the loop at the `return false` and never reaches the exit.
+abbrev pub verify {𝓁} : verify-given {𝓁, _}
+verify = record {
+  loop-i = λ now.
+    now.level ≡ take now.i now.leaves.now × now.i ≤ length now.leaves.now;
+  loop-i-measure = λ now. length now.leaves - now.i;
+  loop-j = λ now.
+    now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)
+    × now.ix ≡ now.args.index / spec_pow2 now.j × now.j ≤ now.steps
+    × path_ok_first now.j (pad_pow2 now.padded-initial) now.args.index now.proof.now ≡ true;
+  loop-j-measure = λ now. now.steps - now.j;
+}

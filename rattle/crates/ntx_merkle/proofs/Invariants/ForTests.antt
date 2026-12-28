@@ -1,0 +1,16 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The KAT loops' invariants, which only the tests build can name.
+--
+-- `rattle_library` compiles `proofs/` twice, once with `--tests` and once without (bazel/proofs.bzl:247,
+-- :252), and a `tests-<name>-given` record exists only in the first. So the records the row helpers and the
+-- arithmetic helpers in `src/tests.rt` need live under `ForTests`, which the compiler reads only with
+-- `--tests`, and not in `Invariants.antt`: a plain `//crates/ntx_merkle:ntx_merkle` build names only what
+-- both builds can see. Shape copied from `crates/ntx_torrent_meta/proofs/Invariants/ForTests.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod ForTests {𝓁} ⦃this_target : ThisTarget⦄ where
+pub mod Tests
+pub from Rattle.ntx_merkle.crate.invariants.ForTests.Tests {𝓁} use
+    tests-bytes_of, tests-one_hash_layer, tests-row_layer, tests-row_layer_flipped, tests-row_leaves,
+    tests-t_log2

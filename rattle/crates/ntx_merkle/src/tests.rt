@@ -1,0 +1,624 @@
+use crate::{
+    file_piece_layer, leaf, leaf_at, merkle_root, parent, root_from_layer, root_of_file, verify,
+    verify_piece_layer, verify_single_piece,
+};
+use ntx_sha256::digest;
+use testdata::merkle::MERKLE_KATS;
+
+/// `NTX_MERKLE_LEAF`, src/core/ntx_merkle.h:27, "#define NTX_MERKLE_LEAF 16384u"), restated here so the
+/// tests are written against the constant the C names rather than an item the crate keeps to itself.
+const LEAF: usize = 16384;
+
+/// `specs.MAX_LEAVES` and `specs.MAX_FILE` (specs/Lib.antt:47, "MAX_LEAVES = 4294967296" and specs/Lib.antt:50, "MAX_FILE = 70368744177664"), restated here for the same
+/// reason `LEAF` is: the guards the helpers below carry are the checker's, not the rows'. No row in
+/// `rattle/testdata/merkle.rt` comes near them -- the longest is `body` whole 16 KiB blocks under a
+/// megabyte -- so every branch behind one is dead, and the test that would notice it firing is
+/// `every_field_of_every_row`, whose asserts stop holding the moment a helper returns nothing.
+const MAX_LEAVES: usize = 4294967296;
+const MAX_FILE: usize = 70368744177664;
+const U32_MAX: usize = 4294967295;
+
+/// The row's bytes: `fill` in `body` whole 16 KiB blocks, then `tail`. The tail is what makes the last
+/// leaf short and non-uniform, which is the case src/core/ntx_merkle.c:47-48, "size_t len = n - off; if (len > NTX_MERKLE_LEAF) len = NTX_MERKLE_LEAF;" is about -- `size_t len =
+/// n - off; if (len > NTX_MERKLE_LEAF) len = NTX_MERKLE_LEAF;` -- and the reason these tests can tell a
+/// short block from a padded one at all.
+fn row_data(fill: u8, body: usize, tail: &[u8]) -> Vec<u8>
+    ensures { length result ≤ specs.MAX_FILE }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < body {
+        let mut j = 0;
+        while j < LEAF {
+            out.push(fill);
+            j += 1;
+        }
+        i += 1;
+    }
+    let mut k = 0;
+    while k < tail.len() {
+        out.push(tail[k]);
+        k += 1;
+    }
+    // Dead for every row: `body` blocks of 16 KiB plus a tail the rows keep under a block. It is here
+    // because `root_of_file` and `file_piece_layer` ask `length data.now ≤ specs.MAX_FILE` (the
+    // address arithmetic at src/core/ntx_merkle.c:46, "size_t off = i * NTX_MERKLE_LEAF;"), and a `Vec` built by a loop in this file has
+    // no length the checker knows until one of these guards says so.
+    if MAX_FILE < out.len() {
+        return Vec::new();
+    }
+    out
+}
+
+/// The piece a row hands the verifier: `piece_nbytes` bytes from block `index`, cut by the buffer's end
+/// the way the C cuts it (`size_t len = piece_nbytes - off`, src/core/ntx_merkle.c:96, "size_t len = piece_nbytes - off;").
+fn row_piece(data: &[u8], index: usize, piece_len: usize, piece_nbytes: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    // `off` has to stay a `size_t`, which is the same reason `leaf_at` asks for `i < specs.MAX_LEAVES`:
+    // src/core/ntx_merkle.c:46, "size_t off = i * NTX_MERKLE_LEAF;" followed by the read at :49. The rows' indexes are single
+    // digits and their `piece_len`s powers of two up to 256 KiB, so no row is refused by this.
+    if U32_MAX < index || MAX_LEAVES < piece_len {
+        return out;
+    }
+    let off = index * piece_len;
+    if data.len() <= off {
+        return out;
+    }
+    let rest = data.len() - off;
+    let end = if piece_nbytes < rest { piece_nbytes } else { rest };
+    let mut i = 0;
+    while i < end {
+        out.push(data[off + i]);
+        i += 1;
+    }
+    out
+}
+
+/// ⌈a / b⌉ in the C's own shape, `size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF;`
+/// (src/core/ntx_merkle.c:41, "size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF;"): the tests need a row's leaf count, and this is the arithmetic that
+/// decides it.
+fn n_div(a: usize, b: usize) -> usize {
+    if b == 0 || a == 0 {
+        return 0;
+    }
+    // The C's own `(n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF` (src/core/ntx_merkle.c:41, "size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF;") cannot add
+    // past a `size_t` either; the rows' `a` is a buffer length under a megabyte.
+    if MAX_FILE < a || MAX_FILE < b {
+        return 0;
+    }
+    (a + b - 1) / b
+}
+
+fn t_next_pow2(n: usize) -> usize {
+    // `p <<= 1` is the C's loop (src/core/ntx_merkle.c:21-22, "size_t p = 1; while (p < n) p <<= 1;") and stops being a `size_t`
+    // above the same ceiling `specs.next_pow2` refuses. A row's leaf count is at most 17.
+    if MAX_LEAVES < n {
+        return 0;
+    }
+    let mut p = 1;
+    while p < n {
+        p *= 2;
+    }
+    p
+}
+
+fn t_log2(x: usize) -> usize {
+    // `r` counts halvings of `x`, so it is bounded by `x`; the guard says that in a form the checker
+    // reads, and no row comes near it.
+    if MAX_FILE < x {
+        return 0;
+    }
+    let mut v = x;
+    let mut r = 0;
+    while v > 1 {
+        v /= 2;
+        r += 1;
+    }
+    r
+}
+
+/// A row's layer as the verifier wants it. A flip row's `layer` is the honest string with
+/// `layer[index][0] ^ 1` -- the byte `memcmp(lev, layer + (size_t)piece_index * 32, 32)` compares
+/// (src/core/ntx_merkle.c:106, "int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;") -- so this copies what the file says and nothing more.
+fn row_layer(hashes: &[&[u8]]) -> Vec<Vec<u8>>
+    ensures { specs.hashes32 result }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut i = 0;
+    while i < hashes.len() {
+        // A stored hash is 32 bytes or the row is not a layer: `root_from_layer` asks
+        // `specs.hashes32 layer.now` for exactly that, and every row's `layer` comes from the probe's
+        // `memcpy(lev + i * 32, ...)` stride (src/core/ntx_merkle.c:170, "memcpy(out, lev, np * 32);"), so the
+        // refusal is dead -- `every_field_of_every_row`'s `l.len() == kat.layer.len()` is the assert
+        // that would fail if it ever fired. Reading `j < 32` rather than `j < hashes[i].len()` is what
+        // lets the checker see the 32 bytes it is being handed.
+        if hashes[i].len() != 32 {
+            return Vec::new();
+        }
+        let mut v: Vec<u8> = Vec::new();
+        // The count is `v`'s own length, not a counter beside it: the guard above has just said
+        // `hashes[i]` is 32 bytes, so the loop's condition is also the index's bound, and there is no
+        // `j += 1` for the checker to ask an `address_space` promise about.
+        while v.len() < 32 {
+            v.push(hashes[i][v.len()]);
+        }
+        out.push(v);
+        i += 1;
+    }
+    out
+}
+
+/// The leaves of a buffer: the plan's view of the tree, one hash per 16 KiB block, the last over the
+/// bytes that are there.
+fn row_leaves(data: &[u8]) -> Vec<[u8; 32]>
+    ensures { length result ≤ specs.MAX_LEAVES }
+{
+    let mut out: Vec<[u8; 32]> = Vec::new();
+    let n = n_div(data.len(), LEAF);
+    // `leaf_at` asks `i < specs.MAX_LEAVES` of its index, for the same product at src/core/ntx_merkle.c:46, "size_t off = i * NTX_MERKLE_LEAF;".
+    // Dead here: `n` is a buffer's leaf count.
+    if MAX_LEAVES <= n {
+        return out;
+    }
+    let mut i = 0;
+    while i < n {
+        out.push(leaf_at(data, i));
+        i += 1;
+    }
+    out
+}
+
+/// The sibling hashes an honest prover would hand for leaf `index`: `ntx_fold_once`'s own reads
+/// (`lev + j * 2 * 32` and `lev + (j * 2 + 1) * 32`, src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);"), which is why the
+/// padding is the 32 zero bytes and the mate of an unpaired slot is a padding slot.
+fn honest_proof(leaves: &[[u8; 32]], index: usize) -> Vec<[u8; 32]> {
+    let n = if leaves.len() == 0 { 1 } else { leaves.len() };
+    let mut level: Vec<[u8; 32]> = Vec::new();
+    let mut i = 0;
+    while i < leaves.len() {
+        level.push(leaves[i]);
+        i += 1;
+    }
+    while level.len() < t_next_pow2(n) {
+        level.push([0u8; 32]);
+    }
+    let steps = t_log2(t_next_pow2(n));
+    let mut proof: Vec<[u8; 32]> = Vec::new();
+    let mut ix = index;
+    let mut j = 0;
+    while j < steps {
+        let mate = if ix % 2 == 0 { ix + 1 } else { ix - 1 };
+        // The level is filled to `t_next_pow2(n)` before the walk, so `mate < level.len()` for every
+        // index the rows use; the guard is the checker's, and `accepts_the_honest_path` is the test
+        // that would fail if it ever fired.
+        if level.len() <= mate {
+            break;
+        }
+        proof.push(level[mate]);
+        let mut next: Vec<[u8; 32]> = Vec::new();
+        let mut k = 0;
+        while k < level.len() {
+            let l = level[k];
+            let r = if k + 1 < level.len() { level[k + 1] } else { [0u8; 32] };
+            next.push(parent(&l, &r));
+            k += 2;
+        }
+        level = next;
+        ix /= 2;
+        j += 1;
+    }
+    proof
+}
+
+fn one_byte_flipped(hashes: &[[u8; 32]], which: usize) -> Vec<[u8; 32]> {
+    let mut out: Vec<[u8; 32]> = Vec::new();
+    let mut i = 0;
+    while i < hashes.len() {
+        let mut h = hashes[i];
+        if i == which {
+            h[0] ^= 1;
+        }
+        out.push(h);
+        i += 1;
+    }
+    out
+}
+
+fn same_hashes(a: &[[u8; 32]], b: &[[u8; 32]]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        let mut j = 0;
+        while j < 32 {
+            if a[i][j] != b[i][j] {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn bytes_of(b: &[u8], from: usize) -> Vec<u8>
+    ensures { length result ≤ specs.LEAF }
+{
+    let mut out: Vec<u8> = Vec::new();
+    // One byte per turn, and a block's own length is the ceiling: `out` holds as many bytes as the counter
+    // has steps past `from` (the loop's invariant), so the guard below is the C's
+    // src/core/ntx_merkle.c:48, "if (len > NTX_MERKLE_LEAF) len = NTX_MERKLE_LEAF;" -- refuse to read further
+    // rather than run past one block. It is written on `out`'s length, not on `b.len() - from`, because the
+    // latter is only a count once `from ≤ i` is known, and that is a fact of the loop, not of the caller.
+    let mut i = from;
+    while i < b.len() {
+        if LEAF <= out.len() {
+            return out;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// `row_layer` with hash number `which`'s first byte flipped -- the tampered layer string
+/// `refuses_a_flipped_layer_hash` needs in hand. It is a copy rather than an edit of `row_layer`'s answer
+/// for the same reason `row_layer` is: the assertion is about a *layer*, so the shape has to be a promise
+/// (`ensures { specs.hashes32 result }`) and not something a copy loop happened to leave behind. The
+/// flipped byte is the one `ntx_merkle_verify_piece_layer`'s comparison at
+/// src/core/ntx_merkle.c:106, "int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;" reads.
+fn row_layer_flipped(hashes: &[&[u8]], which: usize) -> Vec<Vec<u8>>
+    ensures { specs.hashes32 result }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut i = 0;
+    while i < hashes.len() {
+        // Same refusal as `row_layer`'s: a stored hash is 32 bytes or the row is not a layer, and reading
+        // `v.len()` bytes out of it is only legitimate once that is known.
+        if hashes[i].len() != 32 {
+            return Vec::new();
+        }
+        let mut v: Vec<u8> = Vec::new();
+        while v.len() < 32 {
+            let mut b = hashes[i][v.len()];
+            if i == which && v.len() == 0 {
+                b ^= 1;
+            }
+            v.push(b);
+        }
+        out.push(v);
+        i += 1;
+    }
+    out
+}
+
+/// A layer string of exactly one hash, for the calls that need a `&[Vec<u8>]` in hand rather than
+/// nothing at all.
+fn one_hash_layer(h: &[u8; 32]) -> Vec<Vec<u8>>
+    ensures { specs.hashes32 result }
+{
+    let mut v: Vec<u8> = Vec::new();
+    while v.len() < 32 {
+        v.push(h[v.len()]);
+    }
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    out.push(v);
+    out
+}
+
+/// The `piece_len`s the three-clause guard refuses: 0 (`!piece_len`), a non-power of two, a power of
+/// two below the leaf, and one below the leaf
+/// (`if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;`
+/// src/core/ntx_merkle.c:79, "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;", :115, :154).
+const BAD_PIECE_LEN: [u32; 6] = [0u32, 24576, 8192, 16383, 1, 49152];
+
+/// Every row, every field: the root of the buffer, the stored layer and its verdict, the piece's
+/// verdict against the layer the row carries, `ntx_merkle_root_from_layer`'s answer, and the
+/// single-piece arm's. Each is the compiled C's answer to one function of `src/core/ntx_merkle.c`, as
+/// `rattle/tools/gen_vectors.py`'s probe recorded it; the rules that chose the rows live in that tool,
+/// so a row that drifted cannot agree here and survive `--check` there.
+///
+/// `layer_ok` separates a refused layer from an accepted one that happens to be empty:
+/// src/core/ntx_merkle.c:155, "if (n == 0) return 0;") with `*outn` already 0 from :153 is an accepted
+/// empty string, and `None` must not be confused with `Some` of nothing.
+#[test]
+fn every_field_of_every_row() {
+    assert!(MERKLE_KATS.len() == 31);
+    for kat in MERKLE_KATS {
+        let data = row_data(kat.fill, kat.body, kat.tail);
+        let root = root_of_file(data.as_slice());
+        assert!(&root[..] == kat.root);
+        assert!(&merkle_root(row_leaves(data.as_slice()).as_slice())[..] == kat.root);
+
+        // A flip row's `layer` is the honest level with one byte tampered --
+        // rattle/tools/gen_vectors.py:6758, "a flip row carries the honest layer with layer[index][0] ^ 1, the byte :106 compares." --
+        // while `ntx_merkle_file_layer` answers the honest level. So the list to compare against is the
+        // row's own tampering put back, which is `row_layer_flipped` again: flipping a byte twice is the
+        // byte it was. Comparing the crate's answer to `kat.layer` as it stands would have been comparing
+        // the honest level to a tampered one and firing on the flipped hash, which is what it did before
+        // this line existed.
+        let honest = if kat.flip {
+            row_layer_flipped(kat.layer, kat.index)
+        } else {
+            row_layer(kat.layer)
+        };
+        let stored = row_layer(kat.layer);
+        match file_piece_layer(data.as_slice(), kat.piece_len, kat.cap) {
+            None => assert!(!kat.layer_ok),
+            Some(l) => {
+                assert!(kat.layer_ok);
+                assert!(l.len() == honest.len());
+                let mut i = 0;
+                while i < l.len() {
+                    assert!(&l[i][..] == &honest[i][..]);
+                    i += 1;
+                }
+            }
+        }
+
+        let piece = row_piece(data.as_slice(), kat.index, kat.piece_len as usize, kat.piece_nbytes);
+        assert!(
+            verify_piece_layer(stored.as_slice(), kat.piece_len, kat.index, piece.as_slice())
+                == kat.accept
+        );
+
+        // `stored` is the row's tampered string, because that is the buffer the probe handed to
+        // `ntx_merkle_root_from_layer` (rattle/tools/gen_vectors.py:6576, "if (flip && (size_t)idx * 32 < outn) out[(size_t)idx * 32] ^= 1;") -- so
+        // `root_ok` is the C's verdict on *that* buffer, not a promise that a layer is accepted. The rules
+        // answer is the file's root exactly when the C's was, which is the only reading of `root_ok` that
+        // a flipped row can satisfy: a tampered level rebuilds a root, just not this file's.
+        match root_from_layer(stored.as_slice(), kat.piece_len, data.len() as u64) {
+            None => assert!(!kat.root_ok),
+            Some(r) => {
+                let same = &r[..] == kat.root;
+                assert!(same == kat.root_ok);
+            }
+        }
+
+        assert!(
+            verify_single_piece(&root, kat.piece_len, data.as_slice()) == kat.single
+        );
+    }
+}
+
+/// The rows the compiled C answers differently from this crate's rules, and only those. Both directions
+/// are pinned: `gen_vectors.py --check` stops on a missing label and on one that has stopped being
+/// true, and this stops a silent edit to `testdata/merkle.rt` from passing with neither.
+///
+/// Both rows are the same input class: `ntx_merkle_root_from_layer`'s `target`
+/// (`ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF)`, src/core/ntx_merkle.c:124, "size_t target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF);") is 0 when the
+/// piece is longer than the whole zero-filled level; its only guards (`if (n_have > target || n_have >
+/// n_pieces) return -1;` :127) admit that, and `memcpy(root, lev, 32);` (:145) then reads 32 bytes of
+/// the `malloc(target * 32)` (:128) allocation. There is no answer there to port, so this crate refuses
+/// it and the probe does not ask.
+#[test]
+fn the_c_divergences_are_the_labelled_rows() {
+    for kat in MERKLE_KATS {
+        let labelled = kat.name == b"one-block-one-piece-32768" || kat.name == b"target-zero";
+        assert!((0 < kat.c_divergence.len()) == labelled);
+        if labelled {
+            assert!(kat.c_divergence.starts_with(b"contract-sourced: ntx_merkle_root_from_layer"));
+        }
+    }
+}
+
+/// Plan Step 5's completeness half, which stays a test and is not a promise: for every leaf of every
+/// row, the sibling hashes the level itself holds are accepted. `verify`'s contract states the other
+/// direction -- `true` can only mean `root` is those leaves' root -- and a one-sided check would let a
+/// `verify` that always answered `false` pass.
+#[test]
+fn accepts_the_honest_path() {
+    for kat in MERKLE_KATS {
+        let data = row_data(kat.fill, kat.body, kat.tail);
+        let leaves = row_leaves(data.as_slice());
+        if leaves.len() == 0 {
+            continue;
+        }
+        let root = root_of_file(data.as_slice());
+        let mut i = 0;
+        while i < leaves.len() {
+            let proof = honest_proof(leaves.as_slice(), i);
+            assert!(verify(&root, i, leaves.as_slice(), proof.as_slice()));
+            i += 1;
+        }
+    }
+}
+
+/// A proof is not a wish: one flipped byte in it is refused, and so is the honest proof of another
+/// leaf offered for this one. Both are `ntx_fold_once`'s rule -- every hash that enters a parent comes
+/// from the level, never from the caller (src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);") -- which is what `path_ok`
+/// states.
+#[test]
+fn refuses_a_tampered_proof() {
+    for kat in MERKLE_KATS {
+        let data = row_data(kat.fill, kat.body, kat.tail);
+        let leaves = row_leaves(data.as_slice());
+        let root = root_of_file(data.as_slice());
+        let mut i = 0;
+        while i < leaves.len() {
+            let proof = honest_proof(leaves.as_slice(), i);
+            let mut j = 0;
+            while j < proof.len() {
+                assert!(!verify(&root, i, leaves.as_slice(), one_byte_flipped(&proof, j).as_slice()));
+                j += 1;
+            }
+            if 1 < leaves.len() {
+                let other = honest_proof(leaves.as_slice(), (i + 1) % leaves.len());
+                if other.len() == proof.len() && !same_hashes(proof.as_slice(), other.as_slice()) {
+                    assert!(!verify(&root, i, leaves.as_slice(), other.as_slice()));
+                }
+            }
+            i += 1;
+        }
+    }
+}
+
+/// An index at or past the last leaf is refused, including the padding slots that are real hashes of
+/// the zero leaf: `verify` answers about a leaf the caller holds, and a padding slot is not one
+/// (src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);" is what fills it, so it is a hash the caller was never given). A proof of
+/// the wrong length is refused too, which is `ntx_merkle_ingest_hashes`' counting rule
+/// (src/core/ntx_merkle.c:190, "if (hashes_nbytes / 32 != (size_t)length + np) return -1;") rather than
+/// a fold that ignores the spare bytes.
+#[test]
+fn refuses_an_index_past_the_leaves() {
+    for kat in MERKLE_KATS {
+        let data = row_data(kat.fill, kat.body, kat.tail);
+        let leaves = row_leaves(data.as_slice());
+        if leaves.len() == 0 {
+            continue;
+        }
+        let root = root_of_file(data.as_slice());
+        let proof = honest_proof(leaves.as_slice(), 0);
+        assert!(!verify(&root, leaves.len(), leaves.as_slice(), proof.as_slice()));
+        assert!(!verify(&root, leaves.len() + 7, leaves.as_slice(), proof.as_slice()));
+        let mut pad: Vec<[u8; 32]> = Vec::new();
+        let mut i = 0;
+        while i <= proof.len() {
+            pad.push([0u8; 32]);
+            i += 1;
+        }
+        assert!(!verify(&root, 0, leaves.as_slice(), pad.as_slice()));
+    }
+}
+
+/// A flipped byte in any stored hash is a refused piece and no longer rebuilds the file's root. The rows
+/// carry one flipped row per layer for the C's own verdict; here the same flip is applied to every
+/// stored hash of every row that has a layer, which is the case `memcmp`
+/// (src/core/ntx_merkle.c:106, "int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;") has to get right and the case a `hash_eq` written from memory would get
+/// wrong.
+#[test]
+fn refuses_a_flipped_layer_hash() {
+    for kat in MERKLE_KATS {
+        let data = row_data(kat.fill, kat.body, kat.tail);
+        let stored = row_layer(kat.layer);
+        let root = root_of_file(data.as_slice());
+        let mut i = 0;
+        while i < stored.len() {
+            let bad = row_layer_flipped(kat.layer, i);
+            if kat.flip && i == kat.index {
+                // On a flip row this one index is the tampering undone: `bad` is the honest level again,
+                // which the C accepts and which does rebuild this file's root. That verdict is the row's
+                // `accept` field and `every_field_of_every_row`'s business, not this test's; every other
+                // slot stays tampered, at `kat.index` and at `i`.
+                i += 1;
+                continue;
+            }
+            let piece = row_piece(data.as_slice(), i, kat.piece_len as usize, kat.piece_nbytes);
+            assert!(!verify_piece_layer(bad.as_slice(), kat.piece_len, i, piece.as_slice()));
+            match root_from_layer(bad.as_slice(), kat.piece_len, data.len() as u64) {
+                None => {}
+                Some(r) => assert!(&r[..] != kat.root),
+            }
+            i += 1;
+        }
+        assert!(&root[..] == kat.root);
+    }
+}
+
+/// The two padding rules Step 7's mutants aim at.
+///
+/// The padding is the 32 zero bytes and never their hash: `for (size_t i = n_leaf; i < p; i++) memset(lev
+/// + i * 32, 0, 32);` (src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);") writes the leaf value itself into the slots up to
+/// `ntx_next_pow2(n_leaf)` (:42), so a leaf list and the same list with zero leaves appended fold to the
+/// same root. Three leaves is the smallest case that shows it -- two whole blocks and a short tail, so
+/// exactly one slot is added -- and the first and third assertions together say the appended slot is the
+/// zeros and not `sha256(zeros)`, which is Step 7's first mutant.
+///
+/// A short last block is hashed as the bytes it is: `leaf_at`'s block is `data + off` for `len` bytes
+/// (:47-48). The tail here is 21 bytes, its leaf is the digest of exactly those 21 and of nothing else,
+/// and in particular not the digest of 32 zero bytes -- Step 7's second mutant.
+#[test]
+fn padding_is_the_zero_leaf_and_a_short_block_is_its_own_bytes() {
+    let three = row_data(0xa5, 2, b"tail-not-zeros-at-all");
+    let a = leaf_at(three.as_slice(), 0);
+    let b = leaf_at(three.as_slice(), 1);
+    let c = leaf_at(three.as_slice(), 2);
+
+    let mut ls: Vec<[u8; 32]> = Vec::new();
+    ls.push(a);
+    ls.push(b);
+    ls.push(c);
+    let mut zs: Vec<[u8; 32]> = Vec::new();
+    zs.push(a);
+    zs.push(b);
+    zs.push(c);
+    zs.push([0u8; 32]);
+    let mut hs: Vec<[u8; 32]> = Vec::new();
+    hs.push(a);
+    hs.push(b);
+    hs.push(c);
+    hs.push(digest(&[0u8; 32]));
+
+    assert!(merkle_root(ls.as_slice()) == merkle_root(zs.as_slice()));
+    assert!(merkle_root(zs.as_slice()) == root_of_file(three.as_slice()));
+    assert!(merkle_root(ls.as_slice()) != merkle_root(hs.as_slice()));
+
+    let short = bytes_of(three.as_slice(), 2 * LEAF);
+    assert!(c == leaf(short.as_slice()));
+    assert!(leaf(short.as_slice()) == digest(short.as_slice()));
+    assert!(leaf(short.as_slice()) != digest(&[0u8; 32]));
+    assert!(parent(&a, &b) == digest(&cat(&a, &b)));
+}
+
+fn cat(l: &[u8; 32], r: &[u8; 32]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < 32 {
+        out.push(l[i]);
+        i += 1;
+    }
+    let mut j = 0;
+    while j < 32 {
+        out.push(r[j]);
+        j += 1;
+    }
+    out
+}
+
+/// The empty buffer, which the C answers by name rather than by folding:
+/// src/core/ntx_merkle.c:58-60, "if (n == 0) { memset(root, 0, 32); return 0;") for the root and
+/// `if (n == 0) return 0;` (:155) with `*outn` already 0 (:153) for the layer. `pad_pow2 []` is one zero
+/// leaf, so the fold reaches the same answer as the branch does -- and `file_piece_layer` owes `Some` of
+/// an empty string, not a refusal, while `verify` still refuses to speak of a leaf of no leaves.
+#[test]
+fn the_empty_buffer_is_the_zero_leaf() {
+    let no_leaves: Vec<[u8; 32]> = Vec::new();
+    let no_layer: Vec<Vec<u8>> = Vec::new();
+    assert!(root_of_file(&[]) == [0u8; 32]);
+    assert!(merkle_root(no_leaves.as_slice()) == [0u8; 32]);
+    match file_piece_layer(&[], 16384u32, 4096) {
+        None => assert!(false),
+        Some(l) => assert!(l.len() == 0),
+    }
+    match root_from_layer(no_layer.as_slice(), 16384u32, 0) {
+        None => assert!(false),
+        Some(r) => assert!(r == [0u8; 32]),
+    }
+    assert!(!verify(&[0u8; 32], 0, no_leaves.as_slice(), no_leaves.as_slice()));
+}
+
+/// The three-clause `piece_len` guard the piece functions open with
+/// (`if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;`
+/// src/core/ntx_merkle.c:79, "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;", :115, :154), at all three of them and at `verify_single_piece`, which sits
+/// behind the same guard (:79 runs before the `layer == NULL` split at :81). The boundaries: 0, a
+/// non-power of two, a power of two below the leaf, one below the leaf, and 16384 itself, which is
+/// accepted -- `ntx_log2(piece_len / NTX_MERKLE_LEAF)` (:88) is then 0.
+#[test]
+fn the_piece_len_guard_is_the_same_at_all_three() {
+    let data = row_data(0x5c, 1, b"");
+    let root = root_of_file(data.as_slice());
+    let no_layer: Vec<Vec<u8>> = Vec::new();
+    for piece_len in BAD_PIECE_LEN {
+        assert!(file_piece_layer(data.as_slice(), piece_len, 1048576).is_none());
+        assert!(!verify_piece_layer(no_layer.as_slice(), piece_len, 0, data.as_slice()));
+        assert!(root_from_layer(no_layer.as_slice(), piece_len, data.len() as u64).is_none());
+        assert!(!verify_single_piece(&root, piece_len, data.as_slice()));
+    }
+    assert!(file_piece_layer(data.as_slice(), 16384u32, 1048576).is_some());
+    assert!(verify_single_piece(&root, 16384u32, data.as_slice()));
+    match root_from_layer(one_hash_layer(&root).as_slice(), 16384u32, data.len() as u64) {
+        None => assert!(false),
+        Some(r) => assert!(r == root),
+    }
+}

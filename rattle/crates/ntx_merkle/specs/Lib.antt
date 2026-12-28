@@ -1,0 +1,460 @@
+-- ntx_merkle: BEP 52's merkle tree as src/core/ntx_merkle.c writes it.
+--
+-- The authority is that file and its header comment, not BEP 52's prose. src/core/ntx_merkle.h:7-9, "/* BEP52 merkle: branching factor 2, leaf = SHA2-256 of a 16 KiB block (last block may be shorter), past-EOF leaf values are 32 zero bytes, zero-filled up to a power of two before folding."
+-- states the three rules every definition below obeys:
+--
+--   "BEP52 merkle: branching factor 2, leaf = SHA2-256 of a 16 KiB block"
+--   "(last block may be shorter), past-EOF leaf values are 32 zero bytes,"
+--   "zero-filled up to a power of two before folding."
+--
+-- `NTX_MERKLE_LEAF 16384u` is src/core/ntx_merkle.h:27, "#define NTX_MERKLE_LEAF 16384u". The piece rules are
+-- src/core/ntx_merkle.h:11-22, "shorter). The piece hash is:": a piece over `piece_len` bytes is "the merkle subtree root whose subtree
+-- covers exactly piece_len bytes (2^L leaves, L = log2(piece_len/16384)," and the stored layer is
+-- "the tree level where one hash covers exactly piece_len bytes; balance-only hashes (covering only
+-- past-EOF data) are omitted from the stored string." Every hash here is ntx_sha256's own spec
+-- (`final_bits`, FIPS 180-4 §1 as ntx_sha256/specs/Lib.antt writes it) applied to the bytes the C hands
+-- `ntx_sha256`: the block itself for a leaf (src/core/ntx_merkle.c:49, "ntx_sha256(data + off, len, lev + i * 32);"
+-- `ntx_sha256(data + off, len, lev + i * 32);`) and the two children concatenated for a parent
+-- (src/core/ntx_merkle.c:33, "ntx_sha256(h, 64, lev + j * 32);" `ntx_sha256(h, 64, lev + j * 32);` over the 64 bytes of `h`).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], bit_and, cond, drop, eqb, false, leb, length, ltb, min, not, take, true, ℕ,
+    ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌&&◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌
+from native.List use get_or, replicate
+from Rattle.ntx_sha256.specs use final_bits as sha256_bits
+
+-- ---- the two primitives ---------------------------------------------------------------------
+
+-- src/core/ntx_merkle.h:27, "#define NTX_MERKLE_LEAF 16384u"), the one constant of the module.
+abbrev pub LEAF : ℕ
+LEAF = 16384
+
+-- The two bounds this crate refuses above, stated over ℕ rather than as `usize` arithmetic, which the
+-- checker cannot evaluate past `2 ^ usize_bits` (Ask 4 in `/tmp/opencode/ntx/toolchain-asks.md`).
+-- **Both numbers are ours.** The C has no leaf ceiling and no file ceiling: `NTX_MERKLE_MAX_LEAVES`
+-- and `NTX_MERKLE_MAX_FILE` appear nowhere in `src/` or `test/`, its leaf counts are only ever
+-- computed -- src/core/ntx_merkle.c:41, "size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF;", and the same shape at :90 and
+-- :123 -- and the only refusals it makes are src/core/ntx_merkle.c:91, "if (n_leaf > target) return -1;" and
+-- src/core/ntx_merkle.c:127, "if (n_have > target || n_have > n_pieces) return -1;". What the bounds are for is the
+-- address arithmetic the C does: `size_t off = i * NTX_MERKLE_LEAF;` (src/core/ntx_merkle.c:46, "size_t off = i * NTX_MERKLE_LEAF;")
+-- and the read that follows it, src/core/ntx_merkle.c:49, "ntx_sha256(data + off, len, lev + i * 32);", are only sensible while that
+-- product is a `size_t`, and the checker cannot be told that in `usize`. `MAX_FILE` is `MAX_LEAVES`
+-- blocks. No input above either is one the C answers -- `uint8_t *lev = malloc(p * 32);`
+-- (src/core/ntx_merkle.c:43-44, "uint8_t *lev = malloc(p * 32); if (!lev) return NULL;") has failed it long before -- so refusing
+-- them costs the port nothing ntx ever relied on.
+abbrev pub MAX_LEAVES : ℕ
+MAX_LEAVES = 4294967296
+
+abbrev pub MAX_FILE : ℕ
+MAX_FILE = 70368744177664
+
+-- The 32 zero bytes a past-EOF leaf's value is (src/core/ntx_merkle.h:8, "(last block may be shorter), past-EOF leaf values are 32 zero bytes,"
+-- "past-EOF leaf values are 32 zero bytes"), written by
+-- src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);" `for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);`
+abbrev pub zeros32 : List ℕ
+zeros32 = replicate 32 0
+
+-- Every row of a level is a whole hash. The C's level is its own buffer -- `uint8_t *lev = malloc(p * 32);`
+-- (src/core/ntx_merkle.c:43, "uint8_t *lev = malloc(p * 32);") -- written 32 bytes at a time at stride 32, by
+-- src/core/ntx_merkle.c:49, "ntx_sha256(data + off, len, lev + i * 32);" and by the balance fill
+-- src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);", and a stored layer
+-- enters it the same way, `memcpy(lev, layer, n_have * 32);` (src/core/ntx_merkle.c:130, "memcpy(lev, layer, n_have * 32);").
+-- So a uniform 32-byte row is a property of the C's data structure, not a promise a caller makes: no
+-- `lev` here comes from a caller at all, and the header's `layer` argument is a byte count the C checks
+-- for 32-multiplicity (:116) and copies 32 at a time. This port's `Vec<Vec<u8>>` holds rows of any
+-- length, so the functions standing in for the C's `lev`/`layer` say it. The shape and the words are
+-- ours, like `MAX_LEAVES` and `MAX_FILE` above.
+abbrev pub hashes32 : List (List ℕ) → Type 0
+hashes32 ls = (i : ℕ) → i < length ls → length (get_or ls i zeros32) ≡ 32
+
+-- SHA-256 over a whole message: `ntx_sha256(data, len, out)` as ntx_sha256's spec writes it.
+abbrev pub hash_of : List ℕ → List ℕ
+hash_of msg = sha256_bits msg
+
+-- `parent_of l r`: the C's pair hash -- the two children concatenated and hashed, which is
+-- `memcpy(h, …, 32); memcpy(h + 32, …, 32); ntx_sha256(h, 64, …)`
+-- (src/core/ntx_merkle.c:30-33, "uint8_t h[64]; memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32); ntx_sha256(h, 64, lev + j * 32);") with no length or alignment left to get wrong.
+abbrev pub parent_of : List ℕ → List ℕ → List ℕ
+parent_of l r = hash_of (l ++ r)
+
+-- The value `ntx_merkle_root_from_layer` fills a balance-only slot with: L times
+-- "hash this with itself", the C's `fill` loop at src/core/ntx_merkle.c:134-137, "for (uint32_t i = 0; i < L; i++) { memcpy(tmp, fill, 32); memcpy(tmp + 32, fill, 32); ntx_sha256(tmp, 64, fill);"
+-- (`ntx_sha256(tmp, 64, fill);` after `memcpy(tmp, fill, 32); memcpy(tmp + 32, fill, 32);`).
+-- The header names it (src/core/ntx_merkle.h:47, "filled with their merkle value (L folds of the 32-byte zero leaf) before"
+-- "filled with their merkle value (L folds of the 32-byte zero leaf) before").
+abbrev pub zero_node : ℕ → List ℕ
+zero_node zero = zeros32
+zero_node (suc e) = parent_of (zero_node e) (zero_node e)
+
+-- ---- the fold -------------------------------------------------------------------------------
+
+-- One level of the fold, exactly as `ntx_fold_once` writes it:
+-- `for (size_t j = 0; j < p / 2; j++) { … ntx_sha256(h, 64, lev + j * 32); }`
+-- (src/core/ntx_merkle.c:29-34, "for (size_t j = 0; j < p / 2; j++) {"). The trip is `p / 2`, so a level of `2m` hashes gives `m` and a level
+-- of one hash gives none: an unpaired last hash is left behind, never hashed with the zero leaf. That
+-- is what `p >>= 1` (:68) does to the count of slots its callers read afterwards, and it is why the
+-- fills at :51, :100 and :139 are what put a hash beside an odd one -- with them a level is always a
+-- power of two long and no slot is unpaired. `root_go`'s `[ h ]` clause, not this one, is the C's
+-- `while (p > 1)` (:66) not entering its body.
+abbrev pub halves : List (List ℕ) → List (List ℕ)
+halves [] = []
+halves [ h ] = []
+halves (l ∷ r ∷ rest) = parent_of l r ∷ halves rest
+
+-- `root_go fuel ls`: fold until one hash is left, the C's `while (p > 1) { ntx_fold_once(lev, p); p
+-- >>= 1; }` (src/core/ntx_merkle.c:66-69, "while (p > 1) { ntx_fold_once(lev, p); p >>= 1; }"). The fuel only has to be at least the number of halvings;
+-- `root_of` hands the leaf count, which bounds it, and `halves [ h ] ≡ [ h ]` makes extra fuel idle.
+abbrev pub root_go : ℕ → List (List ℕ) → List (List ℕ)
+root_go zero ls = ls
+root_go (suc f) [] = []
+root_go (suc f) [ h ] = [ h ]
+root_go (suc f) ls = root_go f (halves ls)
+
+-- The single hash a fold ends on: the C's src/core/ntx_merkle.c:70, "memcpy(root, lev, 32);") reads
+-- slot 0 of the folded level. `top_of` names that slot without a `head` that has to say what `[]`
+-- means; an empty level has no slot and answers the zero leaf, which is what
+-- src/core/ntx_merkle.c:58-59, "if (n == 0) { memset(root, 0, 32);") writes for an empty file, and
+-- `pad_pow2 []` is `[ zeros32 ]`, so the two paths agree -- `root_of_file_empty` is where.
+abbrev pub top_of : List (List ℕ) → List ℕ
+top_of [] = zeros32
+top_of (h ∷ _) = h
+
+-- The root of a level.
+abbrev pub root_of : List (List ℕ) → List ℕ
+root_of ls = top_of (root_go (length ls) ls)
+
+-- `tree_of ls root`: `root` is the root of the tree whose bottom level is `ls`. Two rules, both from
+-- the C's own two shapes: a level of one hash is its own root (the state `memcpy(root, lev, 32)`
+-- reads at src/core/ntx_merkle.c:70, "memcpy(root, lev, 32);"), and a level's root is the root of the level above it
+-- (`ntx_fold_once`'s output, src/core/ntx_merkle.c:28-35, "static void ntx_fold_once(uint8_t *lev, size_t p) {"). The premise is an equation on the
+-- caller's own variable rather than `tree_of (halves ls) root`, so a proof supplies the level it
+-- already has instead of unifying against a callee's call.
+pub data tree_of : List (List ℕ) → List ℕ → Type 0 where
+  single : (h : List ℕ) → tree_of [ h ] h
+  fold : (ls ls' : List (List ℕ)) (root : List ℕ) → ls' ≡ halves ls → tree_of ls' root →
+    tree_of ls root
+
+-- ---- the leaves ------------------------------------------------------------------------------
+
+-- ⌈a / b⌉ in the C's spelling: `(n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF`
+-- (src/core/ntx_merkle.c:41, "size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF;"), 0 for a 0 divisor, which no caller here passes.
+abbrev pub ceil_div : ℕ → ℕ → ℕ
+ceil_div a b = cond (ltb b zero) zero ((a + b - 1) / b)
+
+-- The leaf at block `i` of a buffer: the C's leaf loop body, `off = i * NTX_MERKLE_LEAF`
+-- `size_t len = n - off;` `if (len > NTX_MERKLE_LEAF) len = NTX_MERKLE_LEAF;`
+-- src/core/ntx_merkle.c:46-49, "size_t off = i * NTX_MERKLE_LEAF; size_t len = n - off; if (len > NTX_MERKLE_LEAF) len = NTX_MERKLE_LEAF; ntx_sha256(data + off, len, lev + i * 32);"). A block starting at or
+-- past the buffer's end is the 32 zero bytes of src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);", which is also what
+-- `pad_pow2` puts there -- the two agree, which is why a past-EOF `leaf_of` and a padded slot are
+-- the same hash.
+-- A slot at or past the buffer's end is the zero leaf, not a hash of nothing: src/core/ntx_merkle.h:8, "past-EOF leaf values are 32 zero bytes,"
+-- is what src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);") writes into every one of them, and
+-- `leaf_at` in `src/lib.rt` answers the same for an index the caller hands it. The test is read as
+-- `0 < size`, because `size` is a `min` over naturals and so is never below 0: `size ≡ 0` is exactly
+-- `i * LEAF ≥ length buf`, the C's `off` past the end (src/core/ntx_merkle.c:47-48, "size_t len = n - off; if (len > NTX_MERKLE_LEAF) len = NTX_MERKLE_LEAF;").
+abbrev pub leaf_of : List ℕ → ℕ → List ℕ
+leaf_of buf i =
+  let size = min LEAF (length buf - i * LEAF) in
+    cond (ltb zero size) (hash_of (take size (drop (i * LEAF) buf))) zeros32
+
+-- The file's leaves, `n_leaf` of them (src/core/ntx_merkle.c:41, "size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF;"
+-- `size_t n_leaf = (n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF;`), the last one over the short tail.
+-- The fuel is that count and each step drops a block, so it ends where the C's loop does.
+abbrev pub leaves_go : ℕ → List ℕ → List (List ℕ)
+leaves_go zero _ = []
+leaves_go (suc f) [] = []
+leaves_go (suc f) buf = hash_of (take LEAF buf) ∷ leaves_go f (drop LEAF buf)
+
+abbrev pub block_leaves : List ℕ → List (List ℕ)
+block_leaves buf = leaves_go (ceil_div (length buf) LEAF) buf
+
+-- ---- powers of two ---------------------------------------------------------------------------
+
+-- The C's two helpers, as it writes them. `ntx_log2` is
+-- src/core/ntx_merkle.c:11-18, "static uint32_t ntx_log2(uint32_t x) {"): 0 for 0 and 1,
+-- ⌊log₂⌋ above. `ntx_next_pow2` is `size_t p = 1; while (p < n) p <<= 1;`
+-- (src/core/ntx_merkle.c:21-22, "size_t p = 1; while (p < n) p <<= 1;"): 1 for 0 and 1, the next power of two above. Both are stated here
+-- closed-form over ℕ -- the same answers, no loop for the checker to run -- and the crate's bounds
+-- are literals (`merkle_root`'s requires) rather than `usize` arithmetic, which the checker cannot
+-- evaluate past `2 ^ usize_bits`.
+abbrev pub log2_go : ℕ → ℕ → ℕ
+log2_go _ zero = zero
+log2_go x (suc f) = cond (leb x 1) zero (suc (log2_go (x / 2) f))
+
+abbrev pub log2 : ℕ → ℕ
+log2 n = log2_go n n
+
+abbrev pub pow2 : ℕ → ℕ
+pow2 e = 2 ^ e
+
+-- `next_pow2 n` is `2 ^ least e with n ≤ 2 ^ e`, using `least e with 2 ≤ n ≤ 2 ^ e ≡ suc ⌊log₂ (n-1)⌋`;
+-- the `≤ 1` case is separate because `p = 1` answers without a turn of the C's loop, so
+-- `next_pow2 0 ≡ next_pow2 1 ≡ 1`.
+abbrev pub next_pow2 : ℕ → ℕ
+next_pow2 n = pow2 (cond (leb n 1) zero (suc (log2 (n - 1))))
+
+-- `pad_to n ls`: fill a level up to `n` slots with the zero leaf, `n` at least the level's length.
+-- This is `for (size_t i = n_leaf; i < target; i++) memset(lev + i * 32, 0, 32);`
+-- (src/core/ntx_merkle.c:100, "for (size_t i = n_leaf; i < target; i++) memset(lev + i * 32, 0, 32);") and its twins at :51 and :139.
+abbrev pub pad_to : ℕ → List (List ℕ) → List (List ℕ)
+pad_to n ls = ls ++ replicate (n - length ls) zeros32
+
+-- `pad_pow2 ls`: zero-fill a level up to a power of two before folding
+-- (src/core/ntx_merkle.h:9, "zero-filled up to a power of two before folding." "zero-filled up to a power of two before folding."), where the fill is
+-- the 32 zero bytes themselves and never their hash -- Step 7's first mutant is that swap.
+-- `ntx_leaves` pads to src/core/ntx_merkle.c:42, "size_t p = ntx_next_pow2(n_leaf > 0 ? n_leaf : 1);"), so an
+-- empty leaf list becomes one zero leaf: `pad_pow2 [] ≡ [ zeros32 ]`.
+abbrev pub pad_pow2 : List (List ℕ) → List (List ℕ)
+pad_pow2 ls = pad_to (next_pow2 (length ls)) ls
+
+-- `fold_levels e ls`: `e` turns of the fold -- `for (uint32_t i = 0; i < L; i++)
+-- { ntx_fold_once(lev, p); p >>= 1; }` (src/core/ntx_merkle.c:102-105, "for (uint32_t i = 0; i < L; i++) { ntx_fold_once(lev, p); p >>= 1; }", again at :161-164).
+abbrev pub fold_levels : ℕ → List (List ℕ) → List (List ℕ)
+fold_levels zero ls = ls
+fold_levels (suc e) ls = fold_levels e (halves ls)
+
+-- ---- pieces -----------------------------------------------------------------------------------
+
+-- `piece_len / NTX_MERKLE_LEAF`, the argument of `ntx_log2` in
+-- src/core/ntx_merkle.c:88, "uint32_t L = ntx_log2(piece_len / NTX_MERKLE_LEAF);", :122, :157). A
+-- piece length that is not a power of two times `LEAF` has no exponent worth naming, and every
+-- contract that reads one refuses it first:
+-- `if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;`
+-- (src/core/ntx_merkle.c:79, "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;").
+abbrev pub blocks_per_piece : ℕ → ℕ
+blocks_per_piece piece_len = piece_len / LEAF
+
+-- The slots a level holds at `L`: `target = next_pow2_size(n_leaf) >> levels`, which the C writes as
+-- src/core/ntx_merkle.c:124, "size_t target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF);") and reaches by
+-- halving `p` L times (`for (uint32_t i = 0; i < L; i++) { ntx_fold_once(lev, p); p >>= 1; }`
+-- src/core/ntx_merkle.c:161-164, "for (uint32_t i = 0; i < L; i++) { ntx_fold_once(lev, p); p >>= 1; }"). `layer_slots n_leaf e ≡ 0` is the level being too short to hold one
+-- piece at this `L`, which is the C's `if (np > p || np * 32 > cap)` refusal (:166).
+abbrev pub layer_slots : ℕ → ℕ → ℕ
+layer_slots n_leaf e = next_pow2 n_leaf / pow2 e
+
+-- The layer a file's leaves produce at level `e`, untrimmed: what `lev` holds after the L folds of
+-- src/core/ntx_merkle.c:159-164, "uint8_t *lev = ntx_leaves(data, n, &p);".
+abbrev pub piece_level : List ℕ → ℕ → List (List ℕ)
+piece_level buf e = fold_levels e (pad_pow2 (block_leaves buf))
+
+-- The layer as stored: its first `np` hashes (`memcpy(out, lev, np * 32); *outn = np * 32;`
+-- src/core/ntx_merkle.c:170-171, "memcpy(out, lev, np * 32); outn = np * 32;"), so the hashes of a piece whose blocks are all past-EOF are left
+-- out -- src/core/ntx_merkle.h:21-22, "covers exactly piece_len bytes; balance-only hashes (covering only past-EOF data) are omitted from the stored string."
+-- "balance-only hashes (covering only past-EOF data) are omitted from the stored string." The empty
+-- buffer is the C's src/core/ntx_merkle.c:155, "if (n == 0) return 0;") with `*outn` already 0
+-- (:153): an empty layer, before any padding could put a zero leaf in it.
+-- `np` is the file's piece count, src/core/ntx_merkle.c:165, "size_t np = (n + piece_len - 1) / piece_len;"), and the layer's
+-- exponent fixes `piece_len` to `2^L * NTX_MERKLE_LEAF` -- `L = ntx_log2(piece_len / NTX_MERKLE_LEAF)`
+-- (:157) of a `piece_len` the guard at :154 has just made a power of two at least `NTX_MERKLE_LEAF` --
+-- so the count is written here in terms of `e` alone. It is *not* the level's own slot count
+-- `layer_slots`: that is `p`, the number the C compares `np` against at :166 and folds away, never
+-- stores.
+abbrev pub file_piece_layer : List ℕ → ℕ → List (List ℕ)
+file_piece_layer buf e =
+  cond (eqb (length buf) zero) []
+    (take (ceil_div (length buf) (pow2 e * LEAF)) (piece_level buf e))
+
+-- The three-clause `piece_len` guard of the piece functions,
+-- `if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;`
+-- (src/core/ntx_merkle.c:79, "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;", :115, :154), where `ntx_pow2` is
+-- src/core/ntx_merkle.c:8, "return x != 0 && (x & (x - 1)) == 0;").
+abbrev pub is_pow2 : ℕ → Bool
+is_pow2 x = not (eqb x zero) && eqb (bit_and x (x - 1)) zero
+
+abbrev pub piece_len_ok : ℕ → Bool
+piece_len_ok piece_len = is_pow2 piece_len && leb LEAF piece_len
+
+-- `L`, the C's src/core/ntx_merkle.c:88, "uint32_t L = ntx_log2(piece_len / NTX_MERKLE_LEAF);",
+-- :122, :157). Meaningful under `piece_len_ok`; the contracts that read it refuse every other
+-- `piece_len` first.
+abbrev pub layer_L : ℕ → ℕ
+layer_L piece_len = log2 (blocks_per_piece piece_len)
+
+-- The C's `target`, on its own so a contract can name the number it fills to:
+-- src/core/ntx_merkle.c:123-124, "size_t n_leaf = (file_len + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF; size_t target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF);")
+-- with `n_leaf = (file_len + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF` (:123). It is 0 whenever the piece
+-- is longer than the whole zero-filled level, which is the input `ntx_merkle_root_from_layer` has no
+-- answer for and this crate refuses.
+-- The C's `target` at src/core/ntx_merkle.c:124, "size_t target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF);", on its own so a contract can name the number it
+-- fills to.
+abbrev pub layer_target : ℕ → ℕ → ℕ
+layer_target piece_len file_len = layer_slots (ceil_div file_len LEAF) (layer_L piece_len)
+
+-- `ntx_merkle_file_layer`'s two acceptances beyond the `piece_len` guard: the level must hold the
+-- `np` stored hashes and `cap` must hold their bytes -- `if (np > p || np * 32 > cap)`
+-- (src/core/ntx_merkle.c:166, "if (np > p || np * 32 > cap) {"), with `p` the halved level (:161-164) and `np` the file's piece count
+-- (`size_t np = (n + piece_len - 1) / piece_len;` :165).
+abbrev pub layer_fits : ℕ → ℕ → ℕ → Bool
+layer_fits len piece_len cap =
+  let e = layer_L piece_len in
+    let np = ceil_div len piece_len in
+      leb np (layer_slots (ceil_div len LEAF) e) && leb (np * 32) cap
+
+-- `ntx_merkle_root_from_layer`'s acceptances: `if (n_have > target || n_have > n_pieces) return -1;`
+-- (src/core/ntx_merkle.c:127, "if (n_have > target || n_have > n_pieces) return -1;") with `target` from :124 and `n_pieces` from :126
+-- `size_t n_pieces = (file_len + piece_len - 1) / piece_len;`, plus the two refusals this crate adds
+-- where the C has no answer -- a `target` of 0, whose `malloc(0)` the C reads 32 bytes out of at
+-- :145, and a `file_len` whose leaf count has no power of two for `ntx_next_pow2` (:123-124).
+abbrev pub layer_root_ok : ℕ → ℕ → ℕ → Bool
+layer_root_ok n_have piece_len file_len =
+  let target = layer_target piece_len file_len in
+    leb n_have target && leb n_have (ceil_div file_len piece_len) &&
+      leb 1 target && leb (ceil_div file_len LEAF) MAX_LEAVES
+
+-- src/core/ntx_merkle.c:106, "int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;") over whole hash lists: two lists are equal
+-- when every byte of every hash is, which is what the comparison the C makes actually says.
+
+abbrev pub hash_eq : List ℕ → List ℕ → Bool
+hash_eq [] [] = true
+hash_eq [] _ = false
+hash_eq _ [] = false
+hash_eq (x ∷ xs) (y ∷ ys) = eqb x y && hash_eq xs ys
+
+-- The hash of one piece's bytes. `ntx_merkle_verify_piece_layer` builds the piece's own level at
+-- `size_t target = (size_t)1 << L;` slots (src/core/ntx_merkle.c:89, "size_t target = (size_t)1 << L;"), fills `n_leaf` leaves and
+-- zeroes the rest (:94-100), folds L times (:102-105) and compares slot 0 with the stored hash
+-- (`int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;` :106). The subtree covers
+-- exactly `piece_len` bytes -- src/core/ntx_merkle.h:13-14, "- len(file) > piece_len: the merkle subtree root whose subtree covers exactly piece_len bytes (2^L leaves, L = log2(piece_len/16384),"
+-- "the merkle subtree root whose subtree covers exactly piece_len bytes (2^L leaves" -- which is why
+-- the pad here is to `2^L` and not to `next_pow2 n_leaf`: a short piece is balanced against zero
+-- leaves, it is not folded shorter.
+abbrev pub piece_root_of : List ℕ → ℕ → List ℕ
+piece_root_of buf e = root_of (pad_to (pow2 e) (block_leaves buf))
+
+-- `ntx_merkle_verify_piece_layer`'s verdict with a layer: the `piece_len` guard (:79), the piece
+-- index inside the stored string (`if ((size_t)piece_index * 32 + 32 > layer_nbytes) return -1;`
+-- :87), the piece no longer than `piece_len` (`if (n_leaf > target) return -1;` :91), and the
+-- recomputed subtree equal to the stored hash (`int ok = memcmp(lev, layer + …, 32) == 0;` :106).
+-- `piece_nbytes` is the buffer's length: `size_t n_leaf = (piece_nbytes + NTX_MERKLE_LEAF - 1) /
+-- NTX_MERKLE_LEAF;` (:90) reads nothing else from it, so a 0-length piece is the all-padding
+-- subtree and not an error -- the C's `if (!piece_data) return -1;` (:80) is a null check, which a
+-- slice's type already answers.
+abbrev pub verify_piece_ok : List (List ℕ) → ℕ → ℕ → ℕ → List ℕ → Bool
+verify_piece_ok layer piece_len piece_index piece_nbytes piece_data =
+  let e = layer_L piece_len in
+    cond (piece_len_ok piece_len && leb (suc piece_index) (length layer)
+            && not (ltb (pow2 e) (ceil_div piece_nbytes LEAF)))
+      (hash_eq (get_or layer piece_index zeros32) (piece_root_of piece_data e))
+      false
+
+-- What `ntx_merkle_root_from_layer` folds: the `n_have` stored hashes, then the balance-only slots
+-- holding `zero_node L` -- src/core/ntx_merkle.c:139, "for (size_t i = n_have; i < target; i++) memcpy(lev + i * 32, fill, 32);"
+-- `for (size_t i = n_have; i < target; i++) memcpy(lev + i * 32, fill, 32);`.
+abbrev pub layer_level : List (List ℕ) → ℕ → ℕ → List (List ℕ)
+layer_level layer e target = layer ++ replicate (target - length layer) (zero_node e)
+
+abbrev pub root_from_layer : List (List ℕ) → ℕ → ℕ → List ℕ
+root_from_layer layer e target = root_of (layer_level layer e target)
+
+-- The root of a whole buffer: `ntx_merkle_root_from_file_buf`'s answer for `n` bytes -- leaves,
+-- zero-filled to a power of two, folded to one hash (src/core/ntx_merkle.c:64-70, "uint8_t *lev = ntx_leaves(data, n, &p);"). `n == 0` is the
+-- C's src/core/ntx_merkle.c:59, "memset(root, 0, 32);") and `pad_pow2 []` is `[ zeros32 ]`, so this
+-- formula covers that branch too.
+abbrev pub root_of_file : List ℕ → List ℕ
+root_of_file buf = root_of (pad_pow2 (block_leaves buf))
+
+-- ---- inclusion (the plan's `verify`) ----------------------------------------------------------
+
+-- `hash_eq a b`: src/core/ntx_merkle.c:106, "int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;"). Elementwise so the checker can
+-- see a difference at one position -- a derived `.eq` is uninterpreted to it.
+-- The sibling of `i`: `size_t mate = i ^ 1;` spelled by parity, which is what `^ 1` is on a natural.
+-- The fold's own pair is `lev + j * 2 * 32` and `lev + (j * 2 + 1) * 32`
+-- (src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);"), so an even index's sibling is the next slot and an odd one's the
+-- previous.
+abbrev pub mate_of : ℕ → ℕ
+mate_of i = cond (eqb (i % 2) zero) (suc i) (i - 1)
+
+-- The hash the fold ends on for index `i`, read out of the level: `top_of` after walking up, which
+-- is what `memcmp(lev, layer + …, 32)` compares (src/core/ntx_merkle.c:106, "int ok = memcmp(lev, layer + (size_t)piece_index * 32, 32) == 0;"). The walk is the fold:
+-- `ntx_fold_once` leaves the parents in the first half of the buffer and `p >>= 1`
+-- (src/core/ntx_merkle.c:68, "p >>= 1;") says the next round reads only those, so the level above `ls` is
+-- `halves ls`, and the index in it is `i / 2` -- the C's `piece_index /= 2` in the same shape. The
+-- fuel is the fold's own count of halvings.
+abbrev pub path_at_go : ℕ → List (List ℕ) → ℕ → List ℕ
+path_at_go zero ls _ = top_of ls
+path_at_go (suc f) ls i = path_at_go f (halves ls) (i / 2)
+
+abbrev pub path_at : List (List ℕ) → ℕ → List ℕ
+path_at ls i = path_at_go (log2 (length ls)) ls i
+
+-- `path_ok ls i proof`: every proof hash is the sibling this level really holds at the step that
+-- consumes it. `ntx_merkle_verify_piece_layer` has no proof parameter -- it recomputes the whole
+-- piece -- so this is `ntx_fold_once`'s read discipline (`lev + j * 2 * 32`, `lev + (j * 2 + 1) * 32`
+-- at src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);": every hash that enters a parent comes from the level, never from
+-- the caller) applied to a caller-supplied proof. A proof hash that is not the level's own sibling is
+-- refused, so a proof cannot steer the fold away from the leaves. A proof longer than the walk is a
+-- refusal too: `ntx_merkle_ingest_hashes` counts the hashes it was handed against what the fold
+-- reads (src/core/ntx_merkle.c:190, "if (hashes_nbytes / 32 != (size_t)length + np) return -1;") and
+-- refuses a mismatch rather than ignoring the spare bytes.
+abbrev pub path_ok_go : ℕ → List (List ℕ) → ℕ → List (List ℕ) → Bool
+path_ok_go zero _ _ proof = eqb (length proof) zero
+path_ok_go (suc f) ls _ [] = false
+path_ok_go (suc f) ls i (p ∷ rest) =
+  hash_eq (get_or ls (mate_of i) zeros32) p && path_ok_go f (halves ls) (i / 2) rest
+
+-- `verify_ok leaves index proof root`: the verdict `verify` answers with, in one term the contract
+-- can name. Three refusals and a comparison: an index at or past the last leaf (a padding slot is
+-- not a leaf the caller holds), a proof whose length is not the number of halvings to the root, a
+-- proof hash that is not the level's own sibling, and a fold that does not end at `root`.
+abbrev pub verify_ok : List (List ℕ) → ℕ → List (List ℕ) → List ℕ → Bool
+verify_ok leaves index proof root =
+  let ls = pad_pow2 leaves in
+    let steps = log2 (length ls) in
+      cond (ltb index (length leaves) && eqb (length proof) steps)
+        (path_ok_go steps ls index proof && hash_eq (path_at ls index) root)
+        false
+
+-- ---- the gap the header promises (stated, not proven) -----------------------------------------
+--
+-- src/core/ntx_merkle.h:20-22, "covers exactly piece_len bytes; balance-only hashes (covering only"
+-- "For a file of n bytes, the layer string is the sequence of merkle subtree roots whose subtree
+-- covers exactly piece_len bytes (2^L leaves, L = log2(piece_len/16384)), ... stored as np hashes
+-- (balance-only nodes omitted)".
+--
+-- No function in src/core/ntx_merkle.c says either half of that, and neither is a fact this crate's
+-- contracts need: `ntx_merkle_file_layer` (:150) computes a slot by folding the *whole* padded leaf
+-- level L times and reading slot `slot`, and the two contracts in `src/lib.rt` that hand a layer out
+-- only say it equals `specs.file_piece_layer`. What the header promises is that the hash read out of
+-- that level is the root of the one piece's own tree, and that what is left out of the stored string
+-- is exactly the balance-only nodes. Those two claims are named here so the crate that puts a layer
+-- in a torrent's `pieces root` has to meet them, and so a reader of `src/lib.rt` can find them.
+--
+-- They are propositions, not proofs: `proofs/Lib.antt` records what the checker makes of each attempt.
+
+-- Slot `slot` of a file's layer is the root of the tree whose leaves are that piece's own `2^e` slots
+-- of the zero-filled leaf level -- the window src/core/ntx_merkle.h:13-14, "- len(file) > piece_len: the merkle subtree root whose subtree covers exactly piece_len bytes (2^L leaves, L = log2(piece_len/16384)," calls "the merkle subtree
+-- root whose subtree covers exactly piece_len bytes (2^L leaves", read off the level
+-- `ntx_merkle_file_layer` folded (:161-164).
+abbrev pub layer_is_piece_level : (buf : List ℕ) → (e : ℕ) → (slot : ℕ) → Type 0
+layer_is_piece_level buf e slot =
+  slot < length (file_piece_layer buf e) →
+    tree_of
+      (take (pow2 e) (pad_to (pow2 e) (drop (pow2 e * slot) (pad_pow2 (block_leaves buf)))))
+      (get_or (file_piece_layer buf e) slot zeros32)
+
+-- And the stored string is one hash per piece, so the hashes `ntx_merkle_file_layer` folded past the
+-- last piece -- the balance-only nodes src/core/ntx_merkle.h:21-22, "covers exactly piece_len bytes; balance-only hashes (covering only past-EOF data) are omitted from the stored string." says are "omitted from the stored
+-- string" -- are the only ones missing. The exponent is stated instead of the `piece_len`: the header's
+-- `piece_len` is `2^L * NTX_MERKLE_LEAF` (:20 "covers exactly piece_len bytes (2^L leaves"), which is
+-- what `file_piece_layer`'s own count is written from, and the hypothesis is the C's `np > p` refusal
+-- (:166) with `p` the level's slot count: exactly when a layer is a whole piece layer and not a
+-- truncated one.
+abbrev pub balance_only_omitted : (buf : List ℕ) → (e : ℕ) → Type 0
+balance_only_omitted buf e =
+  leb (ceil_div (length buf) (pow2 e * LEAF))
+      (layer_slots (ceil_div (length buf) LEAF) e) ≡ true →
+    length (file_piece_layer buf e) ≡ ceil_div (length buf) (pow2 e * LEAF)
+
+-- `path_ok_first k ls i proof`: the first `k` turns of the walk pass, with nothing said about the hashes
+-- after them. `verify`'s loop knows exactly this much at turn `k` -- it has compared `proof[0]` through
+-- `proof[k-1]` against the levels that consume them and returned at the first disagreement -- while
+-- `path_ok_go` above also asks the proof to run out with the walk, a fact only the length refusal supplies.
+-- The turns are the C's own reads: src/core/ntx_merkle.c:31, "memcpy(h, lev + j * 2 * 32, 32);" and
+-- src/core/ntx_merkle.c:32, "memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);" take both slots of the pair from the
+-- level, so a turn is decided by one sibling of the level and nothing else.
+unfoldable pub path_ok_first : ℕ → List (List ℕ) → ℕ → List (List ℕ) → Bool
+path_ok_first zero _ _ proof = true
+path_ok_first (suc f) ls i [] = true
+path_ok_first (suc f) ls i (p ∷ rest) =
+  hash_eq (get_or ls (mate_of i) zeros32) p && path_ok_first f (halves ls) (i / 2) rest

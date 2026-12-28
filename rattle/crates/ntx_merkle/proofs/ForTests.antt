@@ -1,0 +1,196 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The obligations the KAT loops and the row helpers in `src/tests.rt` owe, each written as the declaration
+-- the checker prints for it, so an obligation is a named fact in a file rather than an absence in an error
+-- list.
+--
+-- Four of them are the guards the helpers carry -- `row_data`, `row_leaves`, `row_layer`, `bytes_of` each
+-- refuse a row too big to hand to the crate, and the refusal is what makes their `ensures` true -- and the
+-- rest are the checker's own bounds checks at an index or an addition: `hashes[i][j]`, `i + 1`, `b.len() -
+-- from`. None of them is a claim about the C; they are claims about this file's loops, which is why they
+-- are `grind (known)`-sized rather than lemmas.
+--
+-- Why here: `rattle_library` compiles `proofs/` twice (bazel/proofs.bzl:247 and :252) and a
+-- `tests-<name>-goal` record exists only in the `--tests` pass, so anything naming one lives under a
+-- `ForTests` path component (rattle/compiler/proving/prover/src/prover.rt:25, "module.split('/').any(|name| name == FOR_TESTS)"). This file cites
+-- `crate.needs` and nothing else, which is the shape of
+-- `crates/ntx_torrent_meta/proofs/ForTests.antt`; the loops' invariants are in
+-- `proofs/Invariants/ForTests/Tests.antt`.
+from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use Bool, List, ℕ, [], true, length, ◌+◌, ◌*◌, ◌++◌, ◌≤◌, ◌≡◌, ◌∷◌
+from Prim.Native.Nat use suc, zero
+from native.Nat use le_refl, le_trans, pow-suc
+from native.List use
+    get_elem?-eq-get_or, get_or-append, get_or-replicate, length-append, lengths, replicate
+from Rattle.ntx_merkle.specs use hashes32, pow2, zeros32
+from native.List use get_or
+mod ForTests ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_merkle.crate.needs use
+    tests-bytes_of-in_bounds-b-goal, tests-bytes_of-overflow_add-i-goal,
+    tests-bytes_of-returns-goal,
+    tests-bytes_of-returns-then-len-goal, tests-row_layer-in_bounds-hashes-2-goal,
+    tests-row_layer-in_bounds-hashes-goal, tests-row_layer-overflow_add-i-goal,
+    tests-row_layer-returns-goal,
+    tests-row_layer-returns-then-len-ne32-goal, tests-row_leaves-leaf_at-requires-goal,
+    tests-row_leaves-overflow_add-i-goal, tests-row_leaves-returns-goal,
+    tests-row_leaves-returns-then-n-goal, tests-refuses_a_flipped_layer_hash-root_from_layer-requires-goal,
+    tests-the_piece_len_guard_is_the_same_at_all_three-root_from_layer-requires-goal,
+    tests-t_log2-overflow_add-r-goal, tests-t_log2-loop-v-preserved-goal,
+    tests-one_hash_layer-returns-goal, tests-row_layer_flipped-returns-goal,
+    tests-one_hash_layer-in_bounds-h-goal, tests-one_hash_layer-loop-v-init-goal,
+    tests-one_hash_layer-loop-v-preserved-goal, tests-row_layer_flipped-in_bounds-hashes-2-goal,
+    tests-row_layer_flipped-in_bounds-hashes-goal, tests-row_layer_flipped-loop-i-init-goal,
+    tests-row_layer_flipped-loop-i-preserved-goal, tests-row_layer_flipped-loop-v-init-goal,
+    tests-row_layer_flipped-loop-v-preserved-goal, tests-row_layer_flipped-overflow_add-i-goal,
+    tests-row_layer_flipped-returns-then-len-ne32-goal,
+
+-- `row_leaves`: `n` is the file's leaf count, bounded by the guard above the loop, and `i` counts up to
+-- it, so every index `leaf_at` is asked for is under `specs.MAX_LEAVES` and the list it built is `n` long.
+pub tests-row_leaves-returns-then-n {𝓁} : tests-row_leaves-returns-then-n-goal {𝓁}
+tests-row_leaves-returns-then-n known = grind (known)
+
+pub tests-row_leaves-leaf_at-requires {𝓁} : tests-row_leaves-leaf_at-requires-goal {𝓁}
+tests-row_leaves-leaf_at-requires known = grind (known)
+
+pub tests-row_leaves-overflow_add-i {𝓁} : tests-row_leaves-overflow_add-i-goal {𝓁}
+tests-row_leaves-overflow_add-i known = grind (known)
+
+pub tests-row_leaves-returns {𝓁} : tests-row_leaves-returns-goal {𝓁}
+tests-row_leaves-returns known = grind (known)
+
+-- `bytes_of`: the cut is `b.len() - from` long, which the guard above the loop keeps at one block.
+pub tests-bytes_of-returns-then-len {𝓁} : tests-bytes_of-returns-then-len-goal {𝓁}
+tests-bytes_of-returns-then-len known =
+  grind (known, known.loop-i.invariant, lengths)
+
+pub tests-bytes_of-in_bounds-b {𝓁} : tests-bytes_of-in_bounds-b-goal {𝓁}
+tests-bytes_of-in_bounds-b known = grind (known)
+
+pub tests-bytes_of-overflow_add-i {𝓁} : tests-bytes_of-overflow_add-i-goal {𝓁}
+tests-bytes_of-overflow_add-i known = grind (known)
+
+pub tests-bytes_of-returns {𝓁} : tests-bytes_of-returns-goal {𝓁}
+tests-bytes_of-returns known =
+  grind (known, known.loop-i.invariant, lengths)
+
+-- `row_layer`: the guard says the hash is 32 bytes before its bytes are read, one at a time to the
+-- literal, so what is pushed is a hash and the list of them satisfies `specs.hashes32`.
+pub tests-row_layer-in_bounds-hashes {𝓁} : tests-row_layer-in_bounds-hashes-goal {𝓁}
+tests-row_layer-in_bounds-hashes known = grind (known)
+
+pub tests-row_layer-returns-then-len-ne32 {𝓁} : tests-row_layer-returns-then-len-ne32-goal {𝓁}
+tests-row_layer-returns-then-len-ne32 known = grind (known)
+
+pub tests-row_layer-in_bounds-hashes-2 {𝓁} : tests-row_layer-in_bounds-hashes-2-goal {𝓁}
+tests-row_layer-in_bounds-hashes-2 known = grind (known)
+
+pub tests-row_layer-overflow_add-i {𝓁} : tests-row_layer-overflow_add-i-goal {𝓁}
+tests-row_layer-overflow_add-i known = grind (known)
+
+pub tests-row_layer-returns {𝓁} : tests-row_layer-returns-goal {𝓁}
+tests-row_layer-returns known = grind (known)
+
+-- `t_log2`: `r` counts halvings of an `x` the guard kept under `MAX_FILE`, so `r + 1` is nowhere near a
+-- `usize`'s ceiling.
+pub tests-t_log2-overflow_add-r {𝓁} : tests-t_log2-overflow_add-r-goal {𝓁}
+tests-t_log2-overflow_add-r known = grind (known)
+
+-- The two rows that hand `root_from_layer` a stored layer: the piece length is a `u32` field, and the
+-- layer is `row_layer`'s, whose `ensures` is `specs.hashes32`.
+pub tests-refuses_a_flipped_layer_hash-root_from_layer-requires {𝓁} :
+    tests-refuses_a_flipped_layer_hash-root_from_layer-requires-goal {𝓁}
+unfolding hashes32
+tests-refuses_a_flipped_layer_hash-root_from_layer-requires known =
+  grind (known, hashes32, zeros32, get_or, get_elem?-eq-get_or, get_or-replicate, lengths)
+
+pub tests-the_piece_len_guard_is_the_same_at_all_three-root_from_layer-requires {𝓁} :
+    tests-the_piece_len_guard_is_the_same_at_all_three-root_from_layer-requires-goal {𝓁}
+unfolding hashes32
+tests-the_piece_len_guard_is_the_same_at_all_three-root_from_layer-requires known =
+  grind (known, hashes32, zeros32)
+
+-- Two facts about `specs.hashes32`, proved here rather than cited: `proofs/Lib.antt` has the same two, and
+-- a module below `proofs/` cannot name another module's lemmas (rattle/compiler/proving/prover/src/prover.rt:25, "module.split('/').any(|name| name == FOR_TESTS)" is the only rule that decides who reads what, and
+-- it sorts by path, not by need). They are the shapes the tests' copy loops stop on -- a row at a time,
+-- each the literal 32 bytes -- which is what their `ensures { specs.hashes32 result }` claims.
+pub row_of_cons : (x : List ℕ) → (ls : List (List ℕ)) → length x ≡ 32 → hashes32 ls →
+    hashes32 (x ∷ ls)
+unfolding hashes32
+row_of_cons x ls hx h zero lt = grind (hx, get_elem?-eq-get_or, lengths)
+row_of_cons x ls hx h (suc j) lt = grind (h j (omega (lengths, lt)), get_elem?-eq-get_or, lengths)
+
+-- The shape the push loops actually build: a list built one hash at a time is the earlier list with one
+-- more row on the end, so `hashes32` has to survive a snoc, not only a cons. `specs.hashes32` is a `∀` over
+-- the index (`specs/Lib.antt:69, "hashes32 ls = (i : ℕ) → i < length ls → length (get_or ls i zeros32) ≡ 32"`),
+-- and `get_or` of an append splits the index at the left list's length -- that split is the whole proof.
+pub hashes32-snoc : (ls : List (List ℕ)) → (x : List ℕ) → length x ≡ 32 → hashes32 ls →
+    hashes32 (ls ++ [ x ])
+unfolding hashes32
+hashes32-snoc ls x hx h i lt = grind (h, hx, get_or-append, lengths, lt)
+
+-- The two helpers' own returns: what the push loops built is 32 bytes a hash, which is the loop
+-- invariant's `hashes32 now.out` together with the copy's stop at the literal.
+pub tests-row_layer_flipped-returns {𝓁} : tests-row_layer_flipped-returns-goal {𝓁}
+unfolding hashes32
+tests-row_layer_flipped-returns known =
+  grind (known, row_of_cons, hashes32, zeros32, get_or, get_elem?-eq-get_or, get_or-replicate,
+    replicate, lengths)
+
+pub tests-one_hash_layer-returns {𝓁} : tests-one_hash_layer-returns-goal {𝓁}
+unfolding hashes32
+tests-one_hash_layer-returns known =
+  grind (known, row_of_cons, hashes32, zeros32, get_or, get_elem?-eq-get_or, get_or-replicate,
+    replicate, lengths)
+
+-- `t_log2`'s step: `v` came down by a halving and `r` went up by one, both under `x` -- the guard above
+-- the loop has said `x ≤ MAX_FILE`, which is the range the overflow check on `r += 1` reads.
+pub tests-t_log2-loop-v-preserved {𝓁} : tests-t_log2-loop-v-preserved-goal {𝓁}
+unfolding pow2
+tests-t_log2-loop-v-preserved known =
+  grind (known, known.loop-v.invariant, pow-suc)
+
+-- The two copy helpers' own loop obligations: `v` starts empty, stays at or under the literal 32 it copies
+-- to, and its index is inside the hash the guard above it has just measured. These are the checker's bounds
+-- checks at `h[v.len()]` and `hashes[i][v.len()]`, not claims about the C.
+pub tests-one_hash_layer-loop-v-init {𝓁} : tests-one_hash_layer-loop-v-init-goal {𝓁}
+tests-one_hash_layer-loop-v-init known = grind (known, lengths)
+
+pub tests-one_hash_layer-in_bounds-h {𝓁} : tests-one_hash_layer-in_bounds-h-goal {𝓁}
+tests-one_hash_layer-in_bounds-h known = grind (known, known.loop-v.invariant, lengths)
+
+pub tests-one_hash_layer-loop-v-preserved {𝓁} : tests-one_hash_layer-loop-v-preserved-goal {𝓁}
+tests-one_hash_layer-loop-v-preserved known =
+  grind (known, known.loop-v.invariant, get_or-append, length-append, lengths)
+
+pub tests-row_layer_flipped-loop-i-init {𝓁} : tests-row_layer_flipped-loop-i-init-goal {𝓁}
+tests-row_layer_flipped-loop-i-init known = grind (known, hashes32, lengths)
+
+pub tests-row_layer_flipped-loop-i-preserved {𝓁} : tests-row_layer_flipped-loop-i-preserved-goal {𝓁}
+tests-row_layer_flipped-loop-i-preserved known =
+  grind (known, known.loop-i.invariant, known.loop-v.invariant, hashes32-snoc, hashes32, zeros32,
+    get_or-append, length-append, replicate, lengths)
+
+pub tests-row_layer_flipped-loop-v-init {𝓁} : tests-row_layer_flipped-loop-v-init-goal {𝓁}
+tests-row_layer_flipped-loop-v-init known = grind (known, lengths)
+
+pub tests-row_layer_flipped-loop-v-preserved {𝓁} : tests-row_layer_flipped-loop-v-preserved-goal {𝓁}
+tests-row_layer_flipped-loop-v-preserved known =
+  grind (known, known.loop-v.invariant, get_or-append, length-append, lengths)
+
+pub tests-row_layer_flipped-in_bounds-hashes {𝓁} : tests-row_layer_flipped-in_bounds-hashes-goal {𝓁}
+tests-row_layer_flipped-in_bounds-hashes known = grind (known, known.loop-i.invariant, lengths)
+
+pub tests-row_layer_flipped-in_bounds-hashes-2 {𝓁} : tests-row_layer_flipped-in_bounds-hashes-2-goal {𝓁}
+tests-row_layer_flipped-in_bounds-hashes-2 known =
+  grind (known, known.loop-i.invariant, known.loop-v.invariant, hashes32, zeros32, get_or,
+    get_elem?-eq-get_or, lengths)
+
+pub tests-row_layer_flipped-overflow_add-i {𝓁} : tests-row_layer_flipped-overflow_add-i-goal {𝓁}
+tests-row_layer_flipped-overflow_add-i known = grind (known, known.loop-i.invariant, lengths)
+
+pub tests-row_layer_flipped-returns-then-len-ne32 {𝓁} :
+    tests-row_layer_flipped-returns-then-len-ne32-goal {𝓁}
+tests-row_layer_flipped-returns-then-len-ne32 known =
+  grind (known, known.loop-i.invariant, hashes32, zeros32, get_or, get_elem?-eq-get_or, lengths)

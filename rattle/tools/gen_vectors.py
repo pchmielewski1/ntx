@@ -6199,6 +6199,729 @@ def check_torrent(repo: Path, rt: Path) -> int:
     return 1 if fails else 0
 
 
+
+# --- merkle (Task 10) --------------------------------------------------------
+
+# BEP 52's merkle tree, as `src/core/ntx_merkle.c` implements it. The record is one row per *check*,
+# not per file: `verify` and `root_from_layer` are verdicts, so the same buffer appears once per piece
+# index it is asked about, and a flipped byte is a row of its own rather than a flag on a good row --
+# a test that flipped a byte by position would be checking whichever byte happened to be first.
+#
+# The bytes are never random: `fill` repeated `body` whole blocks, then `tail`. `byte_literal`'s
+# REPEAT form covers the run (a 262144-byte file is eight characters of source), and the tail makes
+# the last leaf short and non-uniform, which is the case BEP 52 actually cares about
+# (src/core/ntx_merkle.h:7-8 "leaf = SHA2-256 of a 16 KiB block ... (last block may be shorter)").
+MERKLE_LEAF = 16384
+MERKLE_ZEROS = b"\x00" * 32
+MERKLE_CAP = 1 << 20           # every row's `cap` unless the row is the one that refuses on it
+
+MERKLE_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct MerkleKat { pub name: &'static [u8], pub fill: u8, pub body: usize,\n"
+    " pub tail: &'static [u8], pub piece_len: u32, pub cap: usize, pub index: usize,\n"
+    " pub piece_nbytes: usize, pub root: &'static [u8], pub layer: &'static [&'static [u8]],\n"
+    " pub layer_ok: bool, pub accept: bool, pub root_ok: bool, pub single: bool,\n"
+    " pub flip: bool, pub c_divergence: &'static [u8] }"
+)
+
+# The one divergence this crate has: `ntx_merkle_root_from_layer` computes
+# `target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF)` (src/core/ntx_merkle.c:124) and its
+# only refusal of a small `n_have` is `if (n_have > target || n_have > n_pieces) return -1;` (:127), so
+# a `target` of 0 -- a piece longer than the whole zero-filled level -- is admitted to
+# `uint8_t *lev = malloc(target * 32);` (:128) and then read 32 bytes from at `memcpy(root, lev, 32);`
+# (:145). There is no answer to port there, so the port refuses.
+MERKLE_ZERO_TARGET = ("contract-sourced: ntx_merkle_root_from_layer fills a malloc(target * 32) buffer"
+                      " (src/core/ntx_merkle.c:128) and memcpy(root, lev, 32) (:145) reads 32 bytes of"
+                      " it, but target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF) (:124) is"
+                      " 0 whenever the piece is longer than the zero-filled level and nothing between"
+                      " :127 and :145 refuses that, so the read is outside the allocation; the port"
+                      " returns None where the C has no answer")
+
+
+@dataclass(frozen=True)
+class MerkleRow:
+    name: str
+    fill: int
+    body: int                  # whole 16 KiB blocks of `fill`
+    tail: bytes                # then these bytes: the short last block
+    piece_len: int
+    cap: int
+    index: int
+    piece_nbytes: int          # the length of the slice handed to the verifier
+    root: bytes
+    layer: tuple
+    layer_ok: bool
+    accept: bool
+    root_ok: bool
+    single: bool
+    flip: bool
+    c_divergence: str
+
+    @property
+    def data(self) -> bytes:
+        return bytes([self.fill]) * (MERKLE_LEAF * self.body) + self.tail
+
+
+def _merkle_tail(tag: str, n: int) -> bytes:
+    """`n` non-uniform bytes: a short last block that is not also a run of one byte, so a leaf that
+    hashes the wrong number of bytes cannot hide behind the `fill`."""
+    out = b""
+    i = 0
+    while len(out) < n:
+        out += hashlib.sha256(f"merkle/{tag}/{i}".encode()).digest()
+        i += 1
+    return out[:n]
+
+
+def _py_log2(x: int) -> int:
+    r = 0
+    while x > 1:
+        x >>= 1
+        r += 1
+    return r
+
+
+def _next_pow2(n: int) -> int:
+    p = 1
+    while p < n:
+        p <<= 1
+    return p
+
+
+def py_merkle_leaves(data: bytes) -> list:
+    """`ntx_leaves`' first loop (src/core/ntx_merkle.c:45-50): one SHA-256 per 16 KiB block."""
+    return [hashlib.sha256(data[i:i + MERKLE_LEAF]).digest()
+            for i in range(0, len(data), MERKLE_LEAF)]
+
+
+def py_merkle_fold(level: list) -> list:
+    """`ntx_fold_once` (src/core/ntx_merkle.c:28-35): the pairs, each hashed as a 64-byte buffer. An
+    unpaired last hash pairs with the 32 zero bytes the C's fills leave in the slot beside it."""
+    return [hashlib.sha256(level[j] + (level[j + 1] if j + 1 < len(level) else MERKLE_ZEROS)).digest()
+            for j in range(0, len(level), 2)]
+
+
+def py_pad_pow2(level: list) -> list:
+    """`ntx_next_pow2(n_leaf > 0 ? n_leaf : 1)` (:42) and `for (i = n_leaf; i < p; i++) memset(…, 0,
+    32)` (:51): the padding is the 32 zero bytes themselves, not their hash."""
+    p = _next_pow2(max(len(level), 1))
+    return list(level) + [MERKLE_ZEROS] * (p - len(level))
+
+
+def py_merkle_root(leaves: list) -> bytes:
+    level = py_pad_pow2(leaves)
+    while len(level) > 1:
+        level = py_merkle_fold(level)
+    return level[0]
+
+
+def py_zero_node(e: int) -> bytes:
+    """The balance-only fill: `fill` after L rounds of hashing it with itself
+    (src/core/ntx_merkle.c:134-138), which src/core/ntx_merkle.h:47 calls their merkle value."""
+    f = MERKLE_ZEROS
+    for _ in range(e):
+        f = hashlib.sha256(f + f).digest()
+    return f
+
+
+def py_piece_layer(data: bytes, piece_len: int, cap: int) -> tuple:
+    """`ntx_merkle_file_layer`'s verdict and answer (src/core/ntx_merkle.c:150-174)."""
+    if not is_pow2(piece_len) or piece_len < MERKLE_LEAF:
+        return False, ()
+    if len(data) == 0:
+        return True, ()                       # `if (n == 0) return 0;` (:155) with `*outn` 0 (:153)
+    e = _py_log2(piece_len // MERKLE_LEAF)
+    level = py_pad_pow2(py_merkle_leaves(data))
+    for _ in range(e):
+        level = py_merkle_fold(level)
+    np = ceil_div(len(data), piece_len)
+    p = _next_pow2(ceil_div(len(data), MERKLE_LEAF)) >> e      # `p >>= 1` L times (:161-164)
+    if np > p or np * 32 > cap:
+        return False, ()                      # `if (np > p || np * 32 > cap)` (:166)
+    return True, tuple(level[:np])            # `memcpy(out, lev, np * 32)` (:170)
+
+
+def py_piece_root(piece: bytes, e: int) -> bytes:
+    """One piece's subtree hash: `ntx_merkle_verify_piece_layer`'s recomputation (:89-105), a level of
+    exactly `2^L` slots -- a short piece is balanced against zero leaves, not folded shorter."""
+    level = py_merkle_leaves(piece)
+    target = 1 << e
+    if len(level) < target:
+        level = level + [MERKLE_ZEROS] * (target - len(level))
+    for _ in range(e):
+        level = py_merkle_fold(level)
+    return level[0]
+
+
+def py_verify_piece(layer: tuple, piece_len: int, index: int, piece: bytes) -> bool:
+    if not is_pow2(piece_len) or piece_len < MERKLE_LEAF:
+        return False
+    if index >= len(layer):
+        return False                          # `(size_t)piece_index * 32 + 32 > layer_nbytes` (:87)
+    e = _py_log2(piece_len // MERKLE_LEAF)
+    if ceil_div(len(piece), MERKLE_LEAF) > 1 << e:
+        return False                          # `if (n_leaf > target) return -1;` (:91)
+    return py_piece_root(piece, e) == layer[index]
+
+
+def py_root_from_layer(layer: tuple, piece_len: int, file_len: int) -> tuple:
+    """`('refused' | 'ub' | bytes)`: `ntx_merkle_root_from_layer` (:111-148) as the port answers it.
+    `ub` is the input the C has no answer for, so the driver does not ask."""
+    if not is_pow2(piece_len) or piece_len < MERKLE_LEAF:
+        return "refused"
+    if file_len == 0:
+        return MERKLE_ZEROS                   # :117-120
+    e = _py_log2(piece_len // MERKLE_LEAF)
+    target = _next_pow2(ceil_div(file_len, MERKLE_LEAF)) >> e
+    n_have, n_pieces = len(layer), ceil_div(file_len, piece_len)
+    if n_have > target or n_have > n_pieces:
+        return "refused"                      # :127
+    if target == 0:
+        return "ub"
+    if ceil_div(file_len, MERKLE_LEAF) > (1 << 32):
+        return "refused"
+    level = list(layer) + [py_zero_node(e)] * (target - n_have)
+    return py_merkle_root(level)
+
+
+def py_single_ok(piece_len: int, data: bytes, root: bytes) -> bool:
+    """`ntx_merkle_verify_piece_layer` with `layer == NULL` (:81-85): the guard at :79 first, then the
+    buffer's own root against the one handed in."""
+    if not is_pow2(piece_len) or piece_len < MERKLE_LEAF:
+        return False
+    return py_merkle_root(py_merkle_leaves(data)) == root
+
+
+def merkle_row(name: str, *, fill: int, body: int, tail: bytes = b"", piece_len: int,
+               cap: int = MERKLE_CAP, index: int = 0, piece_nbytes: int | None = None,
+               flip: bool = False, divergence: str = "") -> MerkleRow:
+    """One row, every field derived by the rules above from `fill`/`body`/`tail` alone: the C's answers
+    are compared against these by `agree_merkle`, never copied from."""
+    data = bytes([fill]) * (MERKLE_LEAF * body) + tail
+    ok, hashes = py_piece_layer(data, piece_len, cap)
+    layer = list(hashes)
+    if flip and index < len(layer):
+        layer[index] = bytes([layer[index][0] ^ 1]) + layer[index][1:]
+    nbytes = piece_len if piece_nbytes is None else piece_nbytes
+    off = index * piece_len
+    piece = data[off:off + nbytes]
+    root = py_merkle_root(py_merkle_leaves(data))
+    got = py_root_from_layer(tuple(layer), piece_len, len(data))
+    return MerkleRow(name=name, fill=fill, body=body, tail=tail, piece_len=piece_len, cap=cap,
+                     index=index, piece_nbytes=nbytes, root=root, layer=tuple(layer), layer_ok=ok,
+                     accept=py_verify_piece(tuple(layer), piece_len, index, piece),
+                     root_ok=(isinstance(got, bytes) and got == root),
+                     single=py_single_ok(piece_len, data, root),
+                     flip=flip, c_divergence=divergence)
+
+
+def merkle_rows() -> list:
+    """The matrix the plan names: 0, 1, 2, 3, 5, 16 and 17 leaves; a short last leaf and an empty
+    buffer; an index past the stored layer; a piece longer than `piece_len`; a `piece_len` the guard
+    refuses; a `cap` too small for the layer; and a flipped hash byte for every layer a row verifies
+    against. The 3- and 17-leaf rows are the ones the balance-only omission shows up in: their padded
+    levels have slots no stored hash covers (src/core/ntx_merkle.h:21-22)."""
+    rows = [
+        merkle_row("empty", fill=0x5a, body=0, piece_len=16384),
+        merkle_row("one-block", fill=0xa5, body=1, piece_len=16384),
+        # A file no longer than one block, asked at a two-block piece length: `np = 1` over a level of
+        # `next_pow2(1) >> 1 == 0` slots, so the layer refuses (:166) and the same `target` of 0 is what
+        # `ntx_merkle_root_from_layer` would fold -- `malloc(0)`, read 32 bytes of at :145.
+        merkle_row("one-block-one-piece-32768", fill=0xa5, body=1, piece_len=32768,
+                   divergence=MERKLE_ZERO_TARGET),
+        merkle_row("one-short-tail", fill=0xa5, body=1, tail=_merkle_tail("short", 300),
+                   piece_len=32768),
+        merkle_row("one-short-tail-flip", fill=0xa5, body=1, tail=_merkle_tail("short", 300),
+                   piece_len=32768, flip=True),
+        merkle_row("four-hundred-block-bytes", fill=0x3c, body=0,
+                   tail=_merkle_tail("tiny", 400), piece_len=16384),
+        merkle_row("two-blocks", fill=0x77, body=2, piece_len=16384),
+        merkle_row("two-blocks-i1", fill=0x77, body=2, piece_len=16384, index=1),
+        merkle_row("two-blocks-i1-flip", fill=0x77, body=2, piece_len=16384, index=1, flip=True),
+        # 3 leaves: the padded level is 4 wide and slot 3 covers only past-EOF data, so the stored
+        # string is 3 hashes (src/core/ntx_merkle.c:170 with np from :165) while the root folds 4.
+        merkle_row("three-leaves", fill=0xc3, body=2, tail=_merkle_tail("three", 7),
+                   piece_len=16384),
+        merkle_row("three-leaves-i1", fill=0xc3, body=2, tail=_merkle_tail("three", 7),
+                   piece_len=16384, index=1),
+        merkle_row("three-leaves-i2", fill=0xc3, body=2, tail=_merkle_tail("three", 7),
+                   piece_len=16384, index=2),
+        merkle_row("three-leaves-i2-flip", fill=0xc3, body=2, tail=_merkle_tail("three", 7),
+                   piece_len=16384, index=2, flip=True),
+        # 5 leaves at 32 KiB pieces: 3 stored hashes over a level of 4 slots.
+        merkle_row("five-leaves", fill=0xe9, body=4, tail=_merkle_tail("five", 500),
+                   piece_len=32768),
+        merkle_row("five-leaves-i1", fill=0xe9, body=4, tail=_merkle_tail("five", 500),
+                   piece_len=32768, index=1),
+        merkle_row("five-leaves-i2", fill=0xe9, body=4, tail=_merkle_tail("five", 500),
+                   piece_len=32768, index=2),
+        merkle_row("five-leaves-i2-flip", fill=0xe9, body=4, tail=_merkle_tail("five", 500),
+                   piece_len=32768, index=2, flip=True),
+        # 16 leaves, 4 pieces of 4: `np == p` exactly, the last row whose layer is complete.
+        merkle_row("sixteen-leaves", fill=0x1f, body=16, piece_len=65536),
+        merkle_row("sixteen-leaves-i1", fill=0x1f, body=16, piece_len=65536, index=1),
+        merkle_row("sixteen-leaves-i2", fill=0x1f, body=16, piece_len=65536, index=2),
+        merkle_row("sixteen-leaves-i3", fill=0x1f, body=16, piece_len=65536, index=3),
+        merkle_row("sixteen-leaves-i3-flip", fill=0x1f, body=16, piece_len=65536, index=3,
+                   flip=True),
+        # 17 leaves: one block over, so the level doubles to 32, the level above it holds 8 slots at
+        # L=2, and 5 of the 8 are stored.
+        merkle_row("seventeen-leaves", fill=0x1f, body=16, tail=b"\x01", piece_len=65536),
+        merkle_row("seventeen-leaves-i4", fill=0x1f, body=16, tail=b"\x01", piece_len=65536,
+                   index=4),
+        merkle_row("seventeen-leaves-i4-flip", fill=0x1f, body=16, tail=b"\x01", piece_len=65536,
+                   index=4, flip=True),
+        # the refusals
+        merkle_row("index-past-layer", fill=0x77, body=2, piece_len=16384, index=7),
+        merkle_row("piece-longer-than-piece-len", fill=0x77, body=2, piece_len=16384,
+                   piece_nbytes=32768),
+        merkle_row("piece-len-not-pow2", fill=0xa5, body=1, piece_len=24576),
+        merkle_row("piece-len-below-leaf", fill=0xa5, body=1, piece_len=8192),
+        merkle_row("cap-too-small", fill=0x77, body=2, piece_len=16384, cap=32),
+        merkle_row("target-zero", fill=0x11, body=0, tail=b"\x7f", piece_len=32768,
+                   divergence=MERKLE_ZERO_TARGET),
+    ]
+    return rows
+
+
+# --- the compiled C, asked ---------------------------------------------------
+
+MERKLE_DRIVER_C = r"""
+/* Written by gen_vectors.py into a throwaway file; src/ is read-only.
+ *
+ * One row per stdin line: `<data-hex> <piece_len> <cap> <index> <piece_nbytes> <flip>`. Every printed
+ * field is a function's answer, never this file's: ntx_merkle_root_from_file_buf
+ * (src/core/ntx_merkle.c:56) for the `pieces root`, ntx_merkle_file_layer (:150) for the stored
+ * layer, ntx_merkle_verify_piece_layer (:75) on its `layer != NULL` path (:87-108) for `accept`,
+ * ntx_merkle_root_from_layer (:111) for `root_ok`, and that last function's `layer == NULL` arm
+ * (:81-85) for `single` -- which is what rattle/crates/ntx_merkle/src/lib.rt ports as
+ * `verify_single_piece`, the check a single-piece file is verified with
+ * (src/core/ntx_merkle.h:36-37 "the file has a single piece (len <= piece_len); piece_data must be
+ * the whole file").
+ *
+ * `accept` is never handed NULL for a layer: a Rattle `Vec` has no null, and the port's `[]` is this
+ * buffer with `layer_nbytes` 0, which `if ((size_t)piece_index * 32 + 32 > layer_nbytes)` (:87)
+ * refuses the same way. A refused layer therefore prints `-` and is passed on as zero bytes.
+ *
+ * Two things this file decides, both about whether to ask and never about what the answer is:
+ *   - an empty buffer is passed with a valid pointer, and its hex column is `-` (a leading space would
+ *     make the row unparseable; `unhex` reads `-` as no bytes). `if (!data) return -1;` (:62, :156) is
+ *     a null check, not a statement about empty files; the empty answers are
+ *     `if (n == 0) return 0;` (:155) and `if (n == 0) { memset(root, 0, 32); return 0; }` (:58-60),
+ *     and both want a pointer.
+ *   - ntx_merkle_root_from_layer is not asked when its `target` is 0: :127 admits a 0-hash layer to
+ *     `malloc(target * 32)` (:128) and `memcpy(root, lev, 32);` (:145) reads 32 bytes of it, so the
+ *     value would depend on the heap. Such a row prints `ub`, and the port returns None. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#include "__ROOT__/src/core/ntx_merkle.c"
+#include "__ROOT__/src/crypto/ntx_sha256.c"
+
+#define ROW 1048576
+
+static void put_hex(const unsigned char *p, size_t n) {
+    for (size_t i = 0; i < n; i++) printf("%02x", p[i]);
+}
+
+static size_t unhex(const char *s, unsigned char *out, size_t cap) {
+    size_t n = 0;
+    for (size_t i = 0; s[i] && s[i + 1]; i += 2) {
+        if (n >= cap) return (size_t)-1;
+        unsigned v;
+        if (sscanf(s + i, "%2x", &v) != 1) return (size_t)-1;
+        out[n++] = (unsigned char)v;
+    }
+    return n;
+}
+
+static unsigned char data[ROW];
+static unsigned char out[ROW];
+static char hx[2 * ROW + 2];
+
+int main(void) {
+    char *line = NULL;
+    size_t lcap = 0;
+    ssize_t len;
+    while ((len = getline(&line, &lcap, stdin)) != -1) {
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        unsigned long ps = 0, capv = 0, idx = 0, pnb = 0;
+        int flip = 0;
+        hx[0] = 0;
+        if (sscanf(line, "%2100000s %lu %lu %lu %lu %d", hx, &ps, &capv, &idx, &pnb, &flip) != 6) {
+            printf("reject\tparse\n");
+            continue;
+        }
+        size_t n = unhex(hx, data, sizeof data);
+        if (n == (size_t)-1) { printf("reject\thex\n"); continue; }
+        const unsigned char *dp = n ? data : (const unsigned char *)"x";
+
+        printf("ok\t");
+        uint8_t root[32];
+        if (ntx_merkle_root_from_file_buf(dp, n, root) != 0) {
+            printf("-\t");
+        } else {
+            put_hex(root, 32);
+            printf("\t");
+        }
+
+        size_t outn = 0;
+        size_t cap = capv > sizeof out ? sizeof out : capv;
+        int lrc = ntx_merkle_file_layer(dp, n, (uint32_t)ps, out, cap, &outn);
+        if (lrc != 0) outn = 0;
+        /* the byte :106 compares, flipped before anything is printed or asked: the row's layer and the
+         * layer the verifier sees are the same bytes. */
+        if (flip && (size_t)idx * 32 < outn) out[(size_t)idx * 32] ^= 1;
+        if (outn == 0 && lrc != 0) {
+            printf("-\t");
+        } else {
+            for (size_t i = 0; i < outn / 32; i++) put_hex(out + i * 32, 32);
+            printf("\t");
+        }
+
+        size_t off = (size_t)idx * ps;
+        const unsigned char *piece = off < n ? data + off : dp;
+        size_t avail = off < n ? n - off : 0;
+        size_t pn = pnb < avail ? pnb : avail;
+        int vrc = ntx_merkle_verify_piece_layer(root, out, outn, (uint32_t)ps, (uint32_t)idx,
+                                                piece, (uint32_t)pn);
+        printf("%d\t", vrc == 0 ? 1 : 0);
+
+        int asked = 0;
+        if (ps != 0 && ntx_pow2((uint32_t)ps) && ps >= NTX_MERKLE_LEAF) {
+            int ub = 0;
+            if (n > 0) {
+                /* :127 to :145 only; `if (file_len == 0)` (:117) answers before any of them. */
+                size_t target = ntx_next_pow2((n + NTX_MERKLE_LEAF - 1) / NTX_MERKLE_LEAF)
+                                / (ps / NTX_MERKLE_LEAF);
+                ub = target == 0;
+            }
+            if (ub) {
+                printf("ub\t");
+            } else {
+                uint8_t r2[32];
+                if (ntx_merkle_root_from_layer(out, outn, (uint32_t)ps, (uint64_t)n, r2) != 0) {
+                    printf("-\t");
+                } else {
+                    put_hex(r2, 32);
+                    printf("\t");
+                }
+            }
+            asked = 1;
+        }
+        if (!asked) printf("-\t");
+
+        int src = ntx_merkle_verify_piece_layer(root, NULL, 0, (uint32_t)ps, 0, dp, (uint32_t)n);
+        printf("%d\n", src == 0 ? 1 : 0);
+    }
+    free(line);
+    return 0;
+}
+"""
+
+# `ntx_pow2` and `ntx_next_pow2` are static in ntx_merkle.c, so including the .c is what lets the
+# probe use them -- only to decide which rows ntx_merkle_root_from_layer can be reached at all (its own
+# first clause is the same guard at src/core/ntx_merkle.c:115), never to answer a row.
+
+
+def cc_merkle(rows: list) -> list:
+    """Compile the probe against the read-only sources and ask every row, one answer per row in order."""
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if not cc:
+        sys.exit("error: no C compiler found for the merkle probe")
+    scratch = Path(tempfile.mkdtemp(prefix=".fex-kat-", dir=REPO_ROOT / "rattle"))
+    try:
+        src = scratch / "driver.c"
+        src.write_text(MERKLE_DRIVER_C.replace("__ROOT__", str(REPO_ROOT)), encoding="utf-8")
+        exe = scratch / "driver"
+        cmd = [cc, "-O1", "-std=gnu11",
+               "-I", str(REPO_ROOT / "src" / "crypto"), "-I", str(REPO_ROOT / "src" / "core"),
+               str(src), "-o", str(exe)]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            sys.exit(f"error: merkle probe compile failed:\n{proc.stdout}{proc.stderr}")
+        stdin = "".join(f"{r.data.hex() or '-'} {r.piece_len} {r.cap} {r.index} {r.piece_nbytes} "
+                        f"{1 if r.flip else 0}\n" for r in rows)
+        run = subprocess.run([str(exe)], input=stdin, capture_output=True, text=True)
+        if run.returncode != 0:
+            sys.exit(f"error: merkle probe failed: {run.stderr}")
+        lines = run.stdout.splitlines()
+        if len(lines) != len(rows):
+            sys.exit(f"error: the probe answered {len(lines)} rows for {len(rows)}")
+        return lines
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def agree_merkle(row: MerkleRow, c_line: str) -> None:
+    """The two opinions on one row -- the rules above and the compiled C -- or the tool stops with the
+    row, both answers and every field that disagrees. A row the C answers differently has to carry the
+    reason, and a row that carries a reason the C no longer supports is an error too: a stale label is
+    as misleading as a missing one."""
+    parts = c_line.split("\t")
+    if parts[0] != "ok" or len(parts) != 6:
+        sys.exit(f"error: {row.name}: the probe said {c_line!r}, not six fields")
+    c_root, c_layer, c_accept, c_from, c_single = parts[1:]
+    said = []
+
+    if c_root == "-":
+        said.append(f"root: the C refuses, the rules give {row.root.hex()}")
+    elif bytes.fromhex(c_root) != row.root:
+        said.append(f"root: the C says {c_root}, the rules give {row.root.hex()}")
+
+    honest = "".join(h.hex() for h in row.layer)
+    if c_layer == "-":
+        if row.layer_ok:
+            said.append("layer: the C refuses, the rules accept "
+                        f"{sum(len(h) for h in row.layer)} bytes")
+    elif not row.layer_ok:
+        said.append(f"layer: the C accepts {c_layer}, the rules refuse")
+    elif c_layer != honest:
+        said.append(f"layer: the C says {c_layer}, the rules give {honest}")
+
+    if (c_accept == "1") != row.accept:
+        said.append(f"verify: the C says {c_accept}, the rules say {int(row.accept)}")
+
+    got = py_root_from_layer(row.layer, row.piece_len, len(row.data))
+    if got == "ub":
+        if c_from != "ub":
+            said.append(f"root_from_layer: the probe says {c_from!r} for the input the C reads"
+                        f" outside its malloc, so the row must not be asked")
+        else:
+            said.append("root_from_layer: the probe did not ask -- target is 0, so the C's answer is a"
+                        " read outside malloc(target * 32) (src/core/ntx_merkle.c:128, :145) -- and the"
+                        " rules answer None, which is a different thing to be told")
+    elif c_from == "ub":
+        said.append("root_from_layer: the probe refused to ask (target 0) where the rules answer")
+    elif c_from == "-":
+        if isinstance(got, bytes):
+            said.append(f"root_from_layer: the C refuses, the rules give {got.hex()}")
+    elif not isinstance(got, bytes):
+        said.append(f"root_from_layer: the C says {c_from}, the rules refuse")
+    elif bytes.fromhex(c_from) != got:
+        said.append(f"root_from_layer: the C says {c_from}, the rules give {got.hex()}")
+
+    if (c_single == "1") != row.single:
+        said.append(f"single: the C says {c_single}, the rules say {int(row.single)}")
+
+    if said and not row.c_divergence:
+        sys.exit(f"error: {row.name}: the C disagrees and the row explains nothing\n  "
+                 + "\n  ".join(said) + f"\n  row {row}")
+    if not said and row.c_divergence:
+        sys.exit(f"error: {row.name}: labelled a C divergence ({row.c_divergence!r}) and yet the C now"
+                 f" agrees with the rules on every field")
+
+
+def merkle_case(row: MerkleRow) -> tuple:
+    def flag(b: bool) -> str:
+        return "true" if b else "false"
+    layer = ", ".join(byte_literal(h, "        ") for h in row.layer)
+    body = (
+        "MerkleKat {\n"
+        f"        name: {byte_literal(row.name.encode(), '        ')},\n"
+        f"        fill: 0x{row.fill:02x}u8,\n"
+        f"        body: {row.body},\n"
+        f"        tail: {byte_literal(row.tail, '        ')},\n"
+        f"        piece_len: {row.piece_len}u32,\n"
+        f"        cap: {row.cap},\n"
+        f"        index: {row.index},\n"
+        f"        piece_nbytes: {row.piece_nbytes},\n"
+        f"        root: {byte_literal(row.root, '        ')},\n"
+        f"        layer: &[{layer}],\n"
+        f"        layer_ok: {flag(row.layer_ok)},\n"
+        f"        accept: {flag(row.accept)},\n"
+        f"        root_ok: {flag(row.root_ok)},\n"
+        f"        single: {flag(row.single)},\n"
+        f"        flip: {flag(row.flip)},\n"
+        f"        c_divergence: {byte_literal(row.c_divergence.encode(), '        ')},\n"
+        "    }"
+    )
+    return row.name, body
+
+
+def extract_merkle(repo: Path) -> tuple:
+    rows = merkle_rows()
+    blk = Block(MERKLE_STRUCT, "MerkleKat", "MERKLE_KATS", [merkle_case(r) for r in rows])
+    return ([blk],
+            ["src/core/ntx_merkle.c", "src/core/ntx_merkle.h", "src/crypto/ntx_sha256.c",
+             "test/vectors/bep52/*/manifest.txt"],
+            ["every field is what one function of src/core/ntx_merkle.c answers, taken through the",
+             "probe in this tool: root is ntx_merkle_root_from_file_buf (:56), layer is",
+             "ntx_merkle_file_layer (:150), accept is ntx_merkle_verify_piece_layer on its",
+             "layer != NULL path (:87-108), root_ok is ntx_merkle_root_from_layer (:111) and single",
+             "is that function's layer == NULL arm (:81-85).",
+             "a row's bytes are `fill` repeated `body` whole 16 KiB blocks then `tail`, so the long",
+             "ones are the REPEAT form and the last block is short and not the fill: the leaf of",
+             "src/core/ntx_merkle.c:47-48 with a length the caller cut, not a padded one.",
+             "a flip row carries the honest layer with layer[index][0] ^ 1, the byte :106 compares.",
+             "the four test/vectors/bep52 fixtures are asked of the same probe here, against their",
+             "manifest.txt roots and layers, so a row and a fixture cannot disagree about a tree."])
+
+
+# --- --check -----------------------------------------------------------------
+
+MERKLE_KAT_RE = re.compile(r"\n    MerkleKat \{(.*?)\n    \}", re.S)
+
+
+def merkle_rows_from_rt(text: str) -> list:
+    """Every row of a generated `merkle.rt`, back as a record: the check compares the whole file
+    field by field, so a hand-edit or a drifted literal cannot survive it."""
+    out = []
+    for m in MERKLE_KAT_RE.finditer(text):
+        body = m.group(1)
+
+        def field(name: str) -> bytes:
+            f = re.search(rf"{name}: &\[(.*?)\],(?:\n|\Z)", body, re.S)
+            if not f:
+                sys.exit(f"error: no {name} in a MerkleKat")
+            return rt_bytes(f.group(1))
+
+        def number(name: str) -> int:
+            # `piece_len` is a `u32` field, so the emitted row carries the type suffix the `usize` fields
+            # do not: `piece_len: 16384u32,`. Read the digits either way.
+            f = re.search(rf"{name}: (\d+)(?:u8|u16|u32|u64|usize)?,\n", body)
+            if not f:
+                sys.exit(f"error: no {name} in a MerkleKat")
+            return int(f.group(1))
+
+        def flag(name: str) -> bool:
+            f = re.search(rf"{name}: (true|false),\n", body)
+            if not f:
+                sys.exit(f"error: no {name} in a MerkleKat")
+            return f.group(1) == "true"
+
+        lay = re.search(r"layer: &\[(.*?)\],\n        layer_ok", body, re.S)
+        if not lay:
+            sys.exit("error: no layer list in a MerkleKat")
+        hashes = tuple(rt_bytes(i) for i in re.findall(r"&\[(.*?)\]", lay.group(1), re.S))
+        fill = re.search(r"fill: 0x([0-9a-f]{2})u8,\n", body)
+        if not fill:
+            sys.exit("error: no fill in a MerkleKat")
+        out.append((field("name"), int(fill.group(1), 16), number("body"), field("tail"),
+                    number("piece_len"), number("cap"), number("index"), number("piece_nbytes"),
+                    field("root"), hashes, flag("layer_ok"), flag("accept"), flag("root_ok"),
+                    flag("single"), flag("flip"), field("c_divergence")))
+    if not out:
+        sys.exit("error: no MerkleKat entries in the generated file")
+    return out
+
+
+MERKLE_FILE_RE = re.compile(
+    r"^file: idx=(?P<idx>\d+) fp=\d+ np=(?P<np>\d+) len=(?P<len>\d+) root=(?P<root>[0-9a-f]+)"
+    r" path=(?P<path>\S+)\s*$", re.M)
+MERKLE_LAYER_RE = re.compile(r"^layer: idx=(?P<idx>\d+) (?P<hex>[0-9a-f]+)\s*$", re.M)
+
+
+def check_merkle(repo: Path, rt: Path) -> int:
+    """Ask the probe again and compare the whole generated file to the one on disk: a root, a layer, a
+    verdict or a label that has drifted cannot survive the byte-for-byte comparison. Then ask the same
+    probe for the four bep52 fixtures' files and compare with their manifests -- the fixtures are the
+    only bytes in the tree whose roots `test/` recorded, so they are where the probe is checked
+    against something other than itself."""
+    if not rt.is_file():
+        sys.exit(f"error: {rt} missing — run without --check first")
+    text = rt.read_text(encoding="utf-8")
+    rows = merkle_rows()
+    lines = cc_merkle(rows)
+    for row, line in zip(rows, lines):
+        agree_merkle(row, line)
+
+    fails = 0
+    again = emit("merkle", [Block(MERKLE_STRUCT, "MerkleKat", "MERKLE_KATS",
+                                  [merkle_case(r) for r in rows])],
+                 extract_merkle(repo)[1], extract_merkle(repo)[2])
+    if again != text:
+        fails += 1
+        a, b = again.splitlines(), text.splitlines()
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y:
+                print(f"FAIL {rt.name} line {i + 1}:\n  on disk  {y}\n  expected {x}")
+                break
+        if len(a) != len(b):
+            print(f"FAIL {rt.name} has {len(b)} lines, re-deriving gives {len(a)}")
+
+    read = merkle_rows_from_rt(text)
+    if len(read) != len(rows):
+        sys.exit(f"error: {rt.name} has {len(read)} rows, this tool derives {len(rows)}")
+    for row, got in zip(rows, read):
+        (name, fill, body, tail, ps, cap, index, pnb, root, layer, layer_ok, accept, root_ok,
+         single, flip, divergence) = got
+        if (name.decode(), fill, body, tail) != (row.name, row.fill, row.body, row.tail):
+            fails += 1
+            print(f"FAIL {row.name}: the file's bytes are {fill:#x} x {body} blocks + {tail.hex()}")
+        if (ps, cap, index, pnb, flip) != (row.piece_len, row.cap, row.index, row.piece_nbytes,
+                                           row.flip):
+            fails += 1
+            print(f"FAIL {row.name}: the shape (piece_len, cap, index, piece_nbytes, flip) drifted")
+        if root != row.root or layer != row.layer or layer_ok != row.layer_ok:
+            fails += 1
+            print(f"FAIL {row.name}: root or layer drifted")
+        if (accept, root_ok, single) != (row.accept, row.root_ok, row.single):
+            fails += 1
+            print(f"FAIL {row.name}: a verdict drifted")
+        if divergence.decode() != row.c_divergence:
+            fails += 1
+            print(f"FAIL {row.name}: the file's divergence label is {divergence!r}, this tool says"
+                  f" {row.c_divergence!r}")
+
+    # The fixtures: `test/vectors/bep52/*/manifest.txt` records, per file, the root the tree was built
+    # from and the stored layer string. Those are ntx's own answers, so this is the probe being
+    # checked against the implementation's own test tree.
+    asks = []
+    for fx in ("single_16k", "multi_v2", "hybrid_ok", "hybrid_bad_order"):
+        d = repo / "test" / "vectors" / "bep52" / fx
+        manifest = (d / "manifest.txt").read_text(encoding="utf-8")
+        ps = int(re.search(r"^piece_len: (\d+)$", manifest, re.M).group(1))
+        layers = {int(m.group("idx")): bytes.fromhex(m.group("hex"))
+                  for m in MERKLE_LAYER_RE.finditer(manifest)}
+        for m in MERKLE_FILE_RE.finditer(manifest):
+            data = (d / m.group("path")).read_bytes()
+            if len(data) != int(m.group("len")):
+                fails += 1
+                print(f"FAIL {fx}/{m.group('path')}: {len(data)} bytes, the manifest says"
+                      f" {m.group('len')}")
+            asks.append((merkle_row(f"fixture/{fx}/{m.group('path')}", fill=0, body=0, tail=data,
+                                    piece_len=ps),
+                         bytes.fromhex(m.group("root")),
+                         layers.get(int(m.group("idx")))))
+    probe = cc_merkle([r for r, _, _ in asks])
+    for (row, want_root, want_layer), line in zip(asks, probe):
+        parts = line.split("\t")
+        if len(parts) != 6 or parts[0] != "ok":
+            fails += 1
+            print(f"FAIL {row.name}: the probe said {line!r}")
+            continue
+        c_root = None if parts[1] == "-" else bytes.fromhex(parts[1])
+        c_layer = None if parts[2] == "-" else bytes.fromhex(parts[2])
+        if c_root != want_root:
+            fails += 1
+            got = "-" if c_root is None else c_root.hex()
+            print(f"FAIL {row.name}: the probe's root is {got}, the manifest says"
+                  f" {want_root.hex()}")
+        if c_layer != want_layer:
+            fails += 1
+            got = "-" if c_layer is None else c_layer.hex()
+            want = "-" if want_layer is None else want_layer.hex()
+            print(f"FAIL {row.name}: the probe's layer is {got}, the manifest says {want}")
+        # the same answer from the rules the rows are derived by: a fixture the rules disagree with
+        # is a fixture this crate's `file_piece_layer` cannot produce, which is what Task 11 needs to
+        # know before it puts those strings in a torrent.
+        ok, hashes = py_piece_layer(row.data, row.piece_len, row.cap)
+        if (b"".join(hashes) if ok else None) != want_layer:
+            fails += 1
+            print(f"FAIL {row.name}: the rules say {'refused' if not ok else repr(hashes)[:60]},"
+                  f" the manifest says {'refused' if want_layer is None else want_layer.hex()[:60]}")
+        if py_merkle_root(py_merkle_leaves(row.data)) != want_root:
+            fails += 1
+            print(f"FAIL {row.name}: the rules' root is"
+                  f" {py_merkle_root(py_merkle_leaves(row.data)).hex()}, the manifest says"
+                  f" {want_root.hex()}")
+
+    print(f"{len(rows)} rows, {fails} failure(s)")
+    return 1 if fails else 0
+
 FAMILIES: dict[str, Callable[[Path], Any]] = {
     "sha1": extract_sha1,
     "sha256": extract_sha256,
@@ -6209,7 +6932,8 @@ FAMILIES: dict[str, Callable[[Path], Any]] = {
     "bencode": extract_bencode,
     "magnet": extract_magnet,
     "torrent": extract_torrent,
-    # Tasks 10-14 add:
+    "merkle": extract_merkle,
+    # Tasks 11-14 add:
     # bep52, ... — one function + one entry here, see EXTENSION POINT.
 }
 
@@ -6298,6 +7022,7 @@ CHECKS: dict[str, Callable[[Path, Path], int]] = {
     "bencode": check_bencode,
     "magnet": check_magnet,
     "torrent": check_torrent,
+    "merkle": check_merkle,
 }
 
 # --- main -------------------------------------------------------------------

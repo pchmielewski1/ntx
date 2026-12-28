@@ -34,7 +34,10 @@ import pathlib
 import re
 import sys
 
-COORD = r"([A-Za-z0-9_./-]+\.(?:rt|antt|c|h|hpp)):(\d+)(?:-(\d+))?"
+# `py` is in the extension set for the one kind of claim a C coordinate cannot carry: which row the
+# vector generator built, and what it wrote into it (`crates/ntx_merkle/src/tests.rt` cites
+# `tools/gen_vectors.py` for a flip row's tampered byte). Nothing else in `crates/` cites a `.py`.
+COORD = r"([A-Za-z0-9_./-]+\.(?:rt|antt|c|h|hpp|py)):(\d+)(?:-(\d+))?"
 CITE = re.compile(COORD)
 OPENQ = "`\x22\u201c\u201d\u2032\u00b4"
 # The quotation must follow the coordinate with at most a separator between: `, "..."` or `: "..."`.
