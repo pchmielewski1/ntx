@@ -5515,7 +5515,7 @@ def _v1_torrent(name, ps, pieces, *, length=None, files=None, private=None, meta
         info_rows.append((b"meta version", bi(meta_version)))
     if extra:
         info_rows.extend(extra)
-    return _torrent(bd(*info_rows), None, announce, url_list_v, unsorted)
+    return _torrent(bd(*_v1_info_rows(info_rows, unsorted)), None, announce, url_list_v, unsorted)
 
 
 def _np_bytes(total: int, ps: int) -> bytes:
@@ -5599,11 +5599,11 @@ def torrent_rows(repo: Path) -> list[TorrentRow]:
     #                                       # tests the rule it names and not the hash-count check
     add("v1-ok",
         _v1_torrent(b"test", PS, ok_pieces, length=bi(100000)),
-        "test/t_torrent.c:37-40 baseline info dict")
+        "test/t_torrent.c:49-52, \"d12:piece lengthi%ue6:pieces%u:\" the driver's info dict")
     add("v1-unsorted-keys",
         _v1_torrent(b"test", PS, ok_pieces, length=bi(100000), unsorted=True),
-        "test/t_torrent.c:37 the driver's own unsorted key order -- plan Review Focus 7: the parse"
-        " accepts it, dict_sorted refuses it, validate is neither")
+        "test/t_torrent.c:49-52, \"6:lengthi%llue4:name4:teste\" the driver's unsorted key order"
+        " -- plan Review Focus 7: the parse accepts it, dict_sorted refuses it, validate is neither")
     add("v1-few-hashes",
         _v1_torrent(b"few", PS, bb(b"\x5a" * 20), length=bi(100000)),
         "test/t_torrent_hostile.c:64 too-few-piece-hashes-rejected")
@@ -7244,6 +7244,24 @@ CHECKS: dict[str, Callable[[Path, Path], int]] = {
 }
 
 # --- main -------------------------------------------------------------------
+
+def _v1_info_rows(info_rows: list[tuple], unsorted: bool) -> list[tuple]:
+    """The v1 info dictionary's rows in the order the row that asks for an unsorted one is written.
+
+    `unsorted` used to reach only `_torrent`, and the top dictionary `_torrent` builds holds the single
+    `info` key, so a row asking for unsorted keys got back exactly BEP 3's canonical bytes: the flag
+    reordered nothing, and the row's own comment promised `test/t_torrent.c:49-52, "d12:piece lengthi%ue6:pieces%u:"`
+    -- the driver's `piece length`, `pieces`, `length`, `name`, which two snprintf's write in that order.
+    Leading with those two keys is what makes that comment true; every other row keeps its order.
+
+    It sits down here rather than beside `_v1_torrent` because `crates/ntx_merkle/src/tests.rt` cites
+    this file by line number, and a line added above those cites moves them out from under them.
+    """
+    if not unsorted:
+        return info_rows
+    head = (b"piece length", b"pieces")
+    return ([r for r in info_rows if r[0] in head]
+            + [r for r in info_rows if r[0] not in head])
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Extract C KAT vectors into Rattle source.")

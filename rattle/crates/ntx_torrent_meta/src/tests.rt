@@ -113,7 +113,13 @@ fn every_field_of_every_row() {
 /// vacuous and a silent edit to `testdata/torrent.rt` cannot pass.
 #[test]
 fn the_c_divergences_are_the_labelled_rows() {
-    assert!(TORRENT_KATS.len() == 95);
+    // 96, the number of rows the torrent family's `add` calls in `rattle/tools/gen_vectors.py` make,
+    // which `--check torrent` prints next to its failure count. The table closes it from both ends: 79
+    // rows carry `c_divergence: &[]` and 17 do not, and the assert below is what pins the 17, so this
+    // one has no slack against that. It moves only when the generator gains or loses an `add` -- a row
+    // silently appearing in, or dropping out of, `testdata/torrent.rt` breaks one of the two and the
+    // suite stops, which is why the number is pinned instead of counted.
+    assert!(TORRENT_KATS.len() == 96);
     // The count is kept as the rows themselves rather than an `i32` counter. `labelled += 1` owes a
     // `labelled + 1 <= i32::MAX` that only the table's own row count can answer, and the theorem action that
     // checks this file cannot name `TORRENT_KATS` to say what that count is (the note in
