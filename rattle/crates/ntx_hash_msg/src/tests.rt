@@ -1,0 +1,654 @@
+//! Behaviour gate for the BEP 52 codec: the C's own corpus, `test/vectors/bep52/`, row by row.
+//!
+//! Each `BIN_*` below is the `.bin` file's bytes and each expected field is the `.meta.json`
+//! sidecar's, transcribed from the files themselves (the `hashmsg` `gen_vectors.py` family is the
+//! second round's; until it exists these literals are the KAT, checked against the sidecars by the
+//! crate's commit report). The bars are `test/t_hash_msg.c`'s own:
+//! `test/t_hash_msg.c:131, "    expect(t, w == n && (size_t)tb == n && memcmp(out, bin, n) == 0);"` -- the builder
+//! reproduces the frame byte for byte -- `test/t_hash_msg.c:137, "    expect(t, ntx_hash_req_write(pl, sizeof pl, &r) == NTX_HASH_REQ_PAYLOAD &&"`
+//! for the payload, and `test/t_hash_msg.c:144, "    expect(t, ntx_hash_req_constraints_ok(&r) == (want ? 1 : 0));"` with `want`
+//! from the sidecar's `legality`.
+
+use crate::{
+    HashReq, constraints_ok, hashes_parse, hashes_payload_len, hashes_write, msg_build_hashes,
+    msg_build_reject, msg_build_request, msg_parse_hashes, msg_parse_reject, msg_parse_request,
+    req_parse, req_write,
+};
+
+/// `fields.pieces_root`, identical in all six sidecars:
+/// `5cc423c5830b77242ff1d3ff10a50f59de7ba44584eda92579df2527e15b4814`.
+const PR: [u8; 32] = [
+    0x5c, 0xc4, 0x23, 0xc5, 0x83, 0x0b, 0x77, 0x24, 0x2f, 0xf1, 0xd3, 0xff, 0x10, 0xa5, 0x0f, 0x59,
+    0xde, 0x7b, 0xa4, 0x45, 0x84, 0xed, 0xa9, 0x25, 0x79, 0xdf, 0x25, 0x27, 0xe1, 0x5b, 0x48, 0x14,
+];
+
+/// `hash_request_leaf.bin`, 53 bytes, transcribed from the corpus file itself:
+/// `test/vectors/bep52/hash_request_leaf.bin`.
+const BIN_LEAF: &[u8] = &[
+        0x00u8, 0x00u8, 0x00u8, 0x31u8, 0x15u8, 0x5cu8, 0xc4u8, 0x23u8, 0xc5u8, 0x83u8, 0x0bu8, 0x77u8,
+        0x24u8, 0x2fu8, 0xf1u8, 0xd3u8, 0xffu8, 0x10u8, 0xa5u8, 0x0fu8, 0x59u8, 0xdeu8, 0x7bu8, 0xa4u8,
+        0x45u8, 0x84u8, 0xedu8, 0xa9u8, 0x25u8, 0x79u8, 0xdfu8, 0x25u8, 0x27u8, 0xe1u8, 0x5bu8, 0x48u8,
+        0x14u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+];
+
+/// `hash_request_piece_layer.bin`, 53 bytes, transcribed from the corpus file itself:
+/// `test/vectors/bep52/hash_request_piece_layer.bin`.
+const BIN_PIECE_LAYER: &[u8] = &[
+        0x00u8, 0x00u8, 0x00u8, 0x31u8, 0x15u8, 0x5cu8, 0xc4u8, 0x23u8, 0xc5u8, 0x83u8, 0x0bu8, 0x77u8,
+        0x24u8, 0x2fu8, 0xf1u8, 0xd3u8, 0xffu8, 0x10u8, 0xa5u8, 0x0fu8, 0x59u8, 0xdeu8, 0x7bu8, 0xa4u8,
+        0x45u8, 0x84u8, 0xedu8, 0xa9u8, 0x25u8, 0x79u8, 0xdfu8, 0x25u8, 0x27u8, 0xe1u8, 0x5bu8, 0x48u8,
+        0x14u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x02u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+];
+
+/// `hash_request_illegal_length.bin`, 53 bytes, transcribed from the corpus file itself:
+/// `test/vectors/bep52/hash_request_illegal_length.bin`.
+const BIN_ILLEGAL_LENGTH: &[u8] = &[
+        0x00u8, 0x00u8, 0x00u8, 0x31u8, 0x15u8, 0x5cu8, 0xc4u8, 0x23u8, 0xc5u8, 0x83u8, 0x0bu8, 0x77u8,
+        0x24u8, 0x2fu8, 0xf1u8, 0xd3u8, 0xffu8, 0x10u8, 0xa5u8, 0x0fu8, 0x59u8, 0xdeu8, 0x7bu8, 0xa4u8,
+        0x45u8, 0x84u8, 0xedu8, 0xa9u8, 0x25u8, 0x79u8, 0xdfu8, 0x25u8, 0x27u8, 0xe1u8, 0x5bu8, 0x48u8,
+        0x14u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+];
+
+/// `hash_request_illegal_index.bin`, 53 bytes, transcribed from the corpus file itself:
+/// `test/vectors/bep52/hash_request_illegal_index.bin`.
+const BIN_ILLEGAL_INDEX: &[u8] = &[
+        0x00u8, 0x00u8, 0x00u8, 0x31u8, 0x15u8, 0x5cu8, 0xc4u8, 0x23u8, 0xc5u8, 0x83u8, 0x0bu8, 0x77u8,
+        0x24u8, 0x2fu8, 0xf1u8, 0xd3u8, 0xffu8, 0x10u8, 0xa5u8, 0x0fu8, 0x59u8, 0xdeu8, 0x7bu8, 0xa4u8,
+        0x45u8, 0x84u8, 0xedu8, 0xa9u8, 0x25u8, 0x79u8, 0xdfu8, 0x25u8, 0x27u8, 0xe1u8, 0x5bu8, 0x48u8,
+        0x14u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x00u8, 0x00u8,
+        0x02u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+];
+
+/// `hash_reject.bin`, 53 bytes, transcribed from the corpus file itself:
+/// `test/vectors/bep52/hash_reject.bin`.
+const BIN_REJECT: &[u8] = &[
+        0x00u8, 0x00u8, 0x00u8, 0x31u8, 0x17u8, 0x5cu8, 0xc4u8, 0x23u8, 0xc5u8, 0x83u8, 0x0bu8, 0x77u8,
+        0x24u8, 0x2fu8, 0xf1u8, 0xd3u8, 0xffu8, 0x10u8, 0xa5u8, 0x0fu8, 0x59u8, 0xdeu8, 0x7bu8, 0xa4u8,
+        0x45u8, 0x84u8, 0xedu8, 0xa9u8, 0x25u8, 0x79u8, 0xdfu8, 0x25u8, 0x27u8, 0xe1u8, 0x5bu8, 0x48u8,
+        0x14u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+];
+
+/// `hashes_omitted_proof_layers.bin`, 245 bytes, transcribed from the corpus file itself:
+/// `test/vectors/bep52/hashes_omitted_proof_layers.bin`.
+const BIN_HASHES: &[u8] = &[
+        0x00u8, 0x00u8, 0x00u8, 0xf1u8, 0x16u8, 0x5cu8, 0xc4u8, 0x23u8, 0xc5u8, 0x83u8, 0x0bu8, 0x77u8,
+        0x24u8, 0x2fu8, 0xf1u8, 0xd3u8, 0xffu8, 0x10u8, 0xa5u8, 0x0fu8, 0x59u8, 0xdeu8, 0x7bu8, 0xa4u8,
+        0x45u8, 0x84u8, 0xedu8, 0xa9u8, 0x25u8, 0x79u8, 0xdfu8, 0x25u8, 0x27u8, 0xe1u8, 0x5bu8, 0x48u8,
+        0x14u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x4cu8, 0xb6u8, 0x3bu8, 0x34u8, 0x41u8, 0x5fu8, 0xcbu8,
+        0x1cu8, 0x7du8, 0x00u8, 0xdau8, 0xa4u8, 0x8cu8, 0xdau8, 0x46u8, 0x8cu8, 0x22u8, 0xc1u8, 0xd2u8,
+        0x15u8, 0xacu8, 0x2cu8, 0x20u8, 0x88u8, 0x21u8, 0xd4u8, 0xebu8, 0x02u8, 0xf6u8, 0x50u8, 0x73u8,
+        0x21u8, 0x62u8, 0xb0u8, 0x33u8, 0x06u8, 0xd3u8, 0x75u8, 0x75u8, 0x36u8, 0x51u8, 0xcfu8, 0xcdu8,
+        0x83u8, 0xdfu8, 0x8fu8, 0xa4u8, 0xf8u8, 0xa9u8, 0x45u8, 0x04u8, 0x60u8, 0xf0u8, 0xabu8, 0xecu8,
+        0x81u8, 0x89u8, 0xbcu8, 0xf7u8, 0x6cu8, 0x6cu8, 0x08u8, 0x0fu8, 0xa1u8, 0xceu8, 0x11u8, 0x40u8,
+        0xadu8, 0x2fu8, 0xd9u8, 0xfeu8, 0xc5u8, 0xfeu8, 0x1eu8, 0xd1u8, 0x70u8, 0xfcu8, 0x44u8, 0xf4u8,
+        0x45u8, 0x34u8, 0xddu8, 0xe6u8, 0x73u8, 0xc5u8, 0x7fu8, 0xb5u8, 0x30u8, 0xecu8, 0x52u8, 0xcdu8,
+        0x43u8, 0xf7u8, 0x3au8, 0xdau8, 0xa0u8, 0x65u8, 0x0fu8, 0xc3u8, 0x35u8, 0x1au8, 0x45u8, 0x85u8,
+        0x4fu8, 0x7au8, 0x83u8, 0x5eu8, 0xdau8, 0x65u8, 0xcbu8, 0x59u8, 0x0fu8, 0x1bu8, 0xb8u8, 0x4bu8,
+        0xa5u8, 0x29u8, 0x80u8, 0xbfu8, 0x8au8, 0x61u8, 0xddu8, 0x16u8, 0x1bu8, 0x5fu8, 0x92u8, 0x84u8,
+        0xb7u8, 0xe1u8, 0x4cu8, 0xfdu8, 0xb1u8, 0xb8u8, 0xf1u8, 0x52u8, 0x44u8, 0x35u8, 0x19u8, 0x73u8,
+        0x65u8, 0x1cu8, 0x81u8, 0x59u8, 0xf4u8, 0x0fu8, 0xc4u8, 0x73u8, 0x0du8, 0x0au8, 0xa7u8, 0xfeu8,
+        0xefu8, 0xffu8, 0x15u8, 0xceu8, 0x22u8, 0x0du8, 0x24u8, 0x3au8, 0xdfu8, 0x2du8, 0x44u8, 0xbfu8,
+        0x70u8, 0xcau8, 0x23u8, 0xd8u8, 0x61u8, 0x1fu8, 0x41u8, 0x47u8, 0x6du8, 0x15u8, 0xe1u8, 0x68u8,
+        0x52u8, 0xe2u8, 0xfbu8, 0x5eu8, 0x6du8, 0xb6u8, 0xfbu8, 0x71u8, 0xdeu8, 0x90u8, 0x9cu8, 0xefu8,
+        0x32u8, 0xcfu8, 0xa5u8, 0x19u8, 0xfeu8,
+];
+
+/// The response's blob: `fields.hashes.hex`, 192 bytes = 6 hashes of 32
+/// (`fields.hashes.count` 6, `fields.hashes.bytes` 192).
+const BLOB: &[u8] = &[
+        0x4cu8, 0xb6u8, 0x3bu8, 0x34u8, 0x41u8, 0x5fu8, 0xcbu8, 0x1cu8, 0x7du8, 0x00u8, 0xdau8, 0xa4u8,
+        0x8cu8, 0xdau8, 0x46u8, 0x8cu8, 0x22u8, 0xc1u8, 0xd2u8, 0x15u8, 0xacu8, 0x2cu8, 0x20u8, 0x88u8,
+        0x21u8, 0xd4u8, 0xebu8, 0x02u8, 0xf6u8, 0x50u8, 0x73u8, 0x21u8, 0x62u8, 0xb0u8, 0x33u8, 0x06u8,
+        0xd3u8, 0x75u8, 0x75u8, 0x36u8, 0x51u8, 0xcfu8, 0xcdu8, 0x83u8, 0xdfu8, 0x8fu8, 0xa4u8, 0xf8u8,
+        0xa9u8, 0x45u8, 0x04u8, 0x60u8, 0xf0u8, 0xabu8, 0xecu8, 0x81u8, 0x89u8, 0xbcu8, 0xf7u8, 0x6cu8,
+        0x6cu8, 0x08u8, 0x0fu8, 0xa1u8, 0xceu8, 0x11u8, 0x40u8, 0xadu8, 0x2fu8, 0xd9u8, 0xfeu8, 0xc5u8,
+        0xfeu8, 0x1eu8, 0xd1u8, 0x70u8, 0xfcu8, 0x44u8, 0xf4u8, 0x45u8, 0x34u8, 0xddu8, 0xe6u8, 0x73u8,
+        0xc5u8, 0x7fu8, 0xb5u8, 0x30u8, 0xecu8, 0x52u8, 0xcdu8, 0x43u8, 0xf7u8, 0x3au8, 0xdau8, 0xa0u8,
+        0x65u8, 0x0fu8, 0xc3u8, 0x35u8, 0x1au8, 0x45u8, 0x85u8, 0x4fu8, 0x7au8, 0x83u8, 0x5eu8, 0xdau8,
+        0x65u8, 0xcbu8, 0x59u8, 0x0fu8, 0x1bu8, 0xb8u8, 0x4bu8, 0xa5u8, 0x29u8, 0x80u8, 0xbfu8, 0x8au8,
+        0x61u8, 0xddu8, 0x16u8, 0x1bu8, 0x5fu8, 0x92u8, 0x84u8, 0xb7u8, 0xe1u8, 0x4cu8, 0xfdu8, 0xb1u8,
+        0xb8u8, 0xf1u8, 0x52u8, 0x44u8, 0x35u8, 0x19u8, 0x73u8, 0x65u8, 0x1cu8, 0x81u8, 0x59u8, 0xf4u8,
+        0x0fu8, 0xc4u8, 0x73u8, 0x0du8, 0x0au8, 0xa7u8, 0xfeu8, 0xefu8, 0xffu8, 0x15u8, 0xceu8, 0x22u8,
+        0x0du8, 0x24u8, 0x3au8, 0xdfu8, 0x2du8, 0x44u8, 0xbfu8, 0x70u8, 0xcau8, 0x23u8, 0xd8u8, 0x61u8,
+        0x1fu8, 0x41u8, 0x47u8, 0x6du8, 0x15u8, 0xe1u8, 0x68u8, 0x52u8, 0xe2u8, 0xfbu8, 0x5eu8, 0x6du8,
+        0xb6u8, 0xfbu8, 0x71u8, 0xdeu8, 0x90u8, 0x9cu8, 0xefu8, 0x32u8, 0xcfu8, 0xa5u8, 0x19u8, 0xfeu8,
+];
+
+#[unconfined]
+fn rq(bl: u32, ix: u32, ln: u32, pl: u32) -> HashReq {
+    HashReq { pieces_root: PR, base_layer: bl, index: ix, length: ln, proof_layers: pl }
+}
+
+#[unconfined]
+fn is_none_r(o: Option<HashReq>) -> bool {
+    match o {
+        None => true,
+        Some(_) => false,
+    }
+}
+
+#[unconfined]
+fn is_none_h(o: Option<(HashReq, Vec<u8>)>) -> bool {
+    match o {
+        None => true,
+        Some(_) => false,
+    }
+}
+
+#[unconfined]
+fn is_none_v(o: Option<Vec<u8>>) -> bool {
+    match o {
+        None => true,
+        Some(_) => false,
+    }
+}
+
+/// `n` zero bytes, the buffers the C's rows hand to the writers: `test/t_hash_msg.c:302,
+/// "    ntx_hash_req r = { {0}, 0, 0, 0, 0 };"` and friends.
+#[unconfined]
+fn zeros(n: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut k: usize = 0;
+    while k < n {
+        out.push(0);
+        k += 1;
+    }
+    out
+}
+
+/// The 192-byte answer blob as an owned `Vec`, the shape the writers take.
+#[unconfined]
+fn blob_vec() -> Vec<u8> {
+    tail(BLOB, 0)
+}
+
+/// The frame bytes the builder must answer, compared whole -- the `memcmp(out, bin, n) == 0` of
+/// `test/t_hash_msg.c:131` in a `Vec`.
+/// Two built buffers byte-for-byte, for the payload-equality bar of `test/t_hash_msg.c:230,
+/// "           ln == rn && ln == 53 && memcmp(leaf + 5, rej + 5, ln - 5) == 0);"` -- a `Vec` has no
+/// `PartialEq` here, so the bytes are walked.
+#[unconfined]
+fn same(a: &Vec<u8>, b: &Vec<u8>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < a.len() {
+        if a[k] != b[k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+#[unconfined]
+fn is_bytes(o: Option<Vec<u8>>, want: &[u8]) -> bool {
+    match o {
+        None => false,
+        Some(v) => v.len() == want.len() && {
+            let mut k: usize = 0;
+            let mut same = true;
+            while k < want.len() {
+                if v[k] != want[k] {
+                    same = false;
+                }
+                k += 1;
+            }
+            same
+        },
+    }
+}
+
+/// `v[i] = x`, for the negative frames `test/t_hash_msg.c:246, "    tmp[4] = NTX_MSG_HASHES;"` and
+/// `test/t_hash_msg.c:250, "    tmp[3] = (uint8_t)(bin[3] + 1); /* bump length prefix -> != n - 4 */"` build by
+/// overwriting a copy of a corpus frame.
+#[unconfined]
+fn poke(b: &[u8], i: usize, x: u8) -> Vec<u8>
+    ensures { length result ≡ length b.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut k: usize = 0;
+    while k < b.len() {
+        if k == i {
+            out.push(x);
+        } else {
+            out.push(b[k]);
+        }
+        k += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn tail(b: &[u8], from: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut k: usize = from;
+    while k < b.len() {
+        out.push(b[k]);
+        k += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn cut(b: &[u8], to: usize) -> Vec<u8>
+    requires { to ≤ length b.now }
+    ensures { length result ≡ to }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut k: usize = 0;
+    while k < to {
+        out.push(b[k]);
+        k += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn push1(b: &[u8], x: u8) -> Vec<u8>
+    ensures { length result ≡ length b.now + 1 }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut k: usize = 0;
+    while k < b.len() {
+        out.push(b[k]);
+        k += 1;
+    }
+    out.push(x);
+    out
+}
+
+/// One request-or-reject row, checked the way `run_req_vector` (`test/t_hash_msg.c:97`) checks it:
+/// framed parse answers the sidecar's fields, the builder reproduces the `.bin` byte for byte, the
+/// payload write reproduces `bin + 5` and reads back, and `constraints_ok` agrees with `legality`.
+#[unconfined]
+fn req_row(name: &str, bin: &[u8], reject: bool, bl: u32, ix: u32, ln: u32, pl: u32, legal: bool) {
+    assert!(bin.len() == 53);
+    // `check_framing`, test/t_hash_msg.c:91: id byte and prefix against the sidecar's framing.
+    assert!(bin[3] == 0x31);
+    let want_id = if reject { 23u8 } else { 21u8 };
+    assert!(bin[4] == want_id);
+    let parsed = if reject {
+        msg_parse_reject(bin, bin.len())
+    } else {
+        msg_parse_request(bin, bin.len())
+    };
+    let r = match parsed {
+        None => {
+            assert!(false);
+            rq(0, 0, 1, 0)
+        }
+        Some(x) => x,
+    };
+    let pld = tail(bin, 5);
+    assert!(pld.len() == 48);
+    // `fields_match`, test/t_hash_msg.c:71: the five fields against the sidecar.
+    assert!(is_bytes(req_write(&r, 48), pld.as_slice()));
+    let mut j: usize = 0;
+    while j < 32 {
+        assert!(r.pieces_root[j] == PR[j]);
+        j += 1;
+    }
+    assert!(r.base_layer == bl);
+    assert!(r.index == ix);
+    assert!(r.length == ln);
+    assert!(r.proof_layers == pl);
+    // `roundtrip-framed`, test/t_hash_msg.c:131, and `roundtrip-payload`, test/t_hash_msg.c:137.
+    let built = if reject { msg_build_reject(&r, 64) } else { msg_build_request(&r, 64) };
+    assert!(is_bytes(built, bin));
+    let back = match req_parse(pld.as_slice(), 48) {
+        None => {
+            assert!(false);
+            rq(0, 0, 1, 0)
+        }
+        Some(x) => x,
+    };
+    assert!(back.base_layer == bl && back.index == ix && back.length == ln && back.proof_layers == pl);
+    // `constraints`, test/t_hash_msg.c:144: `want` is `legality == "legal"`.
+    assert!(constraints_ok(&r) == legal);
+    // The 52-byte cap refusal of `neg:build-request-cap`, test/t_hash_msg.c:258.
+    let tight = if reject { msg_build_reject(&r, 52) } else { msg_build_request(&r, 52) };
+    assert!(is_none_v(tight));
+    let _ = name;
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn corpus_request_rows() {
+    // `hash_request_leaf.meta.json`: fields 0/0/4/0, legality "legal".
+    req_row("hash_request_leaf", BIN_LEAF, false, 0, 0, 4, 0, true);
+    // `hash_request_piece_layer.meta.json`: fields 3/0/2/0, legality "legal".
+    req_row("hash_request_piece_layer", BIN_PIECE_LAYER, false, 3, 0, 2, 0, true);
+    // `hash_request_illegal_length.meta.json`: `length 3`, violations
+    // "length-must-be-power-of-two (BEP52: length >= 2 and power of two)" -- framing-legal, semantics not.
+    req_row("hash_request_illegal_length", BIN_ILLEGAL_LENGTH, false, 0, 0, 3, 0, false);
+    // `hash_request_illegal_index.meta.json`: `index 3, length 2`, violations
+    // "index-must-be-multiple-of-length (BEP52: index % length == 0)".
+    req_row("hash_request_illegal_index", BIN_ILLEGAL_INDEX, false, 0, 3, 2, 0, false);
+    // `hash_reject.meta.json`: id 23, fields 0/0/4/0, legality "legal".
+    req_row("hash_reject", BIN_REJECT, true, 0, 0, 4, 0, true);
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn reject_payload_equals_leaf_request() {
+    // `run_reject_vs_leaf`, test/t_hash_msg.c:230: the reject payload IS the leaf request payload.
+    let j1 = tail(BIN_REJECT, 5);
+    let j2 = tail(BIN_LEAF, 5);
+    assert!(same(&j1, &j2));
+    assert!(is_bytes(msg_build_reject(&rq(0, 0, 4, 0), 64), BIN_REJECT));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn corpus_hashes_row() {
+    // `hashes_omitted_proof_layers.meta.json`: framing payload_bytes 240, total_bytes 245; fields
+    // 0/0/4/3; hashes count 6, bytes 192; legality "legal".
+    assert!(BIN_HASHES.len() == 245);
+    assert!(BIN_HASHES[3] == 0xf1);
+    assert!(BIN_HASHES[4] == 22);
+    let plh = tail(BIN_HASHES, 5);
+    assert!(plh.len() == 240);
+    let parsed = match msg_parse_hashes(BIN_HASHES, BIN_HASHES.len()) {
+        None => {
+            assert!(false);
+            (rq(0, 0, 1, 0), Vec::new())
+        }
+        Some(x) => x,
+    };
+    let (h, blob) = parsed;
+    assert!(h.base_layer == 0 && h.index == 0 && h.length == 4 && h.proof_layers == 3);
+    assert!(is_bytes(Some(blob.clone()), BLOB));
+    // `payload-len`, test/t_hash_msg.c:196: the sidecar's `framing.payload_bytes`, 240 = 48 + 192.
+    assert!(hashes_payload_len(&h, 192) == 240);
+    // `roundtrip-framed`, test/t_hash_msg.c:203, and `roundtrip-payload`, test/t_hash_msg.c:210.
+    assert!(is_bytes(msg_build_hashes(&h, Some(blob_vec()), 256), BIN_HASHES));
+    assert!(is_bytes(hashes_write(&h, Some(blob_vec()), 256), plh.as_slice()));
+    let rp = match hashes_parse(plh.as_slice(), 240) {
+        None => {
+            assert!(false);
+            (rq(0, 0, 1, 0), Vec::new())
+        }
+        Some(x) => x,
+    };
+    assert!(rp.1.len() == 192 && rp.0.length == 4 && rp.0.proof_layers == 3);
+    // `constraints`, test/t_hash_msg.c:218.
+    assert!(constraints_ok(&h));
+    // `neg:build-hashes-cap`, test/t_hash_msg.c:282: 244 of a 245-byte frame is refused.
+    assert!(is_none_v(msg_build_hashes(&h, Some(blob_vec()), 244)));
+    // `neg:hashes-payload-len-short-bases`, test/t_hash_msg.c:286: a 64-byte blob is under 4 hashes.
+    assert!(hashes_payload_len(&h, 64) == 0);
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn payload_parse_is_exact_not_prefix() {
+    // Trap 1: `n != NTX_HASH_REQ_PAYLOAD` (src/core/ntx_hash_msg.c:33) refuses 47 AND 49, where a
+    // `plen >= k` port would accept the 49. `neg:req-parse-payload-size`, test/t_hash_msg.c:262, is the 47.
+    let p48 = tail(BIN_LEAF, 5);
+    assert!(p48.len() == 48);
+    assert!(!is_none_r(req_parse(p48.as_slice(), 48)));
+    let p47 = cut(&p48, 47);
+    assert!(p47.len() == 47);
+    assert!(is_none_r(req_parse(p47.as_slice(), 47)));
+    let p49 = push1(&p48, 0x00);
+    assert!(p49.len() == 49);
+    assert!(is_none_r(req_parse(p49.as_slice(), 49)));
+    // A declared 49 over a longer buffer too -- the C's `neg` shape is a wrong declared length.
+    assert!(is_none_r(req_parse(p49.as_slice(), 49)));
+    // The hashes payload: 47 too short (src/core/ntx_hash_msg.c:46), 49 not a whole number of hashes
+    // (`neg:hashes-parse-not-multiple-32`, test/t_hash_msg.c:276), 80 and 48 accepted -- 48 being the
+    // header-only payload trap 2 says MUST parse.
+    assert!(is_none_h(hashes_parse(p47.as_slice(), 47)));
+    assert!(is_none_h(hashes_parse(p49.as_slice(), 49)));
+    let p80 = {
+        let mut v = p48.clone();
+        let mut k: usize = 0;
+        while k < 32 {
+            v.push(k as u8);
+            k += 1;
+        }
+        v
+    };
+    assert!(p80.len() == 80);
+    assert!(!is_none_h(hashes_parse(p80.as_slice(), 80)));
+    let one = match hashes_parse(p80.as_slice(), 80) {
+        None => {
+            assert!(false);
+            Vec::new()
+        }
+        Some((_, b)) => b,
+    };
+    assert!(one.len() == 32);
+    assert!(!is_none_h(hashes_parse(p48.as_slice(), 48)));
+    // One byte past a whole hash: (49 - 48) % 32 != 0.
+    let p49b = push1(&p48, 0x7f);
+    assert!(p49b.len() == 49);
+    assert!(is_none_h(hashes_parse(p49b.as_slice(), 49)));
+    // And the exactness asymmetry against the request level, on the SAME 49 bytes:
+    assert!(is_none_r(req_parse(p49b.as_slice(), 49)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn framing_refusals() {
+    // Trap 5: exactly one frame per buffer. One trailing byte (n = 54, prefix still 49) is refused
+    // because `(size_t)len != n - 4` (src/core/ntx_hash_msg.c:80); the prefix disagreeing with the buffer
+    // likewise (`neg:parse-request-len-mismatch`, test/t_hash_msg.c:251, bumps byte 3); truncation, the keepalive
+    // (`neg:parse-request-keepalive`, test/t_hash_msg.c:255: a 4-byte `[0,0,0,0]` fails `n < 5`), a `len` of 1
+    // (`len < 2`, src/core/ntx_hash_msg.c:80) and the wrong id (`neg:parse-request-wrong-id`, test/t_hash_msg.c:246) all are.
+    let t54 = push1(BIN_LEAF, 0x00);
+    assert!(t54.len() == 54);
+    assert!(is_none_r(msg_parse_request(t54.as_slice(), 54)));
+    let t53 = poke(BIN_LEAF, 3, 0x32);
+    assert!(t53.len() == 53);
+    assert!(is_none_r(msg_parse_request(t53.as_slice(), 53)));
+    assert!(is_none_r(msg_parse_request(BIN_LEAF, 52)));
+    let t4 = cut(BIN_LEAF, 4);
+    assert!(t4.len() == 4);
+    assert!(is_none_r(msg_parse_request(t4.as_slice(), 4)));
+    assert!(is_none_r(msg_parse_request(&[0u8, 0, 0, 0], 4)));
+    assert!(is_none_r(msg_parse_request(&[0u8, 0, 0, 1, 21], 5)));
+    assert!(is_none_r(msg_parse_request(poke(BIN_LEAF, 4, 22).as_slice(), 53)));
+    // The id is wanted per-message: reject parses only 23, hashes only 22.
+    assert!(is_none_r(msg_parse_reject(BIN_LEAF, 53)));
+    assert!(is_none_h(msg_parse_hashes(BIN_LEAF, 53)));
+    assert!(is_none_r(msg_parse_reject(poke(BIN_REJECT, 4, 21).as_slice(), 53)));
+    assert!(is_none_h(msg_parse_hashes(poke(BIN_HASHES, 4, 21).as_slice(), 245)));
+    // A reject frame parses at the reject level and nowhere else.
+    assert!(!is_none_r(msg_parse_reject(BIN_REJECT, 53)));
+    // Truncated hashes: `neg:parse-hashes-truncated`, test/t_hash_msg.c:272.
+    assert!(is_none_h(msg_parse_hashes(BIN_HASHES, 244)));
+    // The prefix claiming more than the buffer: n = 245 with prefix 0xf2.
+    assert!(is_none_h(msg_parse_hashes(poke(BIN_HASHES, 3, 0xf2).as_slice(), 245)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn empty_blob_is_framing_legal_payload_and_null_refused_framed() {
+    // Traps 2 and 4, `payload:hashes-empty-blob`, test/t_hash_msg.c:296: a NULL blob with count 0
+    // writes the header alone, and reading those 48 bytes back answers the empty blob (the C's
+    // `*hashes = NULL`, src/core/ntx_hash_msg.c:50) with `hashes_nbytes` 0.
+    let e = rq(0, 0, 2, 0);
+    let w = match hashes_write(&e, None, 64) {
+        None => {
+            assert!(false);
+            Vec::new()
+        }
+        Some(v) => v,
+    };
+    assert!(w.len() == 48);
+    let h48 = match req_write(&e, 48) {
+        None => {
+            assert!(false);
+            Vec::new()
+        }
+        Some(x) => x,
+    };
+    assert!(same(&w, &h48));
+    let rp = match hashes_parse(w.as_slice(), 48) {
+        None => {
+            assert!(false);
+            (rq(0, 0, 1, 0), Vec::new())
+        }
+        Some(x) => x,
+    };
+    assert!(rp.1.len() == 0 && rp.0.length == 2);
+    // The framed parse takes a header-only response too: prefix 49 = 1 + 48, id 22.
+    let frame49 = {
+        let mut v: Vec<u8> = Vec::new();
+        v.push(0);
+        v.push(0);
+        v.push(0);
+        v.push(49);
+        v.push(22);
+        let mut k: usize = 0;
+        while k < 48 {
+            v.push(w[k]);
+            k += 1;
+        }
+        v
+    };
+    assert!(frame49.len() == 53);
+    let fp = match msg_parse_hashes(frame49.as_slice(), 53) {
+        None => {
+            assert!(false);
+            (rq(0, 0, 1, 0), Vec::new())
+        }
+        Some(x) => x,
+    };
+    assert!(fp.1.len() == 0);
+    // The builder asymmetry the traps demand: payload level takes `None`, framed level refuses it at
+    // `if (!hashes) return 0;` (src/core/ntx_hash_msg.c:147) -- and an empty *buffer* is refused while
+    // `hdr.length` is 4 (src/core/ntx_hash_msg.c:139), the 4 base hashes being missing.
+    assert!(is_none_v(msg_build_hashes(&rq(0, 0, 4, 0), None, 300)));
+    assert!(is_none_v(msg_build_hashes(&rq(0, 0, 4, 0), Some(zeros(0)), 300)));
+    // At `hdr.length == 0` the C's :139 test passes 0/32 >= 0, and only the NULL of :147 refuses --
+    // so a real empty buffer builds. Parse never consults `hdr.length` either way (trap 3).
+    assert!(!is_none_v(msg_build_hashes(&rq(0, 0, 0, 0), Some(zeros(0)), 300)));
+    // And parse accepts a 64-byte blob under a length-4 header though build refuses it: the deliberate
+    // parser/builder asymmetry, exercised separately exactly as test/t_hash_msg.c does.
+    let sh = {
+        let mut v: Vec<u8> = Vec::new();
+        v.push(0);
+        v.push(0);
+        v.push(1);
+        v.push(113);
+        v.push(22);
+        let mut k: usize = 0;
+        while k < 48 {
+            v.push(BIN_LEAF[5 + k]);
+            k += 1;
+        }
+        let mut j: usize = 0;
+        while j < 64 {
+            v.push(0);
+            j += 1;
+        }
+        v
+    };
+    assert!(sh.len() == 117);
+    let sp = match msg_parse_hashes(sh.as_slice(), 117) {
+        None => {
+            assert!(false);
+            (rq(0, 0, 1, 0), Vec::new())
+        }
+        Some(x) => x,
+    };
+    assert!(sp.1.len() == 64 && sp.0.length == 4);
+    assert!(is_none_v(msg_build_hashes(&rq(0, 0, 4, 0), Some(zeros(64)), 300)));
+    // Our extra `MAX_BLOB` guard, total and falsifiable: one past the bound answers 0 (where a `requires`
+    // would have left the call stuck), and the builder refuses the same blob. The C refuses its only
+    // caller's version of it at src/core/ntx_hash_msg.c:149, "    if (pln > (size_t)UINT32_MAX - 1) return 0;".
+    assert!(hashes_payload_len(&rq(0, 0, 0, 0), 4294967296) == 0);
+    assert!(is_none_v(msg_build_hashes(&rq(0, 0, 0, 0), Some(zeros(4294967296)), 300)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn constraints_matrix() {
+    // length in {0,1,2,3,512,513,2^31,2^32-1} x index in {0, length, length+1}, plus the C table of
+    // test/t_hash_msg.c:303-313. No `length <= 512` anywhere: its row `length-above-512-should-not-enforced`,
+    // test/t_hash_msg.c:311, must be true.
+    assert!(!constraints_ok(&rq(0, 0, 0, 0)));
+    assert!(!constraints_ok(&rq(0, 0, 1, 0)));
+    assert!(constraints_ok(&rq(0, 0, 2, 0)));
+    assert!(constraints_ok(&rq(0, 2, 2, 0)));
+    assert!(!constraints_ok(&rq(0, 3, 2, 0)));
+    assert!(!constraints_ok(&rq(0, 0, 3, 0)));
+    assert!(!constraints_ok(&rq(0, 3, 3, 0)));
+    assert!(!constraints_ok(&rq(0, 1, 3, 0)));
+    assert!(constraints_ok(&rq(0, 0, 512, 0)));
+    assert!(constraints_ok(&rq(0, 512, 512, 0)));
+    assert!(!constraints_ok(&rq(0, 513, 512, 0)));
+    assert!(!constraints_ok(&rq(0, 0, 513, 0)));
+    assert!(constraints_ok(&rq(0, 0, 1024, 0)));
+    assert!(constraints_ok(&rq(0, 8, 4, 0)));
+    assert!(!constraints_ok(&rq(0, 1, 4, 0)));
+    assert!(!constraints_ok(&rq(0, 2, 4, 0)));
+    assert!(constraints_ok(&rq(0, 0, 2147483648, 0)));
+    assert!(constraints_ok(&rq(0, 2147483648, 2147483648, 0)));
+    assert!(!constraints_ok(&rq(0, 2147483649, 2147483648, 0)));
+    assert!(!constraints_ok(&rq(0, 0, 4294967295, 0)));
+    assert!(!constraints_ok(&rq(0, 4294967295, 4294967295, 0)));
+    // index = length + 1 at 2^32 - 1 wraps in the C's uint32 -- BEP 52 index 0 (length+1 == 0 mod 2^32)
+    // is what the C computes; the port reads the same u32, so it agrees: 0 % (2^32-1) != 0 -> false.
+    assert!(!constraints_ok(&rq(0, 0, 4294967295, 0)));
+    // 2^32-1 with index 0: still refused, l is not a power of two.
+    assert!(!constraints_ok(&rq(0, 0, 4294967294, 0)));
+    assert!(constraints_ok(&rq(0, 0, 2147483648, 7)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn payload_len_rows() {
+    // `ntx_hash_msg_hashes_payload_len` at a length-4 header: the sidecar's 192 -> 240,
+    // `neg:hashes-payload-len-short-bases` (test/t_hash_msg.c:286) 64 -> 0, and the other refusals of
+    // src/core/ntx_hash_msg.c:138-139.
+    let h = rq(0, 0, 4, 0);
+    assert!(hashes_payload_len(&h, 192) == 240);
+    assert!(hashes_payload_len(&h, 128) == 176);
+    assert!(hashes_payload_len(&h, 64) == 0);
+    assert!(hashes_payload_len(&h, 0) == 0);
+    assert!(hashes_payload_len(&h, 33) == 0);
+    assert!(hashes_payload_len(&h, 32) == 0);
+    assert!(hashes_payload_len(&h, 160) == 208);
+    let z = rq(0, 0, 0, 0);
+    assert!(hashes_payload_len(&z, 0) == 48);
+    assert!(hashes_payload_len(&z, 32) == 80);
+    let one = rq(0, 0, 1, 0);
+    assert!(hashes_payload_len(&one, 0) == 0);
+    assert!(hashes_payload_len(&one, 32) == 80);
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn write_caps_and_misalignment() {
+    // The cap refusals: `req_write` under 48 (`:39`), `hashes_write` under 48 + nb (`:61`), and the
+    // blob that is not a multiple of 32 (`neg:hashes-write-not-multiple-32`, test/t_hash_msg.c:278).
+    let r = rq(0, 0, 2, 0);
+    assert!(is_none_v(req_write(&r, 47)));
+    assert!(!is_none_v(req_write(&r, 48)));
+    assert!(is_none_v(hashes_write(&r, Some(zeros(33)), 256)));
+    assert!(is_none_v(hashes_write(&r, Some(zeros(32)), 79)));
+    assert!(!is_none_v(hashes_write(&r, Some(zeros(32)), 80)));
+    assert!(is_none_v(hashes_write(&r, None, 47)));
+    assert!(!is_none_v(hashes_write(&r, None, 48)));
+    // `neg:build-hashes-not-multiple-32`, test/t_hash_msg.c:280.
+    assert!(is_none_v(msg_build_hashes(&r, Some(zeros(33)), 300)));
+}

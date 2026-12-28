@@ -1,0 +1,15 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The byte-copy helpers' loop invariants, which only the tests build can name.
+--
+-- `rattle_library` compiles `proofs/` twice, once with `--tests` and once without (bazel/proofs.bzl:247,
+-- :252), and a `tests-<name>-given` record exists only in the first. So the records the copy helpers in
+-- `src/tests.rt` need live under `ForTests`, which the compiler reads only with `--tests`, and not in
+-- `Invariants.antt`: a plain `//crates/ntx_hash_msg:ntx_hash_msg` build names only what both builds can
+-- see. Shape copied from `crates/ntx_merkle/proofs/Invariants/ForTests.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod ForTests {𝓁} ⦃this_target : ThisTarget⦄ where
+pub mod Tests
+pub from Rattle.ntx_hash_msg.crate.invariants.ForTests.Tests {𝓁} use
+    tests-cut, tests-poke, tests-push1

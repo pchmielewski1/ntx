@@ -1,0 +1,646 @@
+#![targets("x86_64-linux")]
+
+//! BEP 52's hash exchange, the three messages of `src/core/ntx_hash_msg.c` (157 lines).
+//!
+//! The C keeps two API levels and so does this, exactly as its header draws them
+//! (src/core/ntx_hash_msg.h:18, "  - payload level (ntx_hash_req_ and ntx_hash_hashes_ prefixes): buffer"):
+//! the buffer is the message payload only there, and the full BT frame `len(BE uint32) + id + payload`
+//! at the `ntx_hash_msg_` level, whose parse validates the length prefix and the message id
+//! (src/core/ntx_hash_msg.h:20, "    - framed level (ntx_hash_msg_ prefix): buffer is the full BT frame"),
+//! "      len(BE uint32) + id + payload; parse validates the length prefix" (src/core/ntx_hash_msg.h:21).
+//! The three messages are request, answer and refusal -- the plan named two;
+//! src/core/ntx_hash_msg.h:27, "enum { NTX_MSG_HASH_REQUEST = 21, NTX_MSG_HASHES = 22, NTX_MSG_HASH_REJECT = 23 };"
+//! names three, and a port without reject cannot refuse a request, which is half of BEP 52's flow.
+//!
+//! Parsers are framing-legal only (src/core/ntx_hash_msg.h:23, "  Parsers are framing-legal only: semantic BEP52 constraints live in"):
+//! the MUST rules live in `constraints_ok`, semantically separate, so an accept/reject peer never sees a
+//! parser that also enforces semantics. The C answers 0/-1 from parsers and a byte count or 0 from
+//! builders; `Option` carries the same split, and the *reason* a builder refused stays visible to the
+//! caller by which guard it was -- the two things a self-consistent codec must not do are pinned by the
+//! crate's tests: tightening the parser to the builder's `hashes_nbytes / 32 >= hdr.length` rule, and
+//! reading or writing the four `uint32` fields little-endian or at the wrong offset.
+//!
+//! Three clauses of the C are memory artifacts with no Rust counterpart, recorded rather than faked:
+//! src/core/ntx_hash_msg.c:68, "    if (!r) return 0;" -- `constraints_ok` has no null to answer;
+//! src/core/ntx_hash_msg.c:50, "    if (hashes) *hashes = hn ? p + NTX_HASH_REQ_PAYLOAD : NULL;" -- the parse's
+//! NULL answer for an empty blob becomes the empty list, the count is what the C's caller read anyway;
+//! and src/core/ntx_hash_msg.c:59, "    if (!hashes && hashes_nbytes) return 0;" -- a null pointer paired with a
+//! nonzero count cannot be written down here, `None` is that pointer with its only honest count, 0.
+
+ghost { from native.List use get_elem?, get_or };
+
+#[cfg(test)]
+mod tests;
+
+use ntx_bits::{be32, uadd};
+
+/// src/core/ntx_hash_msg.h:27, "enum { NTX_MSG_HASH_REQUEST = 21, NTX_MSG_HASHES = 22, NTX_MSG_HASH_REJECT = 23 };"
+pub const MSG_HASH_REQUEST: u8 = 21;
+/// The answer id, the second name of src/core/ntx_hash_msg.h:27, "NTX_MSG_HASHES = 22".
+pub const MSG_HASHES: u8 = 22;
+/// The refusal id, the third name of src/core/ntx_hash_msg.h:27, "NTX_MSG_HASH_REJECT = 23 }".
+pub const MSG_HASH_REJECT: u8 = 23;
+
+/// src/core/ntx_hash_msg.h:29, "#define NTX_HASH_REQ_PAYLOAD 48u /* 32 + 4 * 4 */" -- and the exact length
+/// the payload-level parse insists on (src/core/ntx_hash_msg.c:33, "    if (!p || !o || n != NTX_HASH_REQ_PAYLOAD) return -1;").
+/// An `n` of 47 or 49 is refused here, where Task 11's framed messages accept `plen >= k`: both shapes are
+/// in this tree and neither copies the other.
+const REQ_PAYLOAD: usize = 48;
+
+/// `pln ≤ (size_t)UINT32_MAX - 1`, the guard of src/core/ntx_hash_msg.c:113, "    if (pln > (size_t)UINT32_MAX - 1) return 0;"
+/// (and of its twin at src/core/ntx_hash_msg.c:149, "    if (pln > (size_t)UINT32_MAX - 1) return 0;"): the payload whose
+/// `1 + pln` must still fit a `uint32` length prefix. The bound is the C's; 4294967294 is `UINT32_MAX - 1`
+/// spelled, and specs' `accept_build_hashes` names the same number with the 48-byte header subtracted out.
+const MAX_PAYLOAD: usize = 4294967294;
+
+/// `MAX_PAYLOAD + 1 - REQ_PAYLOAD`: the blob count the `uint32` guard leaves for a `hashes` message
+/// (48 + nb ≤ 4294967294). The C names the guard, src/core/ntx_hash_msg.c:149, "    if (pln > (size_t)UINT32_MAX - 1) return 0;";
+/// this is that guard's arithmetic, restated in the `usize` the code compares in.
+const MAX_BLOB: usize = 4294967246;
+
+/// A request, and the reject that refuses one: src/core/ntx_hash_msg.h:31-34, "typedef struct { uint8_t pieces_root[32]; uint32_t base_layer, index, length, proof_layers; }"
+/// (closing `ntx_hash_req;` at src/core/ntx_hash_msg.h:34, "} ntx_hash_req;"). A `reject` carries the layout of the request
+/// it refuses (src/core/ntx_hash_msg.h:15, "   SHA2-256 hashes). reject layout is identical to the request it refuses."), and the corpus pins it:
+/// `test/t_hash_msg.c:230, "           ln == rn && ln == 53 && memcmp(leaf + 5, rej + 5, ln - 5) == 0);").
+/// The `[u8; 32]` is why no function here needs a `pieces_root` length hypothesis: a torn root cannot be
+/// written down, where the C's `uint8_t pieces_root[32]` simply never lets it be a different size either.
+#[derive(Drop, Clone)]
+pub struct HashReq {
+    pub pieces_root: [u8; 32],
+    pub base_layer: u32,
+    pub index: u32,
+    pub length: u32,
+    pub proof_layers: u32,
+}
+
+// ---- the bytes, spelled one loop at a time -----------------------------------------------------
+
+/// One big-endian `uint32` at `at`, the reader `hm_rd32` (src/core/ntx_hash_msg.c:6, "    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];")
+/// asked through `//crates/ntx_bits`: its `be32` folds the same four bytes most-significant-first and is
+/// already proved, so this adds no new byte arithmetic -- it only drops the `Option` the in-bounds case
+/// never uses. The `None` arm answers 0 and is unreachable: `be32`'s `no_read` says a `None` means the
+/// window left the buffer, which the `requires` forbids.
+#[total]
+fn rd32(b: &[u8], at: usize) -> u32
+    requires { at + 4 ≤ length b.now }
+    ensures { result ≡ specs.be32_at at b.now }
+{
+    match be32(b, at) {
+        Some(v) => v,
+        None => 0,
+    }
+}
+
+/// `a ++ b`, the copy the C does with two `memcpy`s -- here src/core/ntx_hash_msg.c:63, "    if (hashes_nbytes) memcpy(out + NTX_HASH_REQ_PAYLOAD, hashes, hashes_nbytes);"
+/// and src/core/ntx_hash_msg.c:118, "    memcpy(out + 5, pl, pln);". Two loops so every index is a loop variable's.
+#[total]
+fn cat(a: &[u8], b: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now ++ b.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < a.len() {
+        out.push(a[i]);
+        i += 1;
+    }
+    let mut j: usize = 0;
+    while j < b.len() {
+        out.push(b[j]);
+        j += 1;
+    }
+    out
+}
+
+/// The 48 bytes `hm_wr_hdr` writes: src/core/ntx_hash_msg.c:25, "    memcpy(p, r->pieces_root, 32);" then one
+/// `hm_wr32` per field at 32, 36, 40, 44 (src/core/ntx_hash_msg.c:26, "    hm_wr32(p + 32, r->base_layer);"). The shifts are the C's own,
+/// src/core/ntx_hash_msg.c:10, "    p[0] = (uint8_t)(v >> 24);" through `:13`, "    p[3] = (uint8_t)v;", written per field so no
+/// index is computed -- 32 pushes, then 4 × 4.
+#[total]
+fn hdr_bytes(r: &HashReq) -> Vec<u8>
+    ensures {
+        result ≡ specs.hdr_of r.now.pieces_root r.now.base_layer r.now.index r.now.length
+            r.now.proof_layers
+    }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < 32 {
+        out.push(r.pieces_root[i]);
+        i += 1;
+    }
+    out.push((((r.base_layer >> 24)) % 256) as u8);
+    out.push((((r.base_layer >> 16)) % 256) as u8);
+    out.push((((r.base_layer >> 8)) % 256) as u8);
+    out.push(((r.base_layer) % 256) as u8);
+    out.push((((r.index >> 24)) % 256) as u8);
+    out.push((((r.index >> 16)) % 256) as u8);
+    out.push((((r.index >> 8)) % 256) as u8);
+    out.push(((r.index) % 256) as u8);
+    out.push((((r.length >> 24)) % 256) as u8);
+    out.push((((r.length >> 16)) % 256) as u8);
+    out.push((((r.length >> 8)) % 256) as u8);
+    out.push(((r.length) % 256) as u8);
+    out.push((((r.proof_layers >> 24)) % 256) as u8);
+    out.push((((r.proof_layers >> 16)) % 256) as u8);
+    out.push((((r.proof_layers >> 8)) % 256) as u8);
+    out.push(((r.proof_layers) % 256) as u8);
+    out
+}
+
+// ---- payload level -----------------------------------------------------------------------------
+
+/// The exact-length request parse, `ntx_hash_req_parse` (src/core/ntx_hash_msg.c:32). `at` is the payload's
+/// offset in the buffer, 0 here and 5 under a frame -- the C passes a second pointer, `pl = p + 5`
+/// (src/core/ntx_hash_msg.c:82, "    *pl = p + 5;"), where an index keeps the buffer whole.
+#[total]
+fn req_parse_at(p: &[u8], at: usize, n: usize) -> Option<HashReq>
+    requires { at + n ≤ length p.now }
+    ensures some {
+        n ≡ 48 → (r : types.HashReq) → specs.req_fields at p.now r → result ≡ Some r
+    }
+    ensures shape {
+        (r : types.HashReq) → result ≡ Some r → n ≡ 48 × specs.req_fields at p.now r
+    }
+    ensures none { n ≢ 48 → result ≡ None }
+    ensures refused { result ≡ None → n ≢ 48 }
+{
+    if n != REQ_PAYLOAD {
+        return None;
+    }
+    let mut root: [u8; 32] = [0; 32];
+    let mut i: usize = 0;
+    while i < 32 {
+        root[i] = p[at + i];
+        i += 1;
+    }
+    Some(HashReq {
+        pieces_root: root,
+        base_layer: rd32(p, at + 32),
+        index: rd32(p, at + 36),
+        length: rd32(p, at + 40),
+        proof_layers: rd32(p, at + 44),
+    })
+}
+
+/// The request and reject payload, 48 bytes and only 48 -- the C refuses every other length
+/// (src/core/ntx_hash_msg.c:33, "    if (!p || !o || n != NTX_HASH_REQ_PAYLOAD) return -1;"), both the 47-byte truncation
+/// `test/t_hash_msg.c:262, "           ntx_hash_req_parse(bin + 5, NTX_HASH_REQ_PAYLOAD - 1, &r) == -1);"` and a 49-byte overrun.
+/// `n ≤ length p.now` is the C's silent promise that the buffer holds `n` readable bytes; here it is said.
+#[total]
+pub fn req_parse(p: &[u8], n: usize) -> Option<HashReq>
+    requires { n ≤ length p.now }
+    ensures some {
+        n ≡ 48 → (r : types.HashReq) → specs.req_fields 0 p.now r → result ≡ Some r
+    }
+    ensures shape {
+        (r : types.HashReq) → result ≡ Some r → n ≡ 48 × specs.req_fields 0 p.now r
+    }
+    ensures none { n ≢ 48 → result ≡ None }
+    ensures refused { result ≡ None → n ≢ 48 }
+{
+    req_parse_at(p, 0, n)
+}
+
+/// The request and reject payload writer, `ntx_hash_req_write` (src/core/ntx_hash_msg.c:38). The C's
+/// `!out || !r` (src/core/ntx_hash_msg.c:39, "    if (!out || !r || cap < NTX_HASH_REQ_PAYLOAD) return 0;") is memory, not behaviour; what
+/// remains is the cap: 48 bytes or nothing, src/core/ntx_hash_msg.c:41, "    return NTX_HASH_REQ_PAYLOAD;".
+#[total]
+pub fn req_write(r: &HashReq, cap: usize) -> Option<Vec<u8>>
+    ensures some {
+48 ≤ cap → result ≡ Some (specs.hdr_of r.now.pieces_root r.now.base_layer
+        r.now.index r.now.length r.now.proof_layers)
+    }
+    ensures none { cap < 48 → result ≡ None }
+    ensures refused { result ≡ None → cap < 48 }
+{
+    if cap < REQ_PAYLOAD {
+        return None;
+    }
+    Some(hdr_bytes(r))
+}
+
+/// The header + blob parse at payload offset `at`: `ntx_hash_hashes_parse` (src/core/ntx_hash_msg.c:44). Two
+/// refusals and nothing else -- `n < 48` (src/core/ntx_hash_msg.c:46, "    if (!p || !hdr || n < NTX_HASH_REQ_PAYLOAD) return -1;")
+/// and a blob that is not a whole number of hashes (src/core/ntx_hash_msg.c:47, "    if ((n - NTX_HASH_REQ_PAYLOAD) % 32) return -1;").
+/// NOT the builder's `nb / 32 ≥ hdr.length` rule, which lives at src/core/ntx_hash_msg.c:139 and is reached only
+/// from `build_hashes` (src/core/ntx_hash_msg.c:146, "    if (ntx_hash_msg_hashes_payload_len(hdr, hashes_nbytes) == 0) return 0;"): a response
+/// whose blob is shorter than the request asked for parses fine and is refused on the way out, and the
+/// two levels are deliberately asymmetric. Nor does it see semantics -- `hdr.length` is never consulted here.
+#[total]
+fn hashes_parse_at(p: &[u8], at: usize, n: usize) -> Option<(HashReq, Vec<u8>)>
+    requires { at + n ≤ length p.now }
+    ensures some {
+        specs.accept_hashes_payload n ≡ true
+            → (r : types.HashReq) → (b : List ℕ) →
+                specs.req_fields at p.now r × b ≡ take (n - 48) (drop (at + 48) p.now)
+                → result ≡ Some (r, b)
+    }
+    ensures shape {
+        (r : types.HashReq) (b : List ℕ) → result ≡ Some (r, b) →
+            specs.accept_hashes_payload n ≡ true
+            × specs.req_fields at p.now r
+            × b ≡ take (n - 48) (drop (at + 48) p.now)
+    }
+    ensures none { specs.accept_hashes_payload n ≡ false → result ≡ None }
+    ensures refused { result ≡ None → specs.accept_hashes_payload n ≡ false }
+{
+    if n < REQ_PAYLOAD {
+        return None;
+    }
+    if (n - REQ_PAYLOAD) % 32 != 0 {
+        return None;
+    }
+    let mut root: [u8; 32] = [0; 32];
+    let mut i: usize = 0;
+    while i < 32 {
+        root[i] = p[at + i];
+        i += 1;
+    }
+    let mut blob: Vec<u8> = Vec::new();
+    let mut k: usize = 0;
+    while k < n - REQ_PAYLOAD {
+        blob.push(p[at + REQ_PAYLOAD + k]);
+        k += 1;
+    }
+    Some((
+        HashReq {
+            pieces_root: root,
+            base_layer: rd32(p, at + 32),
+            index: rd32(p, at + 36),
+            length: rd32(p, at + 40),
+            proof_layers: rd32(p, at + 44),
+        },
+        blob,
+    ))
+}
+
+/// The header + blob parse at payload level, `ntx_hash_hashes_parse` (src/core/ntx_hash_msg.c:44). The empty
+/// blob is framing-legal -- `(48 - 48) % 32` is 0 (src/core/ntx_hash_msg.c:47, "    if ((n - NTX_HASH_REQ_PAYLOAD) % 32) return -1;")
+/// -- and the C answers `*hashes = NULL` for it (src/core/ntx_hash_msg.c:50, "    if (hashes) *hashes = hn ? p + NTX_HASH_REQ_PAYLOAD : NULL;");
+/// this answers the empty list, the count of 0 being what the C's caller read anyway.
+#[total]
+pub fn hashes_parse(p: &[u8], n: usize) -> Option<(HashReq, Vec<u8>)>
+    requires { n ≤ length p.now }
+    ensures some {
+        specs.accept_hashes_payload n ≡ true
+            → (r : types.HashReq) → (b : List ℕ) →
+                specs.req_fields 0 p.now r × b ≡ take (n - 48) (drop 48 p.now)
+                → result ≡ Some (r, b)
+    }
+    ensures shape {
+        (r : types.HashReq) (b : List ℕ) → result ≡ Some (r, b) →
+            specs.accept_hashes_payload n ≡ true
+            × specs.req_fields 0 p.now r
+            × b ≡ take (n - 48) (drop 48 p.now)
+    }
+    ensures none { specs.accept_hashes_payload n ≡ false → result ≡ None }
+    ensures refused { result ≡ None → specs.accept_hashes_payload n ≡ false }
+{
+    hashes_parse_at(p, 0, n)
+}
+
+/// The header + blob writer at payload level, `ntx_hash_hashes_write` (src/core/ntx_hash_msg.c:55). A `None`
+/// blob is the C's NULL, and src/core/ntx_hash_msg.c:59, "    if (!hashes && hashes_nbytes) return 0;" admits it exactly when
+/// the count is 0 -- which is every `None` this type can hold -- so the header-only write of
+/// `test/t_hash_msg.c:296, "           ntx_hash_hashes_write(pl, sizeof pl, &e, NULL, 0) == NTX_HASH_REQ_PAYLOAD &&"` is `Some`.
+/// A null paired with a nonzero count cannot be written down, so that half of :59 is recorded, not faked.
+#[total]
+pub fn hashes_write(hdr: &HashReq, blob: Option<Vec<u8>>, cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        specs.accept_hashes_write blob cap ≡ true
+            → result ≡ Some (specs.hdr_of hdr.now.pieces_root hdr.now.base_layer hdr.now.index
+                hdr.now.length hdr.now.proof_layers ++ specs.blob_of blob)
+    }
+    ensures none { specs.accept_hashes_write blob cap ≡ false → result ≡ None }
+    ensures shape {
+        (bytes : List ℕ) → result ≡ Some bytes →
+            specs.accept_hashes_write blob cap ≡ true
+            × bytes ≡ specs.hdr_of hdr.now.pieces_root hdr.now.base_layer hdr.now.index
+                hdr.now.length hdr.now.proof_layers ++ specs.blob_of blob
+    }
+    ensures refused { result ≡ None → specs.accept_hashes_write blob cap ≡ false }
+{
+    let bs: Vec<u8> = match blob {
+        None => Vec::new(),
+        Some(b) => b,
+    };
+    if bs.len() % 32 != 0 {
+        return None;
+    }
+    // src/core/ntx_hash_msg.c:60, "    size_t total = NTX_HASH_REQ_PAYLOAD + hashes_nbytes;" -- `uadd` refuses exactly where the
+    // C's `size_t` would wrap, a blob beyond `usize::MAX - 48` no caller can own anyway; below it the
+    // comparison is src/core/ntx_hash_msg.c:61, "    if (cap < total) return 0;" verbatim.
+    let Some(total) = uadd(48, bs.len()) else {
+        return None;
+    };
+    if cap < total {
+        return None;
+    }
+    let mut out = hdr_bytes(hdr);
+    let mut k: usize = 0;
+    while k < bs.len() {
+        out.push(bs[k]);
+        k += 1;
+    }
+    Some(out)
+}
+
+/// The two MUST rules, `ntx_hash_req_constraints_ok` (src/core/ntx_hash_msg.c:67), semantically separate from
+/// every parser above. src/core/ntx_hash_msg.c:68, "    if (!r) return 0;" has no counterpart -- there is no null `HashReq`
+/// to answer 0 for -- and is recorded here rather than faked with a nullable parameter. The SHOULD
+/// length ≤ 512 is deliberately absent (src/core/ntx_hash_msg.h:48, " * deliberately NOT enforced (receiver tolerance; peers may send more).").
+#[total]
+pub fn constraints_ok(r: &HashReq) -> bool
+    ensures { result ≡ specs.ok_req r.now.length r.now.index }
+{
+    let l = r.length;
+    if l < 2 {
+        return false;
+    }
+    if l & (l - 1) != 0 {
+        return false;
+    }
+    if r.index % l != 0 {
+        return false;
+    }
+    true
+}
+
+// ---- framed level ------------------------------------------------------------------------------
+
+/// `hm_frame` (src/core/ntx_hash_msg.c:76), the framing both framed levels share: `n < 5` refuses
+/// (src/core/ntx_hash_msg.c:78, "    if (!p || n < 5) return -1;"), the length prefix must be at least 2 and agree with the buffer
+/// exactly (src/core/ntx_hash_msg.c:80, "    if (len < 2 || (size_t)len != n - 4) return -1; /* >= id + 1 payload B */") -- one frame per
+/// buffer, no trailing bytes -- and `p[4]` must carry the wanted id (src/core/ntx_hash_msg.c:81, "    if (p[4] != id) return -1;").
+/// The answer is the payload's length, `*pln = (size_t)len - 1` (src/core/ntx_hash_msg.c:83).
+#[total]
+fn frame_pln(p: &[u8], n: usize, id: u8) -> Option<usize>
+    requires { n ≤ length p.now }
+    ensures some {
+        specs.frame_ok id n (specs.be32_at 0 p.now) p.now ≡ true
+            → result ≡ Some (specs.be32_at 0 p.now - 1)
+    }
+    ensures none {
+        specs.frame_ok id n (specs.be32_at 0 p.now) p.now ≡ false → result ≡ None
+    }
+    ensures shape {
+        (m : ℕ) → result ≡ Some m →
+            specs.frame_ok id n (specs.be32_at 0 p.now) p.now ≡ true
+            × m ≡ specs.be32_at 0 p.now - 1
+    }
+    ensures refused { result ≡ None → specs.frame_ok id n (specs.be32_at 0 p.now) p.now ≡ false }
+{
+    if n < 5 {
+        return None;
+    }
+    let len = rd32(p, 0);
+    if len < 2 || (len as usize) != n - 4 {
+        return None;
+    }
+    if p[4] != id {
+        return None;
+    }
+    Some((len as usize) - 1)
+}
+
+/// The framed request parse, `ntx_hash_msg_parse_request` (src/core/ntx_hash_msg.c:94) -- `hm_parse_framed`
+/// then the exact-length payload parse (src/core/ntx_hash_msg.c:91, "    return ntx_hash_req_parse(pl, pln, o);"), which is why a frame
+/// must be exactly 53 bytes: 49 in the prefix, id 21, and a payload of exactly 48.
+#[total]
+pub fn msg_parse_request(p: &[u8], n: usize) -> Option<HashReq>
+    requires { n ≤ length p.now }
+    ensures some {
+        specs.accept_req 21 n p.now ≡ true
+            → (r : types.HashReq) → specs.req_fields 5 p.now r → result ≡ Some r
+    }
+    ensures shape {
+        (r : types.HashReq) → result ≡ Some r →
+            specs.accept_req 21 n p.now ≡ true × specs.req_fields 5 p.now r
+    }
+    ensures none { specs.accept_req 21 n p.now ≡ false → result ≡ None }
+    ensures refused { result ≡ None → specs.accept_req 21 n p.now ≡ false }
+{
+    let Some(pln) = frame_pln(p, n, MSG_HASH_REQUEST) else {
+        return None;
+    };
+    req_parse_at(p, 5, pln)
+}
+
+/// The framed reject parse, `ntx_hash_msg_parse_reject` (src/core/ntx_hash_msg.c:99, "    return hm_parse_framed(p, n, NTX_MSG_HASH_REJECT, o);") --
+/// the same frame and payload rules as the request with id 23, because the reject's layout *is* the
+/// request's (src/core/ntx_hash_msg.h:15, "   SHA2-256 hashes). reject layout is identical to the request it refuses."), one field set above).
+#[total]
+pub fn msg_parse_reject(p: &[u8], n: usize) -> Option<HashReq>
+    requires { n ≤ length p.now }
+    ensures some {
+        specs.accept_req 23 n p.now ≡ true
+            → (r : types.HashReq) → specs.req_fields 5 p.now r → result ≡ Some r
+    }
+    ensures shape {
+        (r : types.HashReq) → result ≡ Some r →
+            specs.accept_req 23 n p.now ≡ true × specs.req_fields 5 p.now r
+    }
+    ensures none { specs.accept_req 23 n p.now ≡ false → result ≡ None }
+    ensures refused { result ≡ None → specs.accept_req 23 n p.now ≡ false }
+{
+    let Some(pln) = frame_pln(p, n, MSG_HASH_REJECT) else {
+        return None;
+    };
+    req_parse_at(p, 5, pln)
+}
+
+/// The framed hashes parse, `ntx_hash_msg_parse_hashes` (src/core/ntx_hash_msg.c:102) -- the frame with id 22
+/// (src/core/ntx_hash_msg.c:106, "    if (hm_frame(p, n, NTX_MSG_HASHES, &pl, &pln) != 0) return -1;") then the payload rule, so the buffer
+/// is `53 + 32 k` bytes and the blob is the `n - 53` bytes after the header. Framing-legal only, again:
+/// no `hdr.length` check (that is `ntx_hash_msg_hashes_payload_len`, src/core/ntx_hash_msg.c:139) and no semantics.
+#[total]
+pub fn msg_parse_hashes(p: &[u8], n: usize) -> Option<(HashReq, Vec<u8>)>
+    requires { n ≤ length p.now }
+    ensures some {
+        specs.accept_hashes_framed n p.now ≡ true
+            → (r : types.HashReq) → (b : List ℕ) →
+                specs.req_fields 5 p.now r × b ≡ take (n - 53) (drop 53 p.now)
+                → result ≡ Some (r, b)
+    }
+    ensures shape {
+        (r : types.HashReq) (b : List ℕ) → result ≡ Some (r, b) →
+            specs.accept_hashes_framed n p.now ≡ true
+            × specs.req_fields 5 p.now r
+            × b ≡ take (n - 53) (drop 53 p.now)
+    }
+    ensures none { specs.accept_hashes_framed n p.now ≡ false → result ≡ None }
+    ensures refused { result ≡ None → specs.accept_hashes_framed n p.now ≡ false }
+{
+    let Some(pln) = frame_pln(p, n, MSG_HASHES) else {
+        return None;
+    };
+    hashes_parse_at(p, 5, pln)
+}
+
+/// `hm_build` (src/core/ntx_hash_msg.c:110): the length prefix `1 + pln` big-endian
+/// (src/core/ntx_hash_msg.c:116, "    hm_wr32(out, (uint32_t)(1 + pln));"), the id byte (src/core/ntx_hash_msg.c:117, "    out[4] = id;") and the payload
+/// (src/core/ntx_hash_msg.c:118, "    memcpy(out + 5, pl, pln);"), behind the `uint32` fit (src/core/ntx_hash_msg.c:113, "    if (pln > (size_t)UINT32_MAX - 1) return 0;")
+/// and the cap (src/core/ntx_hash_msg.c:115, "    if (cap < total) return 0;"). The C's `!out || !pl`
+/// (src/core/ntx_hash_msg.c:112, "    if (!out || !pl) return 0;") is memory again. Because `pln ≤ MAX_PAYLOAD` is checked first,
+/// `1 + pln` needs no cast reasoning -- the bytes are shifted off a `usize` that already fits.
+#[total]
+fn build_framed(id: u8, pl: &[u8], cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        specs.build_fits cap (length pl.now) ≡ true
+            → result ≡ Some (specs.be4 (1 + length pl.now) ++ [ id ] ++ pl.now)
+    }
+    ensures none { specs.build_fits cap (length pl.now) ≡ false → result ≡ None }
+    ensures shape {
+        (bytes : List ℕ) → result ≡ Some bytes →
+            specs.build_fits cap (length pl.now) ≡ true
+            × bytes ≡ specs.be4 (1 + length pl.now) ++ [ id ] ++ pl.now
+    }
+    ensures refused { result ≡ None → specs.build_fits cap (length pl.now) ≡ false }
+{
+    // The C's `uint32` fit as a REFUSAL, not a precondition (src/core/ntx_hash_msg.c:113, "    if (pln > (size_t)UINT32_MAX - 1) return 0;"):
+    // a payload too long to name in a length prefix answers `None`, it never freezes a caller. The check
+    // runs first, as it does in the C, so no shift below ever sees a value that would not fit a `uint32`.
+    if pl.len() > MAX_PAYLOAD {
+        return None;
+    }
+    if cap < 5 + pl.len() {
+        return None;
+    }
+    let lf = 1 + pl.len();
+    let mut out: Vec<u8> = Vec::new();
+    out.push((((lf >> 24)) % 256) as u8);
+    out.push((((lf >> 16)) % 256) as u8);
+    out.push((((lf >> 8)) % 256) as u8);
+    out.push(((lf) % 256) as u8);
+    out.push(id);
+    let mut i: usize = 0;
+    while i < pl.len() {
+        out.push(pl[i]);
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The framed request builder, `ntx_hash_msg_build_request` (src/core/ntx_hash_msg.c:129) -- `hm_build_hdr`
+/// (src/core/ntx_hash_msg.c:122) with the payload written by `req_write` into the C's stack buffer
+/// (src/core/ntx_hash_msg.c:125, "    if (!ntx_hash_req_write(pl, sizeof pl, r)) return 0;" -- that refusal is unreachable there, cap 48
+/// against a 48-byte write, so no behaviour is lost when `hdr_bytes` is simply total here) and the frame
+/// put on by `hm_build`. Its `uint32` guard is vacuous at `pln ≡ 48`; the answer is 53 bytes or nothing,
+/// which is what `test/t_hash_msg.c:258, "           ntx_hash_msg_build_request(tmp, 52, &r) == 0);"` measures.
+#[total]
+pub fn msg_build_request(r: &HashReq, cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        53 ≤ cap
+            → result ≡ Some (specs.be4 49 ++ [ 21 ] ++ specs.hdr_of r.now.pieces_root
+                r.now.base_layer r.now.index r.now.length r.now.proof_layers)
+    }
+    ensures none { cap < 53 → result ≡ None }
+    ensures shape {
+        (bytes : List ℕ) → result ≡ Some bytes →
+            53 ≤ cap
+            × bytes ≡ specs.be4 49 ++ [ 21 ] ++ specs.hdr_of r.now.pieces_root
+                r.now.base_layer r.now.index r.now.length r.now.proof_layers
+    }
+    ensures refused { result ≡ None → cap < 53 }
+{
+    let pl = hdr_bytes(r);
+    build_framed(MSG_HASH_REQUEST, pl.as_slice(), cap)
+}
+
+/// The framed reject builder, `ntx_hash_msg_build_reject` (src/core/ntx_hash_msg.c:134, "    return hm_build_hdr(out, cap, NTX_MSG_HASH_REJECT, r);")
+/// -- `msg_build_request` with id 23 and the same 53-byte frame.
+#[total]
+pub fn msg_build_reject(r: &HashReq, cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        53 ≤ cap
+            → result ≡ Some (specs.be4 49 ++ [ 23 ] ++ specs.hdr_of r.now.pieces_root
+                r.now.base_layer r.now.index r.now.length r.now.proof_layers)
+    }
+    ensures none { cap < 53 → result ≡ None }
+    ensures shape {
+        (bytes : List ℕ) → result ≡ Some bytes →
+            53 ≤ cap
+            × bytes ≡ specs.be4 49 ++ [ 23 ] ++ specs.hdr_of r.now.pieces_root
+                r.now.base_layer r.now.index r.now.length r.now.proof_layers
+    }
+    ensures refused { result ≡ None → cap < 53 }
+{
+    let pl = hdr_bytes(r);
+    build_framed(MSG_HASH_REJECT, pl.as_slice(), cap)
+}
+
+/// `ntx_hash_msg_hashes_payload_len` (src/core/ntx_hash_msg.c:137): 48 + nb when the blob is wire-legal --
+/// a multiple of 32 (src/core/ntx_hash_msg.c:138, "    if (!hdr || hashes_nbytes % 32) return 0;") and at least `hdr.length` hashes
+/// (src/core/ntx_hash_msg.c:139, "    if (hashes_nbytes / 32 < (size_t)hdr->length) return 0;") -- and 0 otherwise
+/// (`test/t_hash_msg.c:286, "           ntx_hash_msg_hashes_payload_len(&hdr, 64) == 0);"` holds it at a length-4 header). The C's `!hdr`
+/// on :138 is its null test. The third refusal, a blob beyond `MAX_BLOB`, is OURS and total, not the C's
+/// guard at src/core/ntx_hash_msg.c:149 turned into a `requires`: the C's `size_t` addition at :140 cannot
+/// overflow for any buffer an allocator could hand back, so for every input the C can actually receive the
+/// answers agree, and the C itself refuses that input one line later in its only caller
+/// (src/core/ntx_hash_msg.c:149, "    if (pln > (size_t)UINT32_MAX - 1) return 0;") -- here it refuses too, with 0 like every other
+/// illegality. A falsifiable refusal, not a stuck call.
+#[total]
+pub fn hashes_payload_len(hdr: &HashReq, hashes_nbytes: usize) -> usize
+    ensures ok {
+        specs.accept_payload_len hdr.now.length hashes_nbytes ≡ true → result ≡ 48 + hashes_nbytes
+    }
+    ensures zero {
+        specs.accept_payload_len hdr.now.length hashes_nbytes ≡ false → result ≡ 0
+    }
+{
+    // Ours, the `uint32`-prefix bound stated as an answer of 0; see the doc for why the C needs no such test.
+    if hashes_nbytes > MAX_BLOB {
+        return 0;
+    }
+    if hashes_nbytes % 32 != 0 {
+        return 0;
+    }
+    if hashes_nbytes / 32 < hdr.length as usize {
+        return 0;
+    }
+    48 + hashes_nbytes
+}
+
+/// The framed hashes builder, `ntx_hash_msg_build_hashes` (src/core/ntx_hash_msg.c:143). A `None` blob is the
+/// C's NULL and dies at src/core/ntx_hash_msg.c:147, "    if (!hashes) return 0;" even at count 0 -- the asymmetry against
+/// `hashes_write`, which takes its own NULL at src/core/ntx_hash_msg.c:59, "    if (!hashes && hashes_nbytes) return 0;":
+/// payload level an empty blob writes, framed level a null blob does not, and both behaviours are kept.
+/// The C tests `ntx_hash_msg_hashes_payload_len` first (src/core/ntx_hash_msg.c:146, "    if (ntx_hash_msg_hashes_payload_len(hdr, hashes_nbytes) == 0) return 0;"),
+/// then the null, then the `uint32` fit (src/core/ntx_hash_msg.c:149, "    if (pln > (size_t)UINT32_MAX - 1) return 0;"); this checks null,
+/// then fit, then length -- three refusals whose conjunction is the C's, in an order no caller can see.
+/// The bytes are `hm_build`'s: prefix (src/core/ntx_hash_msg.c:152, "    hm_wr32(out, (uint32_t)(1 + pln));"), id 22 (src/core/ntx_hash_msg.c:153, "    out[4] = NTX_MSG_HASHES;"),
+/// header (src/core/ntx_hash_msg.c:154, "    if (!ntx_hash_req_write(out + 5, cap - 5, hdr)) return 0;") and blob (src/core/ntx_hash_msg.c:155, "    memcpy(out + 5 + NTX_HASH_REQ_PAYLOAD, hashes, hashes_nbytes);").
+#[total]
+pub fn msg_build_hashes(hdr: &HashReq, blob: Option<Vec<u8>>, cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        specs.accept_build_hashes hdr.now.length blob cap ≡ true
+            → result ≡ Some (specs.be4 (49 + length (specs.blob_of blob)) ++ [ 22 ]
+                ++ specs.hdr_of hdr.now.pieces_root hdr.now.base_layer hdr.now.index hdr.now.length
+                    hdr.now.proof_layers ++ specs.blob_of blob)
+    }
+    ensures none { specs.accept_build_hashes hdr.now.length blob cap ≡ false → result ≡ None }
+    ensures shape {
+        (bytes : List ℕ) → result ≡ Some bytes →
+            specs.accept_build_hashes hdr.now.length blob cap ≡ true
+            × bytes ≡ specs.be4 (49 + length (specs.blob_of blob)) ++ [ 22 ]
+                ++ specs.hdr_of hdr.now.pieces_root hdr.now.base_layer hdr.now.index hdr.now.length
+                    hdr.now.proof_layers ++ specs.blob_of blob
+    }
+    ensures refused { result ≡ None → specs.accept_build_hashes hdr.now.length blob cap ≡ false }
+{
+    let Some(bs) = blob else {
+        return None;
+    };
+    // The `uint32` fit, the C's src/core/ntx_hash_msg.c:149, "    if (pln > (size_t)UINT32_MAX - 1) return 0;" read as a
+    // refusal on the blob it can see; `specs.accept_build_hashes` carries the same bound, 4294967246, and
+    // the two spellings agree by the arithmetic spelled out beside `MAX_BLOB` above.
+    if bs.len() > MAX_BLOB {
+        return None;
+    }
+    let pln = hashes_payload_len(hdr, bs.len());
+    if pln == 0 {
+        return None;
+    }
+    let pl = cat(hdr_bytes(hdr).as_slice(), bs.as_slice());
+    build_framed(MSG_HASHES, pl.as_slice(), cap)
+}

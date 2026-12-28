@@ -1,0 +1,33 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The obligations the byte-copying helpers in `src/tests.rt` owe: each helper's `ensures` is a length
+-- equation read at its copy loop's exit, and `proofs/Invariants/ForTests/Tests.antt` records the loop as
+-- "one push per turn", which is exactly the fact the exit reads. None of them is a claim about the C;
+-- they are claims about this file's loops, which is why they are `grind (known)`-sized rather than lemmas.
+--
+-- Why here: `rattle_library` compiles `proofs/` twice (bazel/proofs.bzl:247 and :252) and a
+-- `tests-<name>-goal` record exists only in the `--tests` pass, so anything naming one lives under a
+-- `ForTests` path component (rattle/compiler/proving/prover/src/prover.rt:25, "module.split('/').any(|name| name == FOR_TESTS)"). This file cites
+-- `crate.needs` and nothing else, which is the shape of
+-- `crates/ntx_torrent_meta/proofs/ForTests.antt`.
+from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use length, ℕ, ◌+◌, ◌≡◌
+from native.List use lengths
+mod ForTests ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_hash_msg.crate.needs use
+    tests-cut-returns-goal, tests-poke-returns-goal, tests-push1-returns-goal
+
+-- `cut`: the loop ran `to` turns, one push each, and the exit counter equals `to` -- the guard
+-- `to ≤ b.len()` made every push's index legal.
+pub tests-cut-returns {𝓁} : tests-cut-returns-goal {𝓁}
+tests-cut-returns known = grind (known, known.loop-k.invariant, lengths)
+
+-- `poke`: the loop ran `b.len()` turns, one push each, so the copy keeps the length.
+pub tests-poke-returns {𝓁} : tests-poke-returns-goal {𝓁}
+tests-poke-returns known = grind (known, known.loop-k.invariant, lengths)
+
+-- `push1`: the loop's `b.len()` pushes plus the one byte the helper appends are `length b + 1`.
+pub tests-push1-returns {𝓁} : tests-push1-returns-goal {𝓁}
+tests-push1-returns known = grind (known, known.loop-k.invariant, lengths)

@@ -1,0 +1,130 @@
+-- BEP 52 §Definition of hash terms, as the C implements it in src/core/ntx_hash_msg.c (157 lines)
+-- and contracts in src/core/ntx_hash_msg.h. Specs cite the deciding C line; where a number is the
+-- port's and not the C's, the comment says so.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ntx_bits.specs use be_of
+from Rattle.ntx_hash_msg.types use HashReq
+
+-- The uint32 `hm_rd32` reads at byte offset `off`: src/core/ntx_hash_msg.c:6, "return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];"
+-- over the four bytes starting there, the `% 2 ^ 32` being the `uint32_t` width. The fold itself is
+-- `//crates/ntx_bits`' proved `be_of`, not a second one written here.
+abbrev pub be32_at : ℕ → List ℕ → ℕ
+be32_at off bs = be_of (take 4 (drop off bs)) % 2 ^ 32
+
+-- The four bytes `hm_wr32` emits: src/core/ntx_hash_msg.c:10-13, "p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;"
+-- each shift landing in the byte the `as u8` keeps.
+abbrev pub be4 : ℕ → List ℕ
+be4 v = (v / 2 ^ 24) % 256 ∷ (v / 2 ^ 16) % 256 ∷ (v / 2 ^ 8) % 256 ∷ [ v % 256 ]
+
+-- The 48-byte header `hm_wr_hdr` writes: src/core/ntx_hash_msg.c:25, "memcpy(p, r->pieces_root, 32);"
+-- then the four fields at 32, 36, 40, 44 (src/core/ntx_hash_msg.c:26-29, "hm_wr32(p + 32, r->base_layer); hm_wr32(p + 36, r->index); hm_wr32(p + 40, r->length); hm_wr32(p + 44, r->proof_layers);").
+abbrev pub hdr_of : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+hdr_of root bl ix ln pl = root ++ be4 bl ++ be4 ix ++ be4 ln ++ be4 pl
+
+-- The fields `hm_rd_hdr` reads: src/core/ntx_hash_msg.c:17, "memcpy(o->pieces_root, p, 32);" and
+-- src/core/ntx_hash_msg.c:18, "o->base_layer = hm_rd32(p + 32);" -- the remaining three sit at 36, 40
+-- and 44 (src/core/ntx_hash_msg.c:19-21, "o->index = hm_rd32(p + 36); o->length = hm_rd32(p + 40); o->proof_layers = hm_rd32(p + 44);").
+-- `at` is the offset of the payload inside the buffer, 0 at the payload level and 5 under a frame.
+abbrev pub req_fields : ℕ → List ℕ → HashReq → Type 0
+req_fields at bs r =
+    r.pieces_root ≡ take 32 (drop at bs)
+  × r.base_layer ≡ be32_at (at + 32) bs
+  × r.index ≡ be32_at (at + 36) bs
+  × r.length ≡ be32_at (at + 40) bs
+  × r.proof_layers ≡ be32_at (at + 44) bs
+
+-- `hm_frame`'s four tests (src/core/ntx_hash_msg.c:78, "if (!p || n < 5) return -1;",
+-- src/core/ntx_hash_msg.c:80, "if (len < 2 || (size_t)len != n - 4) return -1; /* >= id + 1 payload B */",
+-- src/core/ntx_hash_msg.c:81, "if (p[4] != id) return -1;") as one Bool. `len` is the caller's answer of
+-- `be32_at 0` and `id` the message the parse was asked for; the null test on `p` is a C artifact with no
+-- Rust counterpart, so it is simply absent. `get_or`'s default 0 is unreachable when this is true,
+-- because the `5 ≤ n` clause and the caller's `n ≤ length bs` put a real byte at index 4.
+abbrev pub frame_ok : ℕ → ℕ → ℕ → List ℕ → Bool
+frame_ok id n len bs = leb 5 n && leb 2 len && eqb len (n - 4) && eqb (get_or bs 4 0) id
+
+-- A framed request or reject: the frame, and the payload the exact-length parse will take --
+-- src/core/ntx_hash_msg.c:91, "return ntx_hash_req_parse(pl, pln, o);" -- which insists
+-- src/core/ntx_hash_msg.c:33, "if (!p || !o || n != NTX_HASH_REQ_PAYLOAD) return -1;" on pln ≡ 48, i.e. on n ≡ 53.
+abbrev pub accept_req : ℕ → ℕ → List ℕ → Bool
+accept_req id n bs = frame_ok id n (be32_at 0 bs) bs && eqb n 53
+
+-- A framed hashes message: the frame, and the payload rule below on pln = n - 5.
+abbrev pub accept_hashes_framed : ℕ → List ℕ → Bool
+accept_hashes_framed n bs =
+  frame_ok 22 n (be32_at 0 bs) bs && leb 53 n && eqb ((n - 53) % 32) 0
+
+-- The blob bytes, whichever shape the caller handed over. `None` is the C's NULL pointer; the honest
+-- pairing of pointer and count is what the port can express, so a `Some bs` carries `length bs` bytes.
+abbrev pub blob_of : Option (List ℕ) → List ℕ
+blob_of ob = elim ob [ None ↦ [] | Some bs ↦ bs ]
+
+-- The payload-level hashes rule: src/core/ntx_hash_msg.c:46, "if (!p || !hdr || n < NTX_HASH_REQ_PAYLOAD) return -1;"
+-- and src/core/ntx_hash_msg.c:47, "if ((n - NTX_HASH_REQ_PAYLOAD) % 32) return -1;" -- which accepts n ≡ 48,
+-- the header-only payload, because (48 - 48) % 32 is 0.
+abbrev pub accept_hashes_payload : ℕ → Bool
+accept_hashes_payload n = leb 48 n && eqb ((n - 48) % 32) 0
+
+-- The blob a payload-level `hashes_write` accepts: `hashes_nbytes % 32` (src/core/ntx_hash_msg.c:58, "if (hashes_nbytes % 32) return 0;")
+-- and `cap ≥ 48 + hashes_nbytes` (src/core/ntx_hash_msg.c:61, "if (cap < total) return 0;"). `None` is the
+-- C's NULL, which src/core/ntx_hash_msg.c:59, "if (!hashes && hashes_nbytes) return 0;" admits exactly
+-- when the count is 0 -- the honest pairing this port gives `None` is that count, so `None` is accepted here.
+abbrev pub accept_hashes_write : Option (List ℕ) → ℕ → Bool
+accept_hashes_write ob cap = eqb (length (blob_of ob) % 32) 0 && leb (48 + length (blob_of ob)) cap
+
+-- `ntx_hash_msg_hashes_payload_len`'s wire-legality of a blob:
+-- src/core/ntx_hash_msg.c:138, "if (!hdr || hashes_nbytes % 32) return 0;" (the `!hdr` is the C's null test) and
+-- src/core/ntx_hash_msg.c:139, "if (hashes_nbytes / 32 < (size_t)hdr->length) return 0;" -- the response must carry
+-- at least `hdr.length` base-layer hashes. This rule lives on the way OUT only:
+-- `ntx_hash_msg_parse_hashes` never consults `hdr.length`, so a short response parses and is refused at build.
+abbrev pub payload_len_ok : ℕ → ℕ → Bool
+payload_len_ok ln nb = eqb (nb % 32) 0 && leb ln (nb / 32)
+
+-- The framed `build_hashes` accept: `None` is the C's NULL blob, which src/core/ntx_hash_msg.c:147, "if (!hashes) return 0;"
+-- refuses even at count 0 -- the asymmetry against `accept_hashes_write` that trap 4 is about. The `nb ≤ 4294967246`
+-- clause is `pln ≤ (size_t)UINT32_MAX - 1` (src/core/ntx_hash_msg.c:149, "if (pln > (size_t)UINT32_MAX - 1) return 0;")
+-- written with pln = 48 + nb expanded; 4294967246 is that arithmetic, the bound itself is the C's.
+-- The cap clause is src/core/ntx_hash_msg.c:151, "if (cap < total) return 0;" with total = 53 + nb.
+abbrev pub accept_build_hashes : ℕ → Option (List ℕ) → ℕ → Bool
+accept_build_hashes ln ob cap =
+  elim ob
+    [ None ↦ false
+    | Some bs ↦
+        payload_len_ok ln (length bs) && leb (length bs) 4294967246 && leb (53 + length bs) cap ]
+
+-- The two MUST rules of a hash request and nothing else:
+-- src/core/ntx_hash_msg.c:70, "if (l < 2u || (l & (l - 1u)) != 0u) return 0; /* length >= 2, power of two */"
+-- and src/core/ntx_hash_msg.c:71, "if ((r->index % l) != 0u) return 0;           /* index % length == 0 */".
+-- `index == 0` is legal (src/core/ntx_hash_msg.h:47, " * index % length == 0 (index == 0 included). The SHOULD length <= 512 is"), and the SHOULD
+-- src/core/ntx_hash_msg.h:48, " * deliberately NOT enforced (receiver tolerance; peers may send more)." -- so no `length ≤ 512`
+-- clause appears here, in the code, or in any test. The Bool mirrors the code's three tests exactly; the
+-- `l - 1` under `l < 2` is unreachable, guarded by the first clause in every reading of this conjunction.
+abbrev pub ok_req : ℕ → ℕ → Bool
+ok_req l ix = leb 2 l && eqb (bit_and l (l - 1)) 0 && eqb (ix % l) 0
+
+-- `hashes_payload_len`'s total accept: the C's two wire tests of `payload_len_ok` (src/core/ntx_hash_msg.c:138, "    if (!hdr || hashes_nbytes % 32) return 0;"
+-- and src/core/ntx_hash_msg.c:139, "    if (hashes_nbytes / 32 < (size_t)hdr->length) return 0;") and the port's own `uint32`-prefix bound,
+-- 4294967246 -- `pln ≤ (size_t)UINT32_MAX - 1` (src/core/ntx_hash_msg.c:149, "    if (pln > (size_t)UINT32_MAX - 1) return 0;") with
+-- `pln = 48 + nb` expanded, the same number `accept_build_hashes` carries. A blob beyond it answers 0
+-- here and is refused by the builder: a refusal, not a stuck call.
+abbrev pub accept_payload_len : ℕ → ℕ → Bool
+accept_payload_len ln nb = payload_len_ok ln nb && leb nb 4294967246
+
+-- `hm_build`'s two YES tests as one Bool: the payload fits the `uint32` length prefix
+-- (src/core/ntx_hash_msg.c:113, "    if (pln > (size_t)UINT32_MAX - 1) return 0;" -- `ln ≤ 4294967294` is that bound in the payload's
+-- own units, since the prefix counts `1 + ln`) and the buffer is big enough (src/core/ntx_hash_msg.c:115, "    if (cap < total) return 0;"
+-- with total = 5 + ln). The code's `None` answers exactly where this answers false.
+abbrev pub build_fits : ℕ → ℕ → Bool
+build_fits cap ln = leb (5 + ln) cap && leb ln 4294967294

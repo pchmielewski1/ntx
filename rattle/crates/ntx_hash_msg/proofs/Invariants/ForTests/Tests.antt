@@ -1,0 +1,31 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The loop the three byte-copying helpers in `src/tests.rt` run: one `Vec` push per turn, so the list is
+-- always the counter. The helpers' `ensures` -- a `cut` is `to` bytes, a `poke` keeps the length, a
+-- `push1` adds one -- are read at the exit state, where the counter has reached the guard, which is why
+-- each invariant pairs the length equation with the counter's bound.
+--
+-- Why here: `rattle_library` compiles `proofs/` twice (bazel/proofs.bzl:247 and :252) and a
+-- `tests-<name>-given` record exists only in the `--tests` pass, so anything naming one lives under a
+-- `ForTests` path component (rattle/compiler/proving/prover/src/prover.rt:25, "module.split('/').any(|name| name == FOR_TESTS)"). Shape copied from
+-- `crates/ntx_merkle/proofs/Invariants/ForTests/Tests.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Tests {𝓁} ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use length, ⊤, ℕ, ◌≡◌, ◌≤◌
+use Rattle.ntx_hash_msg.crate.given {𝓁} as goal
+
+abbrev pub tests-cut : goal.tests-cut-given {0}
+tests-cut = record {
+  loop-k = λ now. length now.out ≡ now.k × now.k ≤ now.args.to
+}
+
+abbrev pub tests-poke : goal.tests-poke-given {0}
+tests-poke = record {
+  loop-k = λ now. length now.out ≡ now.k × now.k ≤ length now.args.b.now
+}
+
+abbrev pub tests-push1 : goal.tests-push1-given {0}
+tests-push1 = record {
+  loop-k = λ now. length now.out ≡ now.k × now.k ≤ length now.args.b.now
+}

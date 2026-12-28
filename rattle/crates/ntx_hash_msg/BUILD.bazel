@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# BEP 52's hash exchange codec, a port of src/core/ntx_hash_msg.c. `//crates/ntx_bits` carries the
+# proved big-endian reader -- this crate adds no byte arithmetic of its own. `ntx_sha256` and
+# `ntx_torrent_meta` are NOT deps: the codec treats the hashes blob as opaque bytes, so nothing here
+# hashes anything (the accept path that does is `ntx_merkle`'s, fed by these messages' fields).
+rattle_library(
+    name = "ntx_hash_msg",
+    deps = [
+        "@rattle//library/std",
+        "//crates/ntx_bits",
+    ],
+)
+
+rattle_test(
+    name = "ntx_hash_msg_test",
+    crate = ":ntx_hash_msg",
+)

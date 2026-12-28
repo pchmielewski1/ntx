@@ -1,0 +1,82 @@
+-- Every loop's invariant, one record per loop, in the terms the function's own `ensures` uses so
+-- `proofs/Lib.antt` can read the exit state and finish the contract. The measures are the countdowns
+-- the C counts by hand: each `for (size_t i = 0; ...)` of src/core/ntx_hash_msg.c's writers and the
+-- two copies its `memcpy`s stand in for.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_hash_msg.crate.given use
+    build_framed-given, cat-given, hdr_bytes-given, hashes_parse_at-given, hashes_write-given,
+    req_parse_at-given
+from Rattle.ntx_hash_msg.specs use be4, hdr_of
+from native.List use get_or
+from RattleGenerated.Prelude use List, [], drop, length, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌≡◌, ◌∷◌
+
+-- The header's root copy, `memcpy(p, r->pieces_root, 32);` (src/core/ntx_hash_msg.c:25) one byte at a time:
+-- `out` is the `i` root bytes so far.
+abbrev pub hdr_bytes {𝓁} : hdr_bytes-given {𝓁, _}
+hdr_bytes = record {
+  loop-i = λ now. now.out ≡ take now.i now.r.now.pieces_root × now.i ≤ 32;
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+-- The root read, `memcpy(o->pieces_root, p, 32);` (src/core/ntx_hash_msg.c:17) into the C's struct field, here
+-- into the `[0; 32]` initialiser: the first `i` bytes came from the payload, the rest are still 0.
+abbrev pub req_parse_at {𝓁} : req_parse_at-given {𝓁, _}
+req_parse_at = record {
+  loop-i = λ now.
+    now.i ≤ 32 × length now.root ≡ 32
+    × ((j : ℕ) → j < now.i → get_or now.root j 0 ≡ get_or (drop now.at now.p.now) j 0)
+    × ((j : ℕ) → now.i ≤ j → j < 32 → get_or now.root j 0 ≡ 0);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+-- The header + blob parse: the same root fill, then the blob copy the C does by returning
+-- `p + NTX_HASH_REQ_PAYLOAD` (src/core/ntx_hash_msg.c:50) -- here `k` pushes, so `blob` is the first `k` of
+-- the `n - 48` blob bytes.
+abbrev pub hashes_parse_at {𝓁} : hashes_parse_at-given {𝓁, _}
+hashes_parse_at = record {
+  loop-i = λ now.
+    now.i ≤ 32 × length now.root ≡ 32
+    × ((j : ℕ) → j < now.i → get_or now.root j 0 ≡ get_or (drop now.at now.p.now) j 0)
+    × ((j : ℕ) → now.i ≤ j → j < 32 → get_or now.root j 0 ≡ 0);
+  loop-i-measure = λ now. 32 - now.i;
+  loop-k = λ now.
+    now.blob ≡ take now.k (drop (now.at + 48) now.p.now) × now.k ≤ now.n - 48;
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+-- The two `memcpy`s of a payload write (src/core/ntx_hash_msg.c:63, "    if (hashes_nbytes) memcpy(out + NTX_HASH_REQ_PAYLOAD, hashes, hashes_nbytes);")
+-- and frame (src/core/ntx_hash_msg.c:118, "    memcpy(out + 5, pl, pln);") as one append of two lists, each its own loop.
+abbrev pub cat {𝓁} : cat-given {𝓁, _}
+cat = record {
+  loop-i = λ now. now.out ≡ take now.i now.a.now × now.i ≤ length now.a.now;
+  loop-i-measure = λ now. length now.a - now.i;
+  loop-j = λ now.
+    now.out ≡ now.a.now ++ take now.j now.b.now
+    × now.j ≤ length now.b.now × now.i ≡ length now.a.now;
+  loop-j-measure = λ now. length now.b - now.j;
+}
+
+-- The blob tail of a payload write, one push after the other: `out` is the header bytes already written
+-- (the `hdr_bytes` call's answer) plus the first `k` blob bytes.
+abbrev pub hashes_write {𝓁} : hashes_write-given {𝓁, _}
+hashes_write = record {
+  loop-k = λ now.
+    now.out ≡ hdr_of now.hdr.now.pieces_root now.hdr.now.base_layer now.hdr.now.index
+      now.hdr.now.length now.hdr.now.proof_layers ++ take now.k now.bs
+      × now.k ≤ length now.bs;
+  loop-k-measure = λ now. length now.bs - now.k;
+}
+
+-- The payload copy of `hm_build`, `memcpy(out + 5, pl, pln);` (src/core/ntx_hash_msg.c:118): the prefix, the id
+-- and the `i` payload bytes written so far, with `lf` pinned to the prefix value so the exit reads as
+-- the contract's `be4 (1 + length pl)`.
+abbrev pub build_framed {𝓁} : build_framed-given {𝓁, _}
+build_framed = record {
+  loop-i = λ now.
+    now.out ≡ be4 now.lf ++ [ now.id ] ++ take now.i now.pl.now
+    × now.i ≤ length now.pl.now × now.lf ≡ 1 + length now.pl.now;
+  loop-i-measure = λ now. length now.pl - now.i;
+}

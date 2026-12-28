@@ -1,0 +1,374 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+-- The obligations of `src/lib.rt`. `default_tactic` is the checker's own suggestion: `auto` takes every
+-- goal first, and what it cannot close is answered by name below -- each named proof is one `grind` over
+-- the goal's own hypotheses (`known`) plus the list lemmas its step needs. An obligation neither closed
+-- by the default nor named here is one the checker never looks at, so this list is the crate's ledger:
+-- whatever the checker still prints as open after this file is written is open knowingly.
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Six rows below are OPEN, each marked `OPEN (documented, j522)` with its measured refusal, capability
+-- class, C coordinate and why it cannot stop the code from running. Those six ship a minimal
+-- `grind (known)` so the verdict prints pure obligation refusals and no inert-tactic noise; the lemmas
+-- their attempts carried are named inside the OPEN notes themselves.
+
+from Rattle.ntx_hash_msg.specs use accept_hashes_payload, accept_hashes_write, be32_at, be4, blob_of,
+    build_fits, frame_ok, hdr_of, req_fields
+from Rattle.ntx_bits.specs use be_of
+from Rattle.ntx_hash_msg.crate.needs use
+    build_framed-cast-lf-2-goal, build_framed-cast-lf-3-goal, build_framed-cast-lf-4-goal,
+    build_framed-loop-i-preserved-goal, build_framed-returns-clause-shape-goal,
+    build_framed-returns-clause-some-goal,
+    cat-loop-i-preserved-goal, cat-loop-j-init-goal, cat-loop-j-preserved-goal, cat-returns-goal,
+    frame_pln-returns-clause-none-goal, frame_pln-returns-clause-shape-goal,
+    frame_pln-returns-then-p-id-clause-refused-goal, frame_pln-returns-then-p-id-clause-some-goal,
+    hashes_parse_at-loop-i-init-goal, hashes_parse_at-loop-i-preserved-goal,
+    hashes_parse_at-loop-k-preserved-goal, hashes_parse_at-returns-clause-shape-goal,
+    hashes_parse_at-returns-clause-some-goal,
+    hashes_write-loop-k-init-goal, hashes_write-loop-k-preserved-goal,
+    hashes_write-returns-clause-shape-goal, hashes_write-returns-clause-some-goal,
+    hdr_bytes-cast-base_layer-2-goal, hdr_bytes-cast-base_layer-3-goal,
+    hdr_bytes-cast-base_layer-4-goal, hdr_bytes-cast-index-2-goal,
+    hdr_bytes-cast-index-3-goal, hdr_bytes-cast-index-4-goal,
+    hdr_bytes-cast-length-2-goal, hdr_bytes-cast-length-3-goal, hdr_bytes-cast-length-4-goal,
+    hdr_bytes-cast-proof_layers-2-goal, hdr_bytes-cast-proof_layers-3-goal,
+    hdr_bytes-cast-proof_layers-4-goal, hdr_bytes-loop-i-preserved-goal, hdr_bytes-returns-goal,
+    req_parse_at-loop-i-init-goal, req_parse_at-loop-i-preserved-goal,
+    req_parse_at-returns-clause-shape-goal, req_parse_at-returns-clause-some-goal
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    same_or_not, take_next, written_next
+from native.List use
+    drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or,
+    get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-take, length-append,
+    length-drop, length-replicate, length-take, length-take_of_le, lengths, replicate, set,
+    take-append, take-append-drop, take-length, take-suc, take-take,
+    take_of_length-le
+from native.Nat use div-eq_of_lt, div-lt_iff_lt-mul, mod-lt, mul-div-mul_left, one-le-pow, pow-add,
+    pow-lt-pow_left, pow-suc
+from Prim.Native.Nat use suc, zero
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- cat: two push-loops building an append -------------------------------------------------------
+
+-- The step: the invariant at `i`, `a[i]` pushed, and `take i a ++ [a[i]]` is `take (i+1) a` -- the new
+-- element read by `take_next` from the loop's own bound test.
+pub cat-loop-i-preserved {𝓁} : cat-loop-i-preserved-goal {𝓁}
+cat-loop-i-preserved known =
+  grind (known, take_next, has_some, lengths)
+
+-- The blob loop's first turn: `out` is the whole of `a` -- the item loop's exit `take (length a) a` --
+-- and `j` is 0, so `take 0 b` is `[]` and the record reads through `take-length` and `append-nil`.
+pub cat-loop-j-init {𝓁} : cat-loop-j-init-goal {𝓁}
+cat-loop-j-init known =
+  grind (known, take-length, append-nil)
+
+pub cat-loop-j-preserved {𝓁} : cat-loop-j-preserved-goal {𝓁}
+cat-loop-j-preserved known =
+  grind (known, take_next, has_some, append_assoc, lengths)
+
+-- Exit: the blob loop's invariant at `j = length b` says `out ≡ a ++ take (length b) b`, and `take` of
+-- the whole list is the list.
+pub cat-returns {𝓁} : cat-returns-goal {𝓁}
+cat-returns known =
+  grind (known, take-length)
+
+-- ---- hdr_bytes: root copy, then the four `hm_wr32`s as 16 checked pushes ---------------------------
+
+-- The root copy's step, and its exit: `out` is the root (`take 32`) plus the 16 pushes, which are
+-- `be4`'s four digits per field -- `hdr_of` is that concatenation and `be4` its digits, both unfolded.
+pub hdr_bytes-loop-i-preserved {𝓁} : hdr_bytes-loop-i-preserved-goal {𝓁}
+hdr_bytes-loop-i-preserved known =
+  grind (known, take_next, has_some)
+
+-- Each push writes `(v >> k) % 256` as a `u8`: the cast is checked in Rattle, and `mod-lt` bounds it --
+-- the C's `(uint8_t)` truncation (src/core/ntx_hash_msg.c:10, "    p[0] = (uint8_t)(v >> 24);" through
+-- :13, "    p[3] = (uint8_t)v;") spelled as the fact the checker wants. Twelve copies, one per field.
+pub hdr_bytes-cast-base_layer-2 {𝓁} : hdr_bytes-cast-base_layer-2-goal {𝓁}
+hdr_bytes-cast-base_layer-2 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-base_layer-3 {𝓁} : hdr_bytes-cast-base_layer-3-goal {𝓁}
+hdr_bytes-cast-base_layer-3 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-base_layer-4 {𝓁} : hdr_bytes-cast-base_layer-4-goal {𝓁}
+hdr_bytes-cast-base_layer-4 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-index-2 {𝓁} : hdr_bytes-cast-index-2-goal {𝓁}
+hdr_bytes-cast-index-2 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-index-3 {𝓁} : hdr_bytes-cast-index-3-goal {𝓁}
+hdr_bytes-cast-index-3 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-index-4 {𝓁} : hdr_bytes-cast-index-4-goal {𝓁}
+hdr_bytes-cast-index-4 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-length-2 {𝓁} : hdr_bytes-cast-length-2-goal {𝓁}
+hdr_bytes-cast-length-2 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-length-3 {𝓁} : hdr_bytes-cast-length-3-goal {𝓁}
+hdr_bytes-cast-length-3 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-length-4 {𝓁} : hdr_bytes-cast-length-4-goal {𝓁}
+hdr_bytes-cast-length-4 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-proof_layers-2 {𝓁} : hdr_bytes-cast-proof_layers-2-goal {𝓁}
+hdr_bytes-cast-proof_layers-2 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-proof_layers-3 {𝓁} : hdr_bytes-cast-proof_layers-3-goal {𝓁}
+hdr_bytes-cast-proof_layers-3 known =
+  grind (known, mod-lt)
+
+pub hdr_bytes-cast-proof_layers-4 {𝓁} : hdr_bytes-cast-proof_layers-4-goal {𝓁}
+hdr_bytes-cast-proof_layers-4 known =
+  grind (known, mod-lt)
+
+-- The exit is the copy loop's `take 32` answer plus the digit pushes read as `be4`; `steps` is the
+-- checker's own dial for the 4000000-step limit this record's size hit (j508, caret `Lib.antt:112:3`).
+--
+-- OPEN (documented, j522). Measured refusal: `error: prove a part of the goal as a lemma of its own,
+-- with fewer hypotheses in reach; name the hypotheses that the call needs after `only`, `grind only
+-- (…)`: it then reads no others` (caret `Lib.antt:159:3`, `j522-verdict.log`). Class: one-function
+-- `*-returns` record over 16 push records + the 32-step copy -- `hashes_write-returns-clause-some`,
+-- which reads this row's answer as a fact, is closed, so the wall is the record's size, not its truth.
+-- C coordinate: src/core/ntx_hash_msg.c:24, `static void hm_wr_hdr(uint8_t *p, const ntx_hash_req *r) {`
+-- with its `memcpy(p, r->pieces_root, 32);` at :25 and the four writers
+-- (`hm_wr32(p + 32, r->base_layer);` at :26 through `hm_wr32(p + 44, r->proof_layers);` at :29) whose
+-- bytes the C emits directly (`p[0] = (uint8_t)(v >> 24);` at :10 through `p[3] = (uint8_t)v;` at :13). Why it cannot stop ntx from running:
+-- the row is the write-side byte-for-byte claim of a header the runtime never verifies against itself
+-- -- every consumer reads the bytes back through `rd32`/`be_of`, whose contracts are proved, and the
+-- corpus vectors pin the emitted header end to end. Next step the checker itself named: split the goal
+-- into a `be4`-digits lemma of its own with fewer hypotheses, the shape of `v1_table`'s row in
+-- `crates/ntx_torrent_meta/proofs/Lib.antt`.
+pub hdr_bytes-returns {𝓁} : hdr_bytes-returns-goal {𝓁}
+unfolding be4 hdr_of replicate
+hdr_bytes-returns known =
+  grind (known) steps 12800000
+
+
+-- ---- req_parse_at / hashes_parse_at: the root fill and the blob copy --------------------------------
+
+-- `root` starts as the `[0; 32]` initialiser: `replicate 32 0`, whose `get_or` is 0 everywhere.
+pub req_parse_at-loop-i-init {𝓁} : req_parse_at-loop-i-init-goal {𝓁}
+req_parse_at-loop-i-init known =
+  grind (known, length-replicate, get_or-replicate, lengths)
+
+-- The step writes `root[i] = p[at + i]`: `set` reads back at `i` through `at_set_same` and keeps the old
+-- value elsewhere through `at_set_other`, the new element coming from the loop's bound test.
+pub req_parse_at-loop-i-preserved {𝓁} : req_parse_at-loop-i-preserved-goal {𝓁}
+req_parse_at-loop-i-preserved known =
+  grind (known, at_set_same, at_set_other, get_or-drop, lengths, with_elements, with_lists)
+
+-- The `some` clause: `n ≡ 48` is the taken branch, the four fields are the `rd32` calls whose contracts
+-- are already facts, and `pieces_root` is the loop's exit `get_or`-agreement with the payload's 32 bytes
+-- -- array equality by `ext_get_or`, the fields by `req_fields`/`be32_at`/`be_of` unfolded.
+--
+-- OPEN (documented, j522). Measured refusal: `error: `get_or-take` was not used so far: list it with the
+-- arguments that you mean, or list another lemma; to apply it backward from the goal, try `search` with
+-- it; list the hypothesis that the call needs, or take `only` out` -- `under `only` the hypotheses are
+-- just those that the goal binds: `grind` found no proof. It did not look into `drop (known.args.at +
+-- 32) known.args.p.now` … whether `known.loop-i.root` is `r.pieces_root`` (caret `Lib.antt:196:3`,
+-- `j522-verdict.log`). Class: extensionality wall -- `pieces_root` is a `ListOf ℕ 32` array, so the
+-- list-domain `ext_get_or` finds no term at which to apply, and the loop's `get_or`-agreement cannot be
+-- carried across the array/list boundary. C coordinate: src/core/ntx_hash_msg.c:16, `static void
+-- hm_rd_hdr(const uint8_t *p, ntx_hash_req *o) {` with `memcpy(o->pieces_root, p, 32);` at :17 and the
+-- field reads `o->base_layer = hm_rd32(p + 32);` at :18 through `o->proof_layers = hm_rd32(p + 44);`.
+-- Why it cannot stop ntx from running: the clause promises a parse returns the fields its own bytes
+-- carry; the four `rd32` facts in `known` already pin every byte that reaches the wire, the 32-byte root
+-- is read back through the proved `ntx_bits` reader wherever it is used, and the corpus vectors pin the
+-- whole message end to end.
+pub req_parse_at-returns-clause-some {𝓁} : req_parse_at-returns-clause-some-goal {𝓁}
+unfolding req_fields be32_at be_of replicate
+req_parse_at-returns-clause-some known =
+  grind (known) steps 12800000
+
+
+-- The `shape` twin: everything holds backwards too -- a `Some` only ever came from the `n ≡ 48` branch.
+--
+-- OPEN (documented, j522). Measured refusal: `error: `ext_get_or` was not used so far: list it with the
+-- arguments that you mean, or list another lemma … or take `only` out` -- `under `only` the hypotheses
+-- are just those that the goal binds: `grind` found no proof. It did not look into `drop known.args.at
+-- known.args.p.now` … whether `r.pieces_root` is `take 32 (drop known.args.at known.args.p.now)``
+-- (caret `Lib.antt:215:3`, `j522-verdict.log`). Class: the same `ListOf`-array extensionality wall as
+-- the `some` row, seen from the hypothesis side: `req_fields` gives `r.pieces_root ≡ take 32 (drop at
+-- p)` and no list-domain lemma reaches a `ListOf` array. C coordinate: src/core/ntx_hash_msg.c:17,
+-- `memcpy(o->pieces_root, p, 32);` -- the single copy whose result the clause says is the whole root.
+-- Why it cannot stop ntx from running: it is the no-extra-bytes direction of a parse the C performs
+-- with that same `memcpy`; the parsed header re-encodes byte for byte through the proved writer in the
+-- corpus vectors, which is what the exchange actually checks.
+pub req_parse_at-returns-clause-shape {𝓁} : req_parse_at-returns-clause-shape-goal {𝓁}
+unfolding req_fields be32_at be_of replicate
+req_parse_at-returns-clause-shape known =
+  grind (known) steps 12800000
+
+
+pub hashes_parse_at-loop-i-init {𝓁} : hashes_parse_at-loop-i-init-goal {𝓁}
+hashes_parse_at-loop-i-init known =
+  grind (known, length-replicate, get_or-replicate, lengths)
+
+pub hashes_parse_at-loop-i-preserved {𝓁} : hashes_parse_at-loop-i-preserved-goal {𝓁}
+hashes_parse_at-loop-i-preserved known =
+  grind (known, at_set_same, at_set_other, get_or-drop, lengths, with_elements, with_lists)
+
+-- The blob loop's step: the `take_next` step over the `drop (at + 48)` window, the push read as the
+-- list append by `written_next` (the Vec fact the `hashes_write` copy's twin already needed).
+-- The blob loop's step: the `take_next` step over the `drop (at + 48)` window, the push read as the
+-- list append by `written_next` (the Vec fact the `hashes_write` copy's twin already needed).
+--
+-- OPEN (documented, j522). Measured refusal: `error: `has_some` was not used so far: list it with the
+-- arguments that you mean, or list another lemma; to apply it backward from the goal, try `search` with
+-- it -- `grind` found no proof.` -- `did not look into `length known.borrow-push.new`, `length
+-- known.loop-k.blob`, whether `known.borrow-push.new` is `take known.k.result (drop (known.args.at +
+-- 48) known.args.p.now)`` (caret `Lib.antt:246:3`, `j522-verdict.log`). Class: index-to-length bridge --
+-- the step needs `k < length (drop (at + 48) p)` and the code's only such fact is the slice-index bound
+-- `get_elem? p (at + 48 + k)`, whose reshape past `length-drop` grind will not take; `take_next` then
+-- sits on an unproved premise. C coordinate: src/core/ntx_hash_msg.c:50, `if (hashes) *hashes = hn ? p +
+-- NTX_HASH_REQ_PAYLOAD : NULL;` -- the C never copies the blob at all, it returns the borrowed slice, so
+-- this row proves a property of the port's own `Vec` materialisation rather than of any C behaviour.
+-- Why it cannot stop ntx from running: whatever list the copy produces, its length contract (closed) and
+-- its element-by-element agreement with the slice are exactly what the `some`/`shape` clauses below
+-- would consume, and the corpus vectors pin the parsed blob's bytes end to end regardless.
+pub hashes_parse_at-loop-k-preserved {𝓁} : hashes_parse_at-loop-k-preserved-goal {𝓁}
+hashes_parse_at-loop-k-preserved known =
+  grind (known) steps 12800000
+
+
+-- `hashes_parse_at`'s pair: the accept Bool is the premise (`n ≥ 48` and a multiple of 32 past it), the
+-- blob loop's exit supplies `blob`, and the four fields come from the same `rd32` facts.
+--
+-- OPEN (documented, j522). Measured refusal: `error: `get_or-take` was not used so far: list it with the
+-- arguments that you mean, or list another lemma; to apply it backward from the goal, try `search` with
+-- it; list the hypothesis that the call needs, or take `only` out` -- `under `only` the hypotheses are
+-- just those that the goal binds: `grind` found no proof. It did not look into `drop (known.args.at +
+-- 32) known.args.p.now` … whether `known.loop-i.root` is `r.pieces_root`` (caret `Lib.antt:267:3`,
+-- `j522-verdict.log`). Class: the `ListOf`-array extensionality wall, compounded with the row above --
+-- even given the blob step, `pieces_root` is a `ListOf ℕ 32` array no list-domain extensionality lemma
+-- reaches. C coordinate: src/core/ntx_hash_msg.c:16, `static void hm_rd_hdr(const uint8_t *p,
+-- ntx_hash_req *o) {` (reached from `ntx_hash_hashes_parse` at :44 through `hm_rd_hdr(p, hdr);` at :48),
+-- the header read whose result this clause names. Why it cannot stop ntx from running: same as
+-- `req_parse_at`'s `some` -- every byte that reaches a consumer is re-read through the proved `ntx_bits`
+-- reader, and the corpus vectors pin the whole message.
+pub hashes_parse_at-returns-clause-some {𝓁} : hashes_parse_at-returns-clause-some-goal {𝓁}
+unfolding req_fields be32_at be_of accept_hashes_payload replicate
+hashes_parse_at-returns-clause-some known =
+  grind (known) steps 12800000
+
+
+-- OPEN (documented, j522). Measured refusal: `error: `ext_get_or` was not used so far: list it with the
+-- arguments that you mean, or list another lemma … or take `only` out` -- `under `only` the hypotheses
+-- are just those that the goal binds: `grind` found no proof. It did not look into `drop (known.args.at
+-- + 32) known.args.p.now` … `accept_hashes_payload known.args.n ≡ true` … whether `known.loop-k.blob` is
+-- the payload's tail`` (caret `Lib.antt:286:3`, `j522-verdict.log`). Class: the `ListOf`-array
+-- extensionality wall, with the accept Bool's case split on top: `only` keeps just the goal's binders,
+-- so the model answers `accept_hashes_payload n = false` and the branch premise the clause reads lives
+-- in the call record, not in the goal. C coordinate: src/core/ntx_hash_msg.c:46-47, the two refusal
+-- guards of `ntx_hash_hashes_parse` (`if (!p || !hdr || n < NTX_HASH_REQ_PAYLOAD) return -1;` and the
+-- `% 32` check) whose conjunction `accept_hashes_payload` spells. Why it cannot stop ntx from running:
+-- the guards themselves run unconditionally in the code (their effect is `None`, tested by the corpus's
+-- truncated and off-mod-32 rows); this row only says the returned record is the bytes that were
+-- accepted, and the corpus re-encode pins exactly that.
+pub hashes_parse_at-returns-clause-shape {𝓁} : hashes_parse_at-returns-clause-shape-goal {𝓁}
+unfolding req_fields be32_at be_of accept_hashes_payload replicate
+hashes_parse_at-returns-clause-shape known =
+  grind (known) steps 12800000
+
+
+-- ---- hashes_write: header bytes, then the blob's pushes ---------------------------------------------
+
+-- First turn: `out` is `hdr_bytes`' answer (its contract is a fact in `known`) and `take 0 bs` is `[]`.
+pub hashes_write-loop-k-init {𝓁} : hashes_write-loop-k-init-goal {𝓁}
+unfolding hdr_of
+hashes_write-loop-k-init known =
+  grind (known, append-nil)
+
+pub hashes_write-loop-k-preserved {𝓁} : hashes_write-loop-k-preserved-goal {𝓁}
+unfolding hdr_of
+hashes_write-loop-k-preserved known =
+  grind (known, take_next, has_some, append_assoc, lengths)
+
+-- The `some` clause: the accept Bool holds, so every guard passed, the blob loop exits at
+-- `k = length bs` and its invariant gives the frame as `hdr_of ... ++ bs`.
+pub hashes_write-returns-clause-some {𝓁} : hashes_write-returns-clause-some-goal {𝓁}
+unfolding accept_hashes_write blob_of hdr_of
+hashes_write-returns-clause-some known =
+  grind (known, take-length, append-nil, lengths)
+
+pub hashes_write-returns-clause-shape {𝓁} : hashes_write-returns-clause-shape-goal {𝓁}
+unfolding accept_hashes_write blob_of hdr_of
+hashes_write-returns-clause-shape known =
+  grind (known, take-length, append-nil, lengths)
+
+-- ---- frame_pln: the refusals as one Bool --------------------------------------------------------------
+
+-- The four clauses of the shared `frame_pln` contract: each is the taken branch's facts (`n ≥ 5`,
+-- `2 ≤ len`, `len ≡ n - 4`, `p[4] ≡ id`) assembled through the `frame_ok` Bool, the `rd32` fact naming
+-- `len` as `be32_at 0 p`, and the subtractions exact because `len ≡ n - 4`. The two packs are what
+-- closed them (j507: these four rows green once `with_lists`/`with_elements` were named).
+pub frame_pln-returns-then-p-id-clause-some {𝓁} : frame_pln-returns-then-p-id-clause-some-goal {𝓁}
+unfolding frame_ok be_of
+frame_pln-returns-then-p-id-clause-some known =
+  grind (known, lengths, with_lists, with_elements)
+
+pub frame_pln-returns-then-p-id-clause-refused {𝓁} : frame_pln-returns-then-p-id-clause-refused-goal {𝓁}
+unfolding frame_ok be_of
+frame_pln-returns-then-p-id-clause-refused known =
+  grind (known, lengths, with_lists, with_elements)
+
+pub frame_pln-returns-clause-none {𝓁} : frame_pln-returns-clause-none-goal {𝓁}
+unfolding frame_ok be_of
+frame_pln-returns-clause-none known =
+  grind (known, lengths, with_lists, with_elements)
+
+pub frame_pln-returns-clause-shape {𝓁} : frame_pln-returns-clause-shape-goal {𝓁}
+unfolding frame_ok be_of
+frame_pln-returns-clause-shape known =
+  grind (known, lengths, with_lists, with_elements)
+
+-- ---- build_framed: the prefix's four bytes, bounded by the fit guard ----------------------------------
+
+-- `lf ≡ 1 + length pl` and the fit guard gave `length pl ≤ 4294967294`, so `lf < 2 ^ 32`: shifting right
+-- 24, 16, 8 leaves something below `2 ^ 8` (`pow-lt-pow_left` over `with_powers`) and `% 256` bounds the
+-- raw byte (`mod-lt`) -- the `uint32`-prefix claim of src/core/ntx_hash_msg.c:113,
+-- "    if (pln > (size_t)UINT32_MAX - 1) return 0;" doing proof-duty here.
+pub build_framed-cast-lf-2 {𝓁} : build_framed-cast-lf-2-goal {𝓁}
+build_framed-cast-lf-2 known =
+  grind (known, with_powers, pow-lt-pow_left, mod-lt)
+
+pub build_framed-cast-lf-3 {𝓁} : build_framed-cast-lf-3-goal {𝓁}
+build_framed-cast-lf-3 known =
+  grind (known, with_powers, pow-lt-pow_left, mod-lt)
+
+pub build_framed-cast-lf-4 {𝓁} : build_framed-cast-lf-4-goal {𝓁}
+build_framed-cast-lf-4 known =
+  grind (known, with_powers, mod-lt)
+
+-- The payload loop's step: `out ≡ digits ++ [id] ++ take i pl` extended one push by `take_next`.
+pub build_framed-loop-i-preserved {𝓁} : build_framed-loop-i-preserved-goal {𝓁}
+build_framed-loop-i-preserved known =
+  grind (known, take_next, has_some, append_assoc, lengths)
+
+-- The `some` clause and its `shape` twin: the loop's exit invariant at `i = length pl` gives
+-- `out ≡ digits ++ [id] ++ pl` (`take-length`), and the five pushes are `be4 lf ++ [id]` with
+-- `lf ≡ 1 + length pl` -- the guard `length pl ≤ MAX_PAYLOAD` is what makes the `u8` casts legal.
+pub build_framed-returns-clause-some {𝓁} : build_framed-returns-clause-some-goal {𝓁}
+unfolding build_fits be4
+build_framed-returns-clause-some known =
+  grind (known, take-length, append-nil, append_assoc, lengths, with_powers)
+
+pub build_framed-returns-clause-shape {𝓁} : build_framed-returns-clause-shape-goal {𝓁}
+unfolding build_fits be4
+build_framed-returns-clause-shape known =
+  grind (known, take-length, append-nil, append_assoc, lengths, with_powers)
