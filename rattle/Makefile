@@ -58,4 +58,4 @@ needs:
 # labelled "verified". This checks the cites that quote, and says plainly how many quote nothing. Like
 # `needs`, deliberately not a prerequisite of `prove`: it is a claim about comments, not about obligations.
 cites:
-	@python3 tools/cite_check.py --quiet crates/* testdata
+	@python3 tools/cite_check.py --quiet --ratchet tools/cite-baseline.json crates/* testdata

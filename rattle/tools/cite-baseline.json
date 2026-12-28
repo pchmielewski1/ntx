@@ -1,0 +1,19 @@
+{
+ "crates/ntx_bencode": 91,
+ "crates/ntx_bits": 10,
+ "crates/ntx_hash_msg": 0,
+ "crates/ntx_hkdf": 29,
+ "crates/ntx_hmac": 6,
+ "crates/ntx_magnet": 102,
+ "crates/ntx_merkle": 0,
+ "crates/ntx_rng": 0,
+ "crates/ntx_sha1": 9,
+ "crates/ntx_sha256": 9,
+ "crates/ntx_sha3": 18,
+ "crates/ntx_sha512": 13,
+ "crates/ntx_torrent_meta": 309,
+ "crates/spike": 0,
+ "crates/spike_bin": 0,
+ "testdata": 118,
+ "tools/cite-baseline.json": 0
+}

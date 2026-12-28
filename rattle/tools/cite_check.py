@@ -30,6 +30,7 @@ what the line actually says.
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import sys
@@ -213,9 +214,77 @@ def self_test(repo: pathlib.Path) -> int:
     if bad != 0:
         bad_cases.append(f"prose-only cite reported {bad} bad (want 0 -- that is the false-positive class)")
 
+    # The ratchet, pinned: debt may shrink, never grow, and a ceiling that cannot be read is a stop.
+    import contextlib
+    import io
+    base = root / "cite-baseline.json"
+
+    def rc(counts, write=False):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return ratchet(counts, str(base), write)
+
+    if rc({"crates/demo": 4}, write=True) != 0:
+        bad_cases.append("recording a ceiling must succeed")
+    if rc({"crates/demo": 5}) == 0:
+        bad_cases.append("unverified cites growing past the recorded ceiling must fail the gate")
+    if rc({"crates/demo": 4}) != 0:
+        bad_cases.append("sitting exactly at the ceiling must pass")
+    if rc({"crates/demo": 2}) != 0:
+        bad_cases.append("shrinking cite debt must pass")
+    if rc({"crates/brand-new": 1}) == 0:
+        bad_cases.append("a target with no recorded ceiling must fail, not be skipped")
+    with contextlib.redirect_stdout(io.StringIO()):
+        missing = ratchet({"crates/demo": 1}, str(root / "no-such-baseline.json"), False)
+    if missing == 0:
+        bad_cases.append("a missing baseline must stop with an error, never report success")
+
     print("self-test: " + ("FAIL\n  " + "\n  ".join(bad_cases) if bad_cases else
-                           "ok -- stale coordinate caught, dead coordinate named, prose ignored, clean passes"))
+                           "ok -- stale coordinate caught, dead coordinate named, prose ignored, clean"
+                           " passes, ratchet holds (grow fails, shrink passes, missing ceiling stops)"))
     return 1 if bad_cases else 0
+
+
+def ratchet(counts, path, write):
+    """Cite debt may shrink, never grow. `counts` maps a scanned target to its unverified count.
+
+    An UNVERIFIED cite is one nobody read against the C -- 714 of them tree-wide on 2026-12-28, most of them
+    in `crates/ntx_torrent_meta` (309) -- and a report that only prints the number is a backlog nobody owns.
+    Recorded per target, it becomes a ceiling: a crate that adds a quote-less cite fails the gate, and a crate
+    that burns debt down is told so it can lower the ceiling.
+
+    What this deliberately does NOT do is fill the quotes in. `ntx_hash_msg` reached 0 unverified by taking
+    each quotation mechanically from the C line at its own coordinate, which is honest only because a human
+    read each pairing: a quotation copied from the cited line always *matches*, so automating it would turn
+    714 "unchecked" rows into 714 "checked" rows without anyone comparing the claim to the code. The gate
+    checks that a quote matches its coordinate, never that it is the quote the comment means.
+    """
+    p = pathlib.Path(path)
+    if write:
+        p.write_text(json.dumps({k: counts[k] for k in sorted(counts)}, indent=1, sort_keys=True) + "\n",
+                     encoding="utf-8")
+        print(f"ratchet: recorded {sum(counts.values())} unverified cite(s) across {len(counts)} target(s)"
+              f" as the ceiling in {p}")
+        return 0
+    if not p.is_file():
+        print(f"ratchet: no baseline at {p}. Run `python3 tools/cite_check.py … --ratchet-write` once, by"
+              f" hand, having read what you are certifying. A red gate is a work item, not an ambient state.")
+        return 1
+    ceiling = json.loads(p.read_text(encoding="utf-8"))
+    rc = 0
+    for k in sorted(counts):
+        was, now = ceiling.get(k), counts[k]
+        if was is None:
+            print(f"RATCHET {k}: new target with {now} unverified cite(s) and no recorded ceiling."
+                  f" Quote its cites or add it to the baseline by hand.")
+            rc = 1
+        elif now > was:
+            print(f"RATCHET {k}: unverified cites grew {was} -> {now} (+{now - was}). A cite that quotes"
+                  f" nothing is a claim nobody read against the C. Quote it, or drop it.")
+            rc = 1
+        elif now < was:
+            print(f"ratchet {k}: {was} -> {now}, {was - now} closed. Lower the ceiling by hand so the next"
+                  f" writer cannot quietly spend it back.")
+    return rc
 
 
 def main(argv: list[str]) -> int:
@@ -230,14 +299,19 @@ def main(argv: list[str]) -> int:
     while repo != repo.parent and not (repo / ".git").exists():
         repo = repo.parent
     bad = unverified = total = 0
+    counts = {}
     for a in args:
         b, u, t = scan(pathlib.Path(a), repo, quiet)
         print(f"== {a}: {t} cite(s), {b} bad, {u} unverified")
+        counts[a] = counts.get(a, 0) + u
         bad, unverified, total = bad + b, unverified + u, total + t
     if bad:
         return 1
     print(f"ok: {total - unverified}/{total} cite(s) carry an adjacent quotation that matches; "
           f"{unverified} quote nothing (unchecked, which is not the same as clean)")
+    if "--ratchet" in argv or "--ratchet-write" in argv:
+        base = argv[argv.index("--ratchet") + 1] if "--ratchet" in argv else "tools/cite-baseline.json"
+        return ratchet(counts, base, "--ratchet-write" in argv)
     return 0
 
 
