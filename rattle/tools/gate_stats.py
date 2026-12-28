@@ -112,12 +112,25 @@ def terms_of(block):
 
 # A declaration head in AnTT starts at column 0. That is the whole discriminator: tactic lines are indented,
 # so walking up from a caret to the first unindented head cannot over-attribute to whatever `pub` sat above.
+# `pub(crate) fn` is as much a declaration head as `pub fn` is, so the visibility prefix has to be consumed
+# with its parenthesised argument: without it the name group matched the literal word `pub` and the head
+# matched on the `(` that follows it. Measured on ntx_rng's round-4 sabotage (rng14-R4SABOTAGE.log), where a
+# `pub(crate) fn keep_going` contract row was counted as a failed PROOF declaration named `pub`.
+VIS = re.compile(r"pub\s*\([^)]*\)\s+|pub\s+")
 DECL_HEAD = re.compile(
-    r"(?:pub\s+|mutual\s+|partial\s+)*(?:abbrev\s+|theorem\s+|lemma\s+|def\s+|data\s+|record\s+|structure\s+|mod\s+)*"
+    r"(?:(?:pub\s*\([^)]*\)|pub|mutual|partial)\s+)*(?:"
+    r"abbrev\s+|theorem\s+|lemma\s+|def\s+|data\s+|record\s+|structure\s+|mod\s+)*"
     r"([A-Za-z_][^\s,;:=()\[\]{}|;<>*+/%\\]*)\s*[:=({]"
 )
 KEYWORDS = ("pub ", "mutual ", "partial ", "fn ", "let ", "abbrev ", "theorem ", "lemma ", "def ", "data ",
             "record ", "structure ", "mod ")
+# Words that are never a declaration's name. A prefix that fails to be consumed above shows up as one of
+# these, and reporting it as a failing declaration is worse than reporting nothing.
+RESERVED = frozenset({"pub", "crate", "in", "mut", "fn", "let", "if", "else", "while", "return", "where",
+                      "type", "impl", "instance", "use", "as", "then", "do", "of", "for", "with"})
+# A declaration whose contract the checker is refusing: code, not proof. `names` (the poison input) is only
+# ever proof declarations.
+CODE_KINDS = frozenset({"fn", "data", "record"})
 
 
 def _decl_at(path_hint, line_no, root, printed_text):
@@ -145,7 +158,7 @@ def _decl_at(path_hint, line_no, root, printed_text):
             if not text.strip() or text[0].isspace() or text.lstrip().startswith("--"):
                 continue
             m = DECL_HEAD.match(text)
-            if m and m.group(1) not in TACTICS:
+            if m and m.group(1) not in TACTICS and m.group(1) not in RESERVED:
                 return m.group(1)
         return None
     return None
@@ -159,7 +172,30 @@ def _strip_keywords(text):
             if text.startswith(kw):
                 text = text[len(kw):]
                 changed = True
+        m = VIS.match(text)
+        if m:
+            text = text[m.end():]
+            changed = True
     return text
+
+
+def _leading_kind(text):
+    """The last declaration keyword before the name -- `pub(crate) fn keep_going` -> `fn`.
+
+    That keyword, not the raw prefix, decides whether a failing row is a code-side contract refusal or a
+    proof declaration, so the bucket cannot depend on which visibility form the author happened to write.
+    """
+    kind, changed = None, True
+    while changed:
+        changed = False
+        for kw in KEYWORDS:
+            if text.startswith(kw):
+                kind, text = kw.strip(), text[len(kw):]
+                changed = True
+        m = VIS.match(text)
+        if m:
+            text, changed = text[m.end():], True
+    return kind
 
 
 def failed_names(blocks, root="."):
@@ -197,12 +233,14 @@ def failed_names(blocks, root="."):
                     break
                 # A code-side summary names the function whose contract is open. Citing a function is not a
                 # proof depending on an unproved lemma -- every proof cites the functions it talks about --
-                # so those are counted but never fed to the poison check. `pub fn` used to fall into the
-                # other bucket with the name `fn`, because only the first keyword was stripped.
-                bucket = summaries if text.startswith(("fn ", "data ", "record ", "pub fn ", "pub data ",
-                                                       "pub record ")) else names
+                # so those are counted but never fed to the poison check. The bucket is decided by the last
+                # keyword before the name, so no visibility form (`pub`, `pub(crate)`, `pub(super)`) can
+                # move a row between them; it used to be a prefix test, and `pub(crate) fn` matched none of
+                # the listed forms and landed in `names` under the name `pub`.
+                bucket = summaries if _leading_kind(text) in CODE_KINDS else names
                 name = re.split(r"[\s(:=⦃{]|→", _strip_keywords(text), 1)[0]
-                if name and not name.endswith("-goal") and name not in ("where",) and name not in TACTICS:
+                if (name and not name.endswith("-goal") and name not in ("where",)
+                        and name not in TACTICS and name not in RESERVED):
                     bucket.setdefault(name, where)
                 break
     return names, summaries, mute
@@ -326,16 +364,33 @@ def self_check():
         " 1 | pub fn fill(buffer: &mut [u8]) -> Option<()>",
         "   | ^",
     ]
+    # The round-4 `ntx_rng` sabotage: a contract refusal whose caret sat on a `pub(crate) fn` head. The
+    # prefix test did not match that form and the keyword strip did not consume `pub(crate)`, so the row was
+    # counted as a failed PROOF declaration named `pub` -- invisible to `poison` as a code row and, in a
+    # green log, a phantom proof failure.
+    crate_fn_block = [
+        "error: `keep_going` has goals that its tactic doesn't prove",
+        "  --> crates/x/src/lib.rt:2:1",
+        "   |",
+        " 2 | pub(crate) fn keep_going(stagnant: usize, progressed: usize, asked: usize) -> bool",
+        "   | ^",
+    ]
     with tempfile.TemporaryDirectory() as d:
         (pathlib.Path(d) / "crates/x/proofs").mkdir(parents=True)
         (pathlib.Path(d) / "crates/x/src").mkdir(parents=True)
         (pathlib.Path(d) / "crates/x/proofs/Lib.antt").write_text(
             "lemma-thing : Type 0\nlemma-thing =\n    grind only (nothing)\n", encoding="utf-8")
-        (pathlib.Path(d) / "crates/x/src/lib.rt").write_text("pub fn fill(x: u8) -> u8 { x }\n", encoding="utf-8")
+        (pathlib.Path(d) / "crates/x/src/lib.rt").write_text(
+            "pub fn fill(buffer: &mut [u8]) -> Option<()>\npub(crate) fn keep_going(stagnant: usize) -> bool\n",
+            encoding="utf-8")
         names, summaries, mute = failed_names([tactic_block, code_block], d)
-    assert set(names) == {"lemma-thing"}, f"a caret on a bare tactic must name its declaration, got {names}"
-    assert set(summaries) == {"fill"}, f"`pub fn` must name the function, not `fn`, got {summaries}"
-    assert mute == {}, f"a matching file must attribute, got {mute}"
+        assert set(names) == {"lemma-thing"}, f"a caret on a bare tactic must name its declaration, got {names}"
+        assert set(summaries) == {"fill"}, f"`pub fn` must name the function, not `fn`, got {summaries}"
+        assert mute == {}, f"a matching file must attribute, got {mute}"
+        cn, cs, cm = failed_names([crate_fn_block], d)
+        assert cn == {}, f"a `pub(crate) fn` contract refusal is code, not a failed proof, got {cn}"
+        assert set(cs) == {"keep_going"}, f"`pub(crate) fn` must name the function, got {cs}"
+        assert cm == {}, f"a `pub(crate) fn` head must attribute, got {cm}"
     # The same log against a file that has since been edited must name nothing rather than guess: line 3 no
     # longer says what the log printed there, and guessing would blame whichever head sits above.
     with tempfile.TemporaryDirectory() as d:
