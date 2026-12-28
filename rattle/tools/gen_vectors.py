@@ -7140,6 +7140,583 @@ def check_merkle(repo: Path, rt: Path) -> int:
     print(f"{len(rows)} rows, {fails} failure(s)")
     return 1 if fails else 0
 
+# --- hashmsg -- Task 10: the BEP 52 codec's corpus, `test/vectors/bep52/hash_*.bin` --------------
+#
+# The six fixtures the C driver `test/t_hash_msg.c` reads, as a `--check`able table. Rows come from
+# the `.bin` files and their `.meta.json` sidecars -- bytes from the files, fields from the sidecars
+# -- and `--check` cross-derives each row against the compiled C: the builder reproduces the `.bin`
+# byte for byte from the sidecar's fields, the parser recovers the sidecar's fields and blob hex from
+# the `.bin`, and the header's own sentence says what the payload length means. The C is compiled
+# here (`cc_hashmsg`), so every `--check` claim is byte-identity with the C. It says nothing about
+# the Rattle crate: the crate's codec computing what the table records is the behaviour evidence of
+# the table reads in `crates/ntx_hash_msg/src/tests.rt`, which run in the compiled test binary. A
+# row whose `.bin` disagrees with its sidecar stops the tool -- the fixture is the oracle and a
+# lying fixture is exactly what this table exists to catch.
+
+import json  # the sidecars; kept here, below the line-number cites of crates/ntx_merkle/src/tests.rt, so no line above ever moves
+
+HASHMSG_STEMS: list[str] = ["hash_request_leaf", "hash_request_piece_layer", "hash_request_illegal_length", "hash_request_illegal_index", "hash_reject", "hashes_omitted_proof_layers"]
+
+HASHMSG_TESTS_RT = REPO_ROOT / "rattle" / "crates" / "ntx_hash_msg" / "src" / "tests.rt"
+
+HASHMSG_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct HashMsgKat { pub stem: &'static [u8], pub id: u8, pub pieces_root: &'static [u8],\n"
+    " pub bin: &'static [u8], pub blob: &'static [u8], pub base_layer: u32, pub index: u32,\n"
+    " pub length: u32, pub proof_layers: u32, pub legal: bool }"
+)
+
+HASHMSG_SOURCES = [
+    "test/vectors/bep52/hash_*.bin and the .meta.json sidecars beside them",
+    "test/t_hash_msg.c",
+    "src/core/ntx_hash_msg.c",
+    "src/core/ntx_hash_msg.h",
+]
+
+HASHMSG_NOTES = [
+    "bytes are the .bin files' own -- not the C's output: the C is asked to reproduce them the",
+    "way its driver asks the builder, test/t_hash_msg.c:131, \"expect(t, w == n && (size_t)tb == n && memcmp(out, bin, n) == 0);\" --",
+    "and --check fails when it cannot.",
+    "fields are the sidecars' fields.pieces_root / base_layer / index / length / proof_layers and",
+    "legality == \"legal\"; the blob is the hashes sidecar's fields.hashes.hex, which the driver",
+    "compares against the .bin, test/t_hash_msg.c:193, \"expect(t, hx && hex_to(hx, hexp, 192) && memcmp(hashes, hexp, 192) == 0);\".",
+    "`--check hashmsg` compiles src/core/ntx_hash_msg.c and compares the compiled C with this",
+    "table -- byte-identity with the C, and nothing about the Rattle port. The table reads in",
+    "crates/ntx_hash_msg/src/tests.rt run in the binary; they are the behaviour evidence.",
+]
+
+
+@dataclass(frozen=True)
+class HashMsgRow:
+    stem: str
+    id: int
+    pieces_root: bytes
+    bin: bytes
+    blob: bytes
+    base_layer: int
+    index: int
+    length: int
+    proof_layers: int
+    legal: bool
+    payload_bytes: int
+    total_bytes: int
+    bin_path: Path
+    meta_path: Path
+
+
+def _hashmsg_line(needle: str, file: Path | None = None) -> tuple[int, str]:
+    """(line number, exact text) of the first line of `file` containing `needle`, or a stop. A quote
+    that does not match the line it claims is the one gate failure this whole shape exists to
+    prevent, and discovering it at the checker costs a build -- so the region's citations are read
+    back from their files, never retyped."""
+    path = file if file is not None else Path(__file__)
+    for i, ln in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if needle in ln:
+            return i, ln.strip()
+    sys.exit(f"error: no line of {path} contains {needle!r}")
+
+
+def hashmsg_rows(repo: Path) -> list[HashMsgRow]:
+    """The six corpus rows, read from the fixtures and their sidecars; every mismatch between the
+    pair stops the tool -- a `.bin` its own sidecar cannot describe is not a row, it is a finding."""
+    roots = []
+    rows = []
+    for stem in HASHMSG_STEMS:
+        bp = repo / "test" / "vectors" / "bep52" / f"{stem}.bin"
+        mp = repo / "test" / "vectors" / "bep52" / f"{stem}.meta.json"
+        if not bp.is_file() or not mp.is_file():
+            sys.exit(f"error: corpus fixture {bp} or its sidecar is missing")
+        meta = json.loads(mp.read_text(encoding="utf-8"))
+        f = meta["fields"]
+        fr = meta["framing"]
+        blob = bytes.fromhex(f["hashes"]["hex"]) if "hashes" in f else b""
+        row = HashMsgRow(stem, meta["msg"]["id"], bytes.fromhex(f["pieces_root"]),
+                         bp.read_bytes(), blob, f["base_layer"], f["index"], f["length"],
+                         f["proof_layers"], meta["legality"] == "legal",
+                         fr["payload_bytes"], fr["total_bytes"], bp, mp)
+        # the driver's own sidecar bars: check_framing's total/prefix/id reads of the `.bin`,
+        # test/t_hash_msg.c:92, "rd32(bin) == (uint32_t)(pb + 1) && n == (size_t)pb + 5);"
+        if len(row.bin) != row.total_bytes or row.bin[4] != row.id \
+                or int.from_bytes(row.bin[:4], "big") != row.payload_bytes + 1:
+            sys.exit(f"error: {stem}.bin does not match its sidecar's framing")
+        if len(row.blob) != row.payload_bytes - 48 or len(row.blob) % 32:
+            sys.exit(f"error: {stem}.meta.json's fields.hashes.hex is not the trailing blob of the frame")
+        roots.append(row.pieces_root)
+        rows.append(row)
+    if len(set(roots)) != 1:
+        sys.exit("error: the corpus's pieces_root is not one root across the six sidecars")
+    return rows
+
+
+def hashmsg_case(row: HashMsgRow) -> tuple[str, str]:
+    def flag(b: bool) -> str:
+        return "true" if b else "false"
+    body = (
+        "HashMsgKat {\n"
+        f"        stem: {byte_literal(row.stem.encode(), '        ')},\n"
+        f"        id: 0x{row.id:02x}u8,\n"
+        f"        pieces_root: {byte_literal(row.pieces_root, '        ')},\n"
+        f"        bin: {byte_literal(row.bin, '        ')},\n"
+        f"        blob: {byte_literal(row.blob, '        ')},\n"
+        f"        base_layer: {row.base_layer}u32,\n"
+        f"        index: {row.index}u32,\n"
+        f"        length: {row.length}u32,\n"
+        f"        proof_layers: {row.proof_layers}u32,\n"
+        f"        legal: {flag(row.legal)},\n"
+        "    }"
+    )
+    return row.stem, body
+
+
+def extract_hashmsg(repo: Path) -> tuple:
+    rows = hashmsg_rows(repo)
+    return ([Block(HASHMSG_STRUCT, "HashMsgKat", "HASHMSG_KATS",
+                   [hashmsg_case(r) for r in rows])],
+            HASHMSG_SOURCES, HASHMSG_NOTES)
+
+
+# --- the probe: the compiled C, asked the driver's questions ---------------------------------------
+
+HASHMSG_DRIVER_C = r"""
+/* Throwaway: the driver's own questions, one stdin record per ask, one stdout line per ask.
+   `req|rej <root-hex> <bl> <ix> <ln> <pl>` builds with ntx_hash_msg_build_request/-reject,
+   `hashes <root-hex> <bl> <ix> <ln> <pl> <blob-hex>` builds with ntx_hash_msg_build_hashes,
+   `parse <frame-hex>` parses with the framed parser whose id the frame's own byte 4 names. The
+   fields -- root included -- are the sidecar's, so a builder frame that differs from the .bin is
+   a real disagreement, not a restatement. Builders answer hex or `no`; `parse` answers
+   `ok\t<bl> <ix> <ln> <pl>\t<blob-hex>` or `no`. Same inclusion the C driver uses, below. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include "__ROOT__/src/core/ntx_hash_msg.c"
+
+static void put_hex(const uint8_t *b, size_t n) {
+    for (size_t i = 0; i < n; i++) printf("%02x", b[i]);
+}
+
+static int hx(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* `hex` is 2n hex digits into `dst`, or 0 on anything else. */
+static int hex_into(char *hex, uint8_t *dst, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        int hi = hx(hex[2 * i]), lo = hx(hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) return 0;
+        dst[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 1;
+}
+
+/* the next space-delimited field of `*pp`, terminated in place; NULL at the end. */
+static char *next_field(char **pp) {
+    char *s = *pp;
+    if (!*s) return NULL;
+    char *sp = strchr(s, ' ');
+    if (sp) { *sp = 0; *pp = sp + 1; } else { *pp = s + strlen(s); }
+    return s;
+}
+
+int main(void) {
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t len;
+    while ((len = getline(&line, &cap, stdin)) != -1) {
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        char *pp = line;
+        char *verb = next_field(&pp);
+        if (!verb) { fprintf(stderr, "bad record\n"); return 2; }
+        if (!strcmp(verb, "req") || !strcmp(verb, "rej")) {
+            char *root_hex = next_field(&pp);
+            char *f_bl = next_field(&pp), *f_ix = next_field(&pp);
+            char *f_ln = next_field(&pp), *f_pl = next_field(&pp);
+            unsigned bl, ix, ln, pl;
+            if (!root_hex || !f_bl || !f_ix || !f_ln || !f_pl
+                    || sscanf(f_bl, "%u", &bl) != 1 || sscanf(f_ix, "%u", &ix) != 1
+                    || sscanf(f_ln, "%u", &ln) != 1 || sscanf(f_pl, "%u", &pl) != 1) {
+                fprintf(stderr, "bad fields\n"); return 2;
+            }
+            ntx_hash_req r;
+            memset(&r, 0, sizeof r);
+            if (!hex_into(root_hex, r.pieces_root, 32)) { fprintf(stderr, "bad hex\n"); return 2; }
+            r.base_layer = bl; r.index = ix; r.length = ln; r.proof_layers = pl;
+            uint8_t out[1024];
+            size_t w = !strcmp(verb, "req") ? ntx_hash_msg_build_request(out, sizeof out, &r)
+                                            : ntx_hash_msg_build_reject(out, sizeof out, &r);
+            if (!w) { printf("no\n"); continue; }
+            put_hex(out, w);
+            printf("\n");
+        } else if (!strcmp(verb, "hashes")) {
+            char *root_hex = next_field(&pp);
+            char *f_bl = next_field(&pp), *f_ix = next_field(&pp);
+            char *f_ln = next_field(&pp), *f_pl = next_field(&pp);
+            unsigned bl, ix, ln, pl;
+            if (!root_hex || !f_bl || !f_ix || !f_ln || !f_pl
+                    || sscanf(f_bl, "%u", &bl) != 1 || sscanf(f_ix, "%u", &ix) != 1
+                    || sscanf(f_ln, "%u", &ln) != 1 || sscanf(f_pl, "%u", &pl) != 1) {
+                fprintf(stderr, "bad fields\n"); return 2;
+            }
+            char *hex = pp;
+            size_t hl = strlen(hex);
+            if (hl % 2) { fprintf(stderr, "odd hex\n"); return 2; }
+            size_t hn = hl / 2;
+            uint8_t *blob = malloc(hn ? hn : 1);
+            if (!hex_into(hex, blob, hn)) { fprintf(stderr, "bad hex\n"); return 2; }
+            ntx_hash_req hdr;
+            memset(&hdr, 0, sizeof hdr);
+            if (!hex_into(root_hex, hdr.pieces_root, 32)) { fprintf(stderr, "bad hex\n"); return 2; }
+            hdr.base_layer = bl; hdr.index = ix; hdr.length = ln; hdr.proof_layers = pl;
+            uint8_t out[1024];
+            size_t w = ntx_hash_msg_build_hashes(out, sizeof out, &hdr, blob, hn);
+            free(blob);
+            if (!w) { printf("no\n"); continue; }
+            put_hex(out, w);
+            printf("\n");
+        } else if (!strcmp(verb, "parse")) {
+            char *rest = pp;
+            size_t hl = strlen(rest);
+            if (hl % 2) { fprintf(stderr, "odd hex\n"); return 2; }
+            size_t n = hl / 2;
+            uint8_t *buf = malloc(n ? n : 1);
+            if (!hex_into(rest, buf, n)) { fprintf(stderr, "bad hex\n"); return 2; }
+            uint8_t id = n >= 5 ? buf[4] : 0;
+            if (id == 22) {
+                ntx_hash_req hdr;
+                const uint8_t *hashes = NULL;
+                size_t hn = 0;
+                if (ntx_hash_msg_parse_hashes(buf, n, &hdr, &hashes, &hn) != 0) {
+                    printf("no\n"); free(buf); continue;
+                }
+                printf("ok\t%u %u %u %u\t", hdr.base_layer, hdr.index, hdr.length,
+                       hdr.proof_layers);
+                put_hex(hashes ? hashes : buf, hn);
+                printf("\n");
+            } else {
+                ntx_hash_req r;
+                int rc = id == 23 ? ntx_hash_msg_parse_reject(buf, n, &r)
+                                  : ntx_hash_msg_parse_request(buf, n, &r);
+                if (rc != 0) { printf("no\n"); free(buf); continue; }
+                printf("ok\t%u %u %u %u\t\n", r.base_layer, r.index, r.length, r.proof_layers);
+            }
+            free(buf);
+        } else {
+            fprintf(stderr, "bad verb\n"); return 2;
+        }
+    }
+    free(line);
+    return 0;
+}
+"""
+
+
+def cc_hashmsg(rows: list[HashMsgRow]) -> list[str]:
+    """Compile the probe against the read-only C and ask every row twice -- build from the sidecar's
+    fields, parse the `.bin` -- two answer lines per row, in order."""
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if not cc:
+        sys.exit("error: no C compiler found for the hashmsg probe")
+    scratch = Path(tempfile.mkdtemp(prefix=".fex-kat-", dir=REPO_ROOT / "rattle"))
+    try:
+        src = scratch / "driver.c"
+        src.write_text(HASHMSG_DRIVER_C.replace("__ROOT__", str(REPO_ROOT)), encoding="utf-8")
+        exe = scratch / "driver"
+        cmd = [cc, "-O1", "-std=gnu11", str(src), "-o", str(exe)]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            sys.exit(f"error: hashmsg probe compile failed:\n{proc.stdout}{proc.stderr}")
+        asks = []
+        for r in rows:
+            if r.id == 22:
+                asks.append(f"hashes {r.pieces_root.hex()} {r.base_layer} {r.index} "
+                            f"{r.length} {r.proof_layers} {r.blob.hex()}")
+            else:
+                asks.append(f"{'req' if r.id == 21 else 'rej'} {r.pieces_root.hex()} "
+                            f"{r.base_layer} {r.index} {r.length} {r.proof_layers}")
+            asks.append(f"parse {r.bin.hex()}")
+        stdin = "".join(a + "\n" for a in asks)
+        run = subprocess.run([str(exe)], input=stdin, capture_output=True, text=True)
+        if run.returncode != 0:
+            sys.exit(f"error: hashmsg probe failed: {run.stderr}")
+        lines = run.stdout.splitlines()
+        if len(lines) != len(asks):
+            sys.exit(f"error: the probe answered {len(lines)} lines for {len(asks)} asks")
+        return lines
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+# --- the generated region in the crate's own test module -----------------------------------------
+
+HASHMSG_TESTS_HEAD = "// ---- generated hashmsg table reads: rattle/tools/gen_vectors.py `hashmsg` family ----"
+HASHMSG_TESTS_TAIL = "// ---- end generated hashmsg table reads ----"
+
+
+def hashmsg_rows_from_rt(text: str) -> list[tuple]:
+    """Every row of a generated `hashmsg.rt`, back as a record: the check compares the whole file
+    field by field, so a hand-edit or a drifted literal cannot survive it."""
+    out = []
+    for m in re.finditer(r"\n    HashMsgKat \{(.*?)\n    \}", text, re.S):
+        body = m.group(1)
+
+        def field(name: str) -> bytes:
+            f = re.search(rf"{name}: &\[(.*?)\],(?:\n|\Z)", body, re.S)
+            if not f:
+                sys.exit(f"error: no {name} in a HashMsgKat")
+            return rt_bytes(f.group(1))
+
+        def number(name: str) -> int:
+            f = re.search(rf"{name}: (0x[0-9a-f]+|\d+)(?:u8|u16|u32|u64|usize)?,(?:\n|\Z)", body)
+            if not f:
+                sys.exit(f"error: no {name} in a HashMsgKat")
+            return int(f.group(1), 0)
+
+        def flag(name: str) -> bool:
+            f = re.search(rf"{name}: (true|false),(?:\n|\Z)", body)
+            if not f:
+                sys.exit(f"error: no {name} in a HashMsgKat")
+            return f.group(1) == "true"
+
+        out.append((field("stem").decode(), number("id"), field("pieces_root"), field("bin"),
+                    field("blob"), number("base_layer"), number("index"), number("length"),
+                    number("proof_layers"), flag("legal")))
+    if not out:
+        sys.exit("error: no HashMsgKat entries in the generated file")
+    return out
+
+
+def hashmsg_tests_text(rows: list[HashMsgRow]) -> str:
+    """The generated region of `crates/ntx_hash_msg/src/tests.rt`: the reads of the table that
+    replace the fixture literals the crate used to inline, plus the facts they read. Byte-compared
+    by `--check`, so the tests cannot disagree with the vectors they read."""
+    n_stems, t_stems = _hashmsg_line("HASHMSG_STEMS: list[str] =")
+    n_blob, t_blob = _hashmsg_line("expect(t, hx && hex_to(hx, hexp, 192)",
+                                   REPO_ROOT / "test" / "t_hash_msg.c")
+    n_len, t_len = _hashmsg_line("hashes message carrying hashes_nbytes hash bytes, i.e. 48 + hashes_nbytes",
+                                 REPO_ROOT / "src" / "core" / "ntx_hash_msg.h")
+    n_build, t_build = _hashmsg_line(
+        "size_t ntx_hash_msg_hashes_payload_len(const ntx_hash_req *hdr, size_t hashes_nbytes)",
+        REPO_ROOT / "src" / "core" / "ntx_hash_msg.h")
+    out = [
+        HASHMSG_TESTS_HEAD,
+        "// Generated by rattle/tools/gen_vectors.py -- do not edit by hand. `python3",
+        "// rattle/tools/gen_vectors.py hashmsg` rewrites everything between the two markers from",
+        "// test/vectors/bep52/hash_*.bin and their .meta.json sidecars, and `--check hashmsg`",
+        "// byte-compares this region and rattle/testdata/hashmsg.rt against that re-derivation and",
+        "// asks the compiled src/core/ntx_hash_msg.c -- via the probe in the tool -- to build every",
+        "// row from its sidecar's fields and parse every .bin back. Byte-identity with the C is",
+        "// what `--check` proves; the probes below run in the binary and are the behaviour evidence",
+        "// that the port answers what the table records. The corpus, quoted from the tool:",
+        f'//     rattle/tools/gen_vectors.py:{n_stems}, "{t_stems}"',
+        "// The blob is the sidecar's fields.hashes.hex, which the C driver compares against the",
+        f'// .bin the same way: test/t_hash_msg.c:{n_blob}, "{t_blob}"',
+        f'//     src/core/ntx_hash_msg.h:{n_len}, "{t_len}"',
+        f'//     src/core/ntx_hash_msg.h:{n_build}, "{t_build}"',
+        "",
+        "/// The row of the generated table the corpus file `stem` wrote.",
+        "fn hm_row(stem: &[u8]) -> HashMsgKat {",
+        "    let mut k: usize = 0;",
+        "    while k < HASHMSG_KATS.len() {",
+        "        if HASHMSG_KATS[k].stem == stem {",
+        "            return HASHMSG_KATS[k];",
+        "        }",
+        "        k += 1;",
+        "    }",
+        '    assert!(false);',
+        '    HASHMSG_KATS[0]',
+        "}",
+        "",
+    ]
+    # Each accessor ensures its frame's length: the row's length rides out of the accessor with
+    # the slice, the way merkle's row_layer refuses a stored hash that is not 32 bytes, so the
+    # bounds checks at the reads are the table's own facts and not luck.
+    rows_by_stem = {r.stem: r for r in hashmsg_rows(REPO_ROOT)}
+    for stem in HASHMSG_STEMS:
+        out += [
+            f"/// `{stem}.bin`, from the generated table.",
+            f"fn hm_bin_{stem}() -> &'static [u8]",
+            f"    ensures {{ length result.now ≡ {len(rows_by_stem[stem].bin)} }}",
+            "{",
+            '    let row = hm_row(b"' + stem + '").bin;',
+            f"    assert!(row.len() == {len(rows_by_stem[stem].bin)});  // the table's own length",
+            "    row",
+            "}",
+            "",
+        ]
+    out += [
+        "/// `fields.hashes.hex`, the hashes row's blob, from the generated table.",
+        "fn hm_blob() -> &'static [u8]",
+        "    ensures { length result.now ≡ 192 }",
+        "{",
+        "    let row = hm_row(b\"hashes_omitted_proof_layers\").blob;",
+        f"    assert!(row.len() == 192);  // the table's own length",
+        "    row",
+        "}",
+        "",
+        "/// `fields.pieces_root`, identical in all six sidecars -- the tool stops if it ever is not.",
+        "fn hm_root() -> &'static [u8]",
+        "    ensures { length result.now ≡ 32 }",
+        "{",
+        "    let row = hm_row(b\"hash_request_leaf\").pieces_root;",
+        f"    assert!(row.len() == 32);  // the table's own length",
+        "    row",
+        "}",
+        "",
+        "/// The root as the `[u8; 32]` the `HashReq` record takes.",
+        "#[unconfined]",
+        "fn hm_root32() -> [u8; 32]",
+        "    ensures { length result ≡ 32 }",
+        "{",
+        "    let r = hm_root();",
+        "    let mut out = [0u8; 32];",
+        "    let mut k: usize = 0;",
+        "    while k < 32 {",
+        "        out[k] = r[k];",
+        "        k += 1;",
+        "    }",
+        "    out",
+        "}",
+        "",
+        "/// The 192-byte answer blob as an owned `Vec`, the shape the writers take.",
+        "#[unconfined]",
+        "fn blob_vec() -> Vec<u8> {",
+        "    tail(hm_blob(), 0)",
+        "}",
+        "",
+        HASHMSG_TESTS_TAIL,
+    ]
+    return "\n".join(out) + "\n"
+
+
+def hashmsg_test_region(text: str) -> tuple[int, int]:
+    """Where the region sits in `tests.rt`: (start, end-exclusive). Fails loudly on a missing or a
+    duplicated marker -- a table read that silently vanished from the file is the bug this exists to
+    make impossible."""
+    if text.count(HASHMSG_TESTS_HEAD) != 1 or text.count(HASHMSG_TESTS_TAIL) != 1:
+        sys.exit(f"error: {HASHMSG_TESTS_RT.name} must carry exactly one of each marker\n  "
+                 f"{HASHMSG_TESTS_HEAD!r}\n  {HASHMSG_TESTS_TAIL!r}")
+    a = text.index(HASHMSG_TESTS_HEAD)
+    b = text.index(HASHMSG_TESTS_TAIL)
+    if b < a:
+        sys.exit(f"error: {HASHMSG_TESTS_RT.name}'s markers are out of order")
+    return a, b + len(HASHMSG_TESTS_TAIL) + 1
+
+
+def write_hashmsg_tests(rows: list[HashMsgRow]) -> None:
+    """Replace the region, or append it to a test module that has never had one."""
+    if not HASHMSG_TESTS_RT.is_file():
+        sys.exit(f"error: {HASHMSG_TESTS_RT} missing -- the crate's test module is not in the tree")
+    text = HASHMSG_TESTS_RT.read_text(encoding="utf-8")
+    want = hashmsg_tests_text(rows)
+    if HASHMSG_TESTS_HEAD in text or HASHMSG_TESTS_TAIL in text:
+        a, b = hashmsg_test_region(text)
+        text = text[:a] + want + text[b:]
+    else:
+        text = text.rstrip("\n") + "\n\n" + want
+    HASHMSG_TESTS_RT.write_text(text, encoding="utf-8")
+
+
+def check_hashmsg(repo: Path, rt: Path) -> int:
+    """Byte-identity with the compiled C, in both directions, plus the table and the region on disk:
+    the built frame must equal the `.bin`, the parsed frame must answer the sidecar, and nothing on
+    disk may have drifted from a re-derivation. About the Rattle crate this says nothing -- the row
+    reads in the crate's test module run in the binary and are a different claim."""
+    if not rt.is_file():
+        sys.exit(f"error: {rt} missing — run without --check first")
+    text = rt.read_text(encoding="utf-8")
+    rows = hashmsg_rows(repo)
+    fails = 0
+
+    again = emit("hashmsg", [Block(HASHMSG_STRUCT, "HashMsgKat", "HASHMSG_KATS",
+                                   [hashmsg_case(r) for r in rows])],
+                 HASHMSG_SOURCES, HASHMSG_NOTES)
+    if again != text:
+        fails += 1
+        a, b = again.splitlines(), text.splitlines()
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y:
+                print(f"FAIL {rt.name} line {i + 1}:\n  on disk  {y}\n  expected {x}")
+                break
+        if len(a) != len(b):
+            print(f"FAIL {rt.name} has {len(b)} lines, re-deriving gives {len(a)}")
+
+    for row, got in zip(rows, hashmsg_rows_from_rt(text)):
+        (stem, mid, root, bin_, blob, bl, ix, ln, pl, legal) = got
+        if (stem, mid, root, bin_, blob) != (row.stem, row.id, row.pieces_root, row.bin, row.blob):
+            fails += 1
+            print(f"FAIL {row.stem}: the file's bytes drifted from the fixture")
+        if (bl, ix, ln, pl, legal) != (row.base_layer, row.index, row.length, row.proof_layers,
+                                       row.legal):
+            fails += 1
+            print(f"FAIL {row.stem}: the file's sidecar fields drifted")
+
+    # the sidecar bars, re-read from disk: the table may not disagree with the fixtures now even if
+    # it did not when it was written.
+    for row in rows:
+        meta = json.loads(row.meta_path.read_text(encoding="utf-8"))
+        f = meta["fields"]
+        fr = meta["framing"]
+        if (f["base_layer"], f["index"], f["length"], f["proof_layers"],
+                meta["legality"] == "legal") != \
+                (row.base_layer, row.index, row.length, row.proof_layers, row.legal):
+            fails += 1
+            print(f"FAIL {row.stem}: the sidecar's fields changed under the table")
+        if fr["payload_bytes"] != row.payload_bytes or fr["total_bytes"] != row.total_bytes:
+            fails += 1
+            print(f"FAIL {row.stem}: the sidecar's framing changed under the table")
+        if row.bin != row.bin_path.read_bytes():
+            fails += 1
+            print(f"FAIL {row.stem}: the .bin changed under the table")
+
+    # the compiled C, both directions: build asks the sidecar's fields, parse asks the .bin.
+    lines = cc_hashmsg(rows)
+    for i, row in enumerate(rows):
+        built, parsed = lines[2 * i], lines[2 * i + 1]
+        if built == "no":
+            fails += 1
+            print(f"FAIL {row.stem}: the C's builder refused the sidecar's fields")
+        elif bytes.fromhex(built) != row.bin:
+            fails += 1
+            print(f"FAIL {row.stem}: the C's builder says {built[:40]}..., the .bin is"
+                  f" {row.bin[:40].hex()}...")
+        if not parsed.startswith("ok\t"):
+            fails += 1
+            print(f"FAIL {row.stem}: the C's framed parser refused the .bin ({parsed!r})")
+            continue
+        parts = parsed.split("\t")
+        want = f"{row.base_layer} {row.index} {row.length} {row.proof_layers}"
+        if parts[1] != want:
+            fails += 1
+            print(f"FAIL {row.stem}: the C's parser answers fields {parts[1]}, the sidecar says {want}")
+        if bytes.fromhex(parts[2]) != row.blob:
+            fails += 1
+            print(f"FAIL {row.stem}: the C's parser answers a {len(parts[2]) // 2}-byte blob,"
+                  f" the sidecar's hex is {len(row.blob)} bytes")
+
+    # the region that reads this table in the crate, byte-compared to the re-derivation.
+    if not HASHMSG_TESTS_RT.is_file():
+        print(f"FAIL {HASHMSG_TESTS_RT.name} is missing: the table reads are not in the tree")
+        return 1
+    ttext = HASHMSG_TESTS_RT.read_text(encoding="utf-8")
+    a, b = hashmsg_test_region(ttext)
+    want = hashmsg_tests_text(rows)
+    if want != ttext[a:b]:
+        fails += 1
+        x, y = want.splitlines(), ttext[a:b].splitlines()
+        for i, (p, q) in enumerate(zip(x, y)):
+            if p != q:
+                print(f"FAIL {HASHMSG_TESTS_RT.name} region line {i + 1}:\n  on disk  {q}\n"
+                      f"  expected {p}")
+                break
+        if len(x) != len(y):
+            print(f"FAIL {HASHMSG_TESTS_RT.name} region has {len(y)} lines, re-deriving gives"
+                  f" {len(x)}")
+
+    print(f"{len(rows)} rows, {fails} failure(s)")
+    return 1 if fails else 0
 FAMILIES: dict[str, Callable[[Path], Any]] = {
     "sha1": extract_sha1,
     "sha256": extract_sha256,
@@ -7151,6 +7728,7 @@ FAMILIES: dict[str, Callable[[Path], Any]] = {
     "magnet": extract_magnet,
     "torrent": extract_torrent,
     "merkle": extract_merkle,
+    "hashmsg": extract_hashmsg,
     # Tasks 11-14 add:
     # bep52, ... — one function + one entry here, see EXTENSION POINT.
 }
@@ -7241,6 +7819,7 @@ CHECKS: dict[str, Callable[[Path, Path], int]] = {
     "magnet": check_magnet,
     "torrent": check_torrent,
     "merkle": check_merkle,
+    "hashmsg": check_hashmsg,
 }
 
 # --- main -------------------------------------------------------------------
@@ -7288,6 +7867,11 @@ def main(argv: list[str] | None = None) -> int:
         write_merkle_probes(merkle_rows())
         print(f"wrote {MERKLE_TESTS_RT.relative_to(REPO_ROOT)}"
               f" ({len(merkle_rows()) * len(MERKLE_PROBE_FIELDS)} probes)")
+    if args.family == "hashmsg":
+        # the table reads travel with the rows they read, into the crate that runs them
+        write_hashmsg_tests(hashmsg_rows(REPO_ROOT))
+        print(f"wrote {HASHMSG_TESTS_RT.relative_to(REPO_ROOT)} (table reads for"
+              f" {len(HASHMSG_STEMS)} rows)")
     return 0
 
 if __name__ == "__main__":

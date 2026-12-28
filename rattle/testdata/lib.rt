@@ -12,3 +12,4 @@ pub mod bencode;
 pub mod magnet;
 pub mod torrent;
 pub mod merkle;
+pub mod hashmsg;

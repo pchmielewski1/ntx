@@ -9,6 +9,7 @@ rattle_library(
     deps = [
         "@rattle//library/std",
         "//crates/ntx_bits",
+        "//testdata",
     ],
 )
 
