@@ -1,0 +1,527 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+-- The obligations of `src/lib.rt`. `default_tactic` is the checker's own suggestion, the one the closed
+-- crates ship: `auto` takes every goal first, and what it cannot close is answered by name below — each
+-- named proof is one `grind` over the goal's own hypotheses (`known`) plus the list lemmas its step needs.
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- The ledger names only obligations whose names are not inventions. `build_framed` and `cat` here are the
+-- same two functions, with the same parameter names (`id`, `pl`, `cap`, the local `lf`) and the same loop
+-- counters, as the closed `ntx_hash_msg` crate's, so their obligation names are that crate's
+-- (`ntx_hash_msg/proofs/Lib.antt:22-33, "build_framed-loop-i-preserved-goal, build_framed-returns-clause-shape-goal, build_framed-returns-clause-some-goal, cat-loop-i-preserved-goal, cat-loop-j-init-goal, cat-loop-j-preserved-goal, cat-returns-goal, frame_pln-returns-clause-none-g"`). Nothing else is named, because an obligation name the
+-- checker has not printed is a guess and a `needs` import of a name that does not exist fails the crate
+-- rather than one row: `make needs` prints the rest, and each then gets a row here or an `OPEN` note in
+-- that crate's format. The ten builders are `build_framed` applied, `frame` and the handshake are
+-- straight-line, and `auto` owns all of them until the checker says otherwise.
+--
+-- The fourteen names added below are not guesses: each is `block-goal` for a `goal NAME, line N :` line the
+-- checker itself printed in `/tmp/opencode/ntx/btmsg-build-7.log`, whose seven blocks were all open — the
+-- nine `frame` rows (its three `total_len > 262140` clauses at line 595, `returns-then-len-total-clause-bad`
+-- at 599, the four `need-lt*` at 619, 631, 661 and 681, and `returns-clause-bad` at 704), `bitfield_get`'s
+-- two clauses at 748, `build_framed`'s `too_big` arm at 60, `build_handshake`'s `some` clause at 335 and
+-- `hs_prefix`'s `returns` at 366. Those line numbers are the ones that log printed, against the `src/lib.rt`
+-- of that run. `bitfield_len_ok`'s
+-- `overflow_add-want` is answered by no tactic: `np` is a `u32` now, the C's own domain
+-- (`uint32_t np;`, src/core/ntx_torrent.h:36, "    uint32_t np;"), with the add done after the widening that
+-- "if (plen != ((size_t)tt->np + 7) / 8) {" (src/core/ntx_session_peer.c:899, "    if (plen != ((size_t)tt->np + 7) / 8) {") performs, so the row's
+-- premise `np + 7 < 2 ^ 64` no longer arises. `bitfield_set`'s two rows are printed and stay unanswered;
+-- they are the `OPEN` note at the bottom of this file.
+
+from Rattle.ntx_btmsg.specs use be4, bf_at, bf_byte, bf_in_range, bf_set, bitfield_len_ok, builder_fits,
+    consumed, encode_of, fits, frame_of, handled, hs_bad_magic, hs_bytes, hs_fast, hs_incomplete,
+    hs_info_hash, hs_ok, hs_peer_id, hs_reserved, is_bad_len, is_complete, is_handled, is_incomplete,
+    is_keepalive, is_skipped, msg_max, msg_of, opcode_of, pay, plen, payload_of, pstr, rd32, rsv,
+    total_len, typ
+from Rattle.ntx_btmsg.types use Choke
+from Rattle.ntx_bits.specs use be_of, fold_bits
+from Rattle.ntx_btmsg.crate.needs use
+    bitfield_get-returns-clause-one-goal, bitfield_get-returns-clause-zero-goal,
+    build_framed-cast-lf-2-goal, build_framed-cast-lf-3-goal, build_framed-cast-lf-4-goal,
+    build_framed-loop-i-preserved-goal, build_framed-returns-clause-shape-goal,
+    build_framed-returns-clause-some-goal,
+    build_framed-returns-then-len-gt4294967294-clause-some-goal,
+    build_handshake-returns-clause-some-goal,
+    cat-loop-i-preserved-goal, cat-loop-j-init-goal, cat-loop-j-preserved-goal, cat-returns-goal,
+    frame-returns-clause-bad-goal, frame-returns-then-len-total-clause-bad-goal,
+    frame-returns-then-need-lt1-clause-bad-goal, frame-returns-then-need-lt4-clause-bad-goal,
+    frame-returns-then-need-lt8-clause-bad-goal, frame-returns-then-need-lt12-clause-bad-goal,
+    frame-returns-then-total-gt262140-clause-handled-goal,
+    frame-returns-then-total-gt262140-clause-incomplete-goal,
+    frame-returns-then-total-gt262140-clause-skipped-goal, hs_prefix-returns-goal
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    same_or_not, take_next, written_next
+from Prim.Native.Nat use suc, zero
+from native.Bits use two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+from native.Bool use leb-eq-true_iff, ltb-eq-false_iff
+from native.List use
+    drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or,
+    get_or-append, get_or-append_right, get_or-drop, get_or-eq_default, get_or-replicate, get_or-take,
+    length-append, length-drop, length-replicate, length-take, length-take_of_le, lengths, replicate, set,
+    take-append, take-append-drop, take-length, take-suc, take-take, take_of_length-le
+from native.Nat use div-eq_of_lt, div-lt_iff_lt-mul, mod-lt, mul-div-mul_left, one-le-pow, pow-add,
+    pow-lt-pow_left, pow-suc
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length,
+    ltb, not, refl, take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌∷◌, ◌≤◌,
+    ◌≥◌, ◌≡◌, ◌≢◌
+
+-- ---- The two loops, and the four checked casts ---------------------------------
+
+-- Each push writes `(v >> k) % 256` as a `u8`: the cast is checked in Rattle and `mod-lt` bounds it — the
+-- C's `(uint8_t)` truncation (src/proto/ntx_wire.h:12, "    p[0] = (uint8_t)(v >> 24);" through :15,
+-- "    p[3] = (uint8_t)v;") spelled as the fact the checker wants. Three of the four, because the shift
+-- by zero needs no bound.
+pub build_framed-cast-lf-2 {𝓁} : build_framed-cast-lf-2-goal {𝓁}
+build_framed-cast-lf-2 known =
+  grind (known, mod-lt)
+
+pub build_framed-cast-lf-3 {𝓁} : build_framed-cast-lf-3-goal {𝓁}
+build_framed-cast-lf-3 known =
+  grind (known, mod-lt)
+
+pub build_framed-cast-lf-4 {𝓁} : build_framed-cast-lf-4-goal {𝓁}
+build_framed-cast-lf-4 known =
+  grind (known, mod-lt)
+
+-- The payload copy's step: one `push` extends `take i pl` to `take (i+1) pl` (`take_next`), and the byte
+-- pushed is the one `get_or` reads at `i` — `has_some`, from the loop guard.
+pub build_framed-loop-i-preserved {𝓁} : build_framed-loop-i-preserved-goal {𝓁}
+build_framed-loop-i-preserved known =
+  grind (known, take_next, has_some, lengths)
+
+-- Exit: the invariant at `i = length pl` is `out ≡ be4 lf ++ [id] ++ take (length pl) pl`, `take` of the
+-- whole list is the list, and `lf` was pinned to `1 + length pl` at the top — which is
+-- "ntx_wire_wr32(out, 1 + nbytes);" (src/proto/ntx_btmsg.c:47, "ntx_wire_wr32(out, 1 + nbytes);") and nothing else. This is trap 3 on the
+-- write side: the prefix that comes out is the one that counts these bytes, because there is no other.
+pub build_framed-returns-clause-some {𝓁} : build_framed-returns-clause-some-goal {𝓁}
+build_framed-returns-clause-some known =
+  grind (known, take-length)
+
+pub build_framed-returns-clause-shape {𝓁} : build_framed-returns-clause-shape-goal {𝓁}
+build_framed-returns-clause-shape known =
+  grind (known, take-length)
+
+pub cat-loop-i-preserved {𝓁} : cat-loop-i-preserved-goal {𝓁}
+cat-loop-i-preserved known =
+  grind (known, take_next, has_some, lengths)
+
+pub cat-loop-j-init {𝓁} : cat-loop-j-init-goal {𝓁}
+cat-loop-j-init known =
+  grind (known, take-length, append-nil)
+
+pub cat-loop-j-preserved {𝓁} : cat-loop-j-preserved-goal {𝓁}
+cat-loop-j-preserved known =
+  grind (known, take_next, has_some, append_assoc, lengths)
+
+pub cat-returns {𝓁} : cat-returns-goal {𝓁}
+cat-returns known =
+  grind (known, take-length)
+
+-- ---- The facts the contracts rest on -------------------------------------------
+--
+-- Specs alone: no code obligation here, so nothing above depends on these. They are the reader-and-writer
+-- agreements the `ensures` clauses are *about*, written down so that a claim about the C's table is a
+-- checkable fact instead of a comment. All four were admitted by `antt check src` in a standalone project
+-- first (`/tmp/opencode/ntx/btmsg-lemmas`, mounts `std` and `native`, the specs copied verbatim), which is
+-- why they arrive here finished: the checker prints the first error of a declaration and stops, so an
+-- unfinished lemma in a batch buys one answer and nothing else.
+
+-- A field the codec wrote reads back as itself. `ntx_wire_rd32` (src/proto/ntx_wire.h:8, "return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];") is
+-- `ntx_bits`' proved `be_of`, and the two `uint32_t` truncations — the C's on the read, this crate's on
+-- the write — agree because the value came from a `uint32_t`. This is why `Msg::Have(i)` survives a round
+-- trip instead of coming back as `i % 2^32`: the `n < 2 ^ 32` hypothesis is the range a `u32` field can
+-- hold, which is also why the builders refuse a `usize` field too big for one.
+pub rd32_be4 : (n : ℕ) → (bs : List ℕ) → n < 2 ^ 32 → rd32 0 (be4 n ++ bs) ≡ n
+rd32_be4 n bs lt =
+  grind (lt, lengths, take-length, append-nil, mod-lt, one-le-pow, pow-suc, two-pow-pos,
+    two-pow-le-two-pow) steps 12800000
+
+-- Reading a bit the C's guard refuses to read is `false` — never a panic, never the next buffer's byte:
+-- "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1)" (src/core/ntx_session_peer.c:904, "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1) {") stops at
+-- the first test, and `get_or`'s default 0 is that answer spelled in the spec. Trap 4's read side.
+pub bf_out_of_range : (bs : List ℕ) → (i : ℕ) → 8 * length bs ≤ i → bf_at bs i ≡ false
+bf_out_of_range bs i lt =
+  grind (lt, lengths, mod-lt, get_or-eq_default, get_or, two-pow-pos)
+
+-- Setting a bit never changes the bitmap's length, which is what `bitfield_set`'s `refused` and `ok`
+-- clauses both lean on: the array the caller owns is the array it gets back. The C's only bitmap writer
+-- sizes from the torrent before writing ("uint32_t nbytes = (t->np + 7) / 8;", src/core/ntx_session_peer.c:1342, "    uint32_t nbytes = (t->np + 7) / 8;"), so it never needed to grow.
+pub bf_len_exact : (bs : List ℕ) → (i : ℕ) → (v : Bool) → length (bf_set bs i v) ≡ length bs
+bf_len_exact bs i v =
+  grind (lengths)
+
+-- The bitmap length rule is the C's integer ceiling and nothing else:
+-- "if (plen != ((size_t)tt->np + 7) / 8) { /* BEP3: exactly ceil(np/8) bytes, anything else is broken */"
+-- (src/core/ntx_session_peer.c:899, "if (plen != ((size_t)tt->np + 7) / 8) { /* BEP3: exactly ceil(np/8) bytes, anything else is broken */"). Stated so a caller's use of `bitfield_len_ok` is a fact about
+-- `np` and `p`, not about a function call.
+pub bitfield_len_exact : (p : ℕ) → (np : ℕ) → bitfield_len_ok p np ≡ eqb p ((np + 7) / 8)
+bitfield_len_exact p np = refl
+
+-- ---- The nine `frame` rows: one question, asked nine times ------------------------------------------
+--
+-- `frame` reads the length prefix with `ntx_bits`' `be32` at offset 0, so every arm below knows that read's
+-- two clauses — `at + 4 ≤ length buf` gives the value, `length buf < at + 4` gives `None` — and either
+-- `262140 < v` or `v ≤ 262140` for the `v` it returned. What each row then asks is one equality about
+-- `is_bad_len`: at the three `total_len > 262140` arms it must be `true`, which is what makes
+-- `is_incomplete`, `is_handled` and `is_skipped` all refuse the frame (`is_incomplete` and `is_complete` each
+-- carry `not (is_bad_len bs)`, and `is_skipped` is `is_complete && not (is_handled bs)`), and at the six
+-- `Incomplete`/`Skipped` arms it must be `false`, which refutes the row's own hypothesis
+-- `is_bad_len_p buf.now`. So each row gets its own lemma, stated over plain variables with that arm's own
+-- guards — the `total == 0` return that precedes all nine (`v ≢ 0`), the `buf.len() < 4 + total` return that
+-- precedes the six (`length bs < 4 + v`, or `4 + v ≤ length bs` for the arms past it), and the opcode and
+-- `need` gates the arm is written under, as the spec's `typ bs` and `v - 1`. None of them names a `-goal`
+-- record: those are generated when this crate elaborates, so a claim mentioning one can only be checked
+-- here, not in `/tmp/opencode/ntx/btmsg-specs`, and a claim checkable only where it cannot be checked is no
+-- evidence. All nine admitted there first — `antt check --no-cache --allow-holes src` gives
+-- `90 declaration(s) admitted, 0 rejected, 0 with holes` with no `ON TRUST` line in
+-- `/tmp/opencode/ntx/btmsg-specs-check9.log`, whose only dependency line says `47 module(s) of its
+-- dependencies (47 elaborated)`. The one difference from that file is the spelling of the two constructors:
+-- the probe writes std.Option's `some`/`none`, since `RattleGenerated.Prelude` is written by the `logic`
+-- step a standalone project never runs; these are the same constructors the generated module abbreviates,
+-- and each appears only in a conclusion, never as a pattern. What that project cannot answer is an
+-- `unfolding` line: build 8 refused all eighteen sites below with `cannot be unfolded here` after `check8`
+-- had admitted every one of them, because `unfolding` sees through a `pub` definition only when it carries
+-- the `unfoldable` modifier. `msg_max` now does (specs/Lib.antt:31, "unfoldable pub msg_max : ℕ"); it is not
+-- an `abbrev`, so no other route gives a tactic the numeral `262140`.
+
+pub bad_len_of_total_gt_incomplete : (bs : List ℕ) → (r : Option ℕ) → (v : ℕ) → (t : ℕ) →
+  r ≡ Some v
+  → (0 + 4 ≤ length bs → r ≡ Some (be_of (take 4 (drop 0 bs)) % 2 ^ 32))
+  → (length bs < 0 + 4 → r ≡ None)
+  → t ≡ typ bs
+  → v ≢ 0
+  → 262140 < v
+  → is_bad_len bs ≡ true
+unfolding msg_max
+bad_len_of_total_gt_incomplete bs r v t some-v value short ty nz big =
+  grind (some-v, value, short, big, lengths)
+
+pub bad_len_of_total_gt_handled : (bs : List ℕ) → (r : Option ℕ) → (v : ℕ) → (t : ℕ) →
+  r ≡ Some v
+  → (0 + 4 ≤ length bs → r ≡ Some (be_of (take 4 (drop 0 bs)) % 2 ^ 32))
+  → (length bs < 0 + 4 → r ≡ None)
+  → t ≡ typ bs
+  → v ≢ 0
+  → 262140 < v
+  → is_bad_len bs ≡ true
+unfolding msg_max
+bad_len_of_total_gt_handled bs r v t some-v value short ty nz big =
+  grind (some-v, value, short, big, lengths)
+
+pub bad_len_of_total_gt_skipped : (bs : List ℕ) → (r : Option ℕ) → (v : ℕ) → (t : ℕ) →
+  r ≡ Some v
+  → (0 + 4 ≤ length bs → r ≡ Some (be_of (take 4 (drop 0 bs)) % 2 ^ 32))
+  → (length bs < 0 + 4 → r ≡ None)
+  → t ≡ typ bs
+  → v ≢ 0
+  → 262140 < v
+  → is_bad_len bs ≡ true
+unfolding msg_max
+bad_len_of_total_gt_skipped bs r v t some-v value short ty nz big =
+  grind (some-v, value, short, big, lengths)
+
+pub not_bad_len_of_short_frame : (bs : List ℕ) → (r : Option ℕ) → (v : ℕ) → (t : ℕ) →
+  r ≡ Some v
+  → (0 + 4 ≤ length bs → r ≡ Some (be_of (take 4 (drop 0 bs)) % 2 ^ 32))
+  → (length bs < 0 + 4 → r ≡ None)
+  → t ≡ typ bs
+  → v ≢ 0
+  → v ≤ 262140
+  → length bs < 4 + v
+  → is_bad_len bs ≡ false
+unfolding msg_max
+not_bad_len_of_short_frame bs r v t some-v value short ty nz le short-frame =
+  grind (some-v, value, short, le, lengths)
+
+pub not_bad_len_of_need_lt4 : (bs : List ℕ) → (r : Option ℕ) → (v : ℕ) → (t : ℕ) →
+  r ≡ Some v
+  → (0 + 4 ≤ length bs → r ≡ Some (be_of (take 4 (drop 0 bs)) % 2 ^ 32))
+  → (length bs < 0 + 4 → r ≡ None)
+  → t ≡ typ bs
+  → v ≢ 0
+  → v ≤ 262140
+  → 4 + v ≤ length bs
+  → eqb t 4 ≡ true
+  → v - 1 < 4
+  → is_bad_len bs ≡ false
+unfolding msg_max
+not_bad_len_of_need_lt4 bs r v t some-v value short ty nz le whole op gate =
+  grind (some-v, value, short, le, lengths)
+
+pub not_bad_len_of_need_lt12 : (bs : List ℕ) → (r : Option ℕ) → (v : ℕ) → (t : ℕ) →
+  r ≡ Some v
+  → (0 + 4 ≤ length bs → r ≡ Some (be_of (take 4 (drop 0 bs)) % 2 ^ 32))
+  → (length bs < 0 + 4 → r ≡ None)
+  → t ≡ typ bs
+  → v ≢ 0
+  → v ≤ 262140
+  → 4 + v ≤ length bs
+  → (eqb t 6 || eqb t 8 || eqb t 16) ≡ true
+  → v - 1 < 12
+  → is_bad_len bs ≡ false
+unfolding msg_max
+not_bad_len_of_need_lt12 bs r v t some-v value short ty nz le whole op gate =
+  grind (some-v, value, short, le, lengths)
+
+pub not_bad_len_of_need_lt8 : (bs : List ℕ) → (r : Option ℕ) → (v : ℕ) → (t : ℕ) →
+  r ≡ Some v
+  → (0 + 4 ≤ length bs → r ≡ Some (be_of (take 4 (drop 0 bs)) % 2 ^ 32))
+  → (length bs < 0 + 4 → r ≡ None)
+  → t ≡ typ bs
+  → v ≢ 0
+  → v ≤ 262140
+  → 4 + v ≤ length bs
+  → eqb t 7 ≡ true
+  → v - 1 < 8
+  → is_bad_len bs ≡ false
+unfolding msg_max
+not_bad_len_of_need_lt8 bs r v t some-v value short ty nz le whole op gate =
+  grind (some-v, value, short, le, lengths)
+
+pub not_bad_len_of_need_lt1 : (bs : List ℕ) → (r : Option ℕ) → (v : ℕ) → (t : ℕ) →
+  r ≡ Some v
+  → (0 + 4 ≤ length bs → r ≡ Some (be_of (take 4 (drop 0 bs)) % 2 ^ 32))
+  → (length bs < 0 + 4 → r ≡ None)
+  → t ≡ typ bs
+  → v ≢ 0
+  → v ≤ 262140
+  → 4 + v ≤ length bs
+  → eqb t 20 ≡ true
+  → v - 1 < 1
+  → is_bad_len bs ≡ false
+unfolding msg_max
+not_bad_len_of_need_lt1 bs r v t some-v value short ty nz le whole op gate =
+  grind (some-v, value, short, le, lengths)
+
+pub not_bad_len_of_unknown_opcode : (bs : List ℕ) → (r : Option ℕ) → (v : ℕ) → (t : ℕ) →
+  r ≡ Some v
+  → (0 + 4 ≤ length bs → r ≡ Some (be_of (take 4 (drop 0 bs)) % 2 ^ 32))
+  → (length bs < 0 + 4 → r ≡ None)
+  → t ≡ typ bs
+  → v ≢ 0
+  → v ≤ 262140
+  → 4 + v ≤ length bs
+  → eqb t 4 ≡ false
+  → eqb t 5 ≡ false
+  → (eqb t 6 || eqb t 8 || eqb t 16) ≡ false
+  → eqb t 7 ≡ false
+  → eqb t 20 ≡ false
+  → is_bad_len bs ≡ false
+unfolding msg_max
+not_bad_len_of_unknown_opcode bs r v t some-v value short ty nz le whole n4 n5 n68716 n7 n20 =
+  grind (some-v, value, short, le, lengths)
+
+-- The three clauses of the `total_len > 262140` arm — the C's
+-- "if (total_len > (uint32_t)(NTX_PEER_BUF - 4)) {" (src/core/ntx_session_peer.c:860, "    if (total_len > (uint32_t)(NTX_PEER_BUF - 4)) {") then
+-- "sp_drop(s, pi, \"bad_msg_len\");" (:865), which is `Frame::BadLength` here: the frame is bad, so the
+-- `Incomplete`, `Handled` and `Skipped` verdicts are all false and each clause holds from a false hypothesis.
+pub frame-returns-then-total-gt262140-clause-incomplete {𝓁} : frame-returns-then-total-gt262140-clause-incomplete-goal {𝓁}
+unfolding msg_max
+frame-returns-then-total-gt262140-clause-incomplete known =
+  grind (known, bad_len_of_total_gt_incomplete)
+
+pub frame-returns-then-total-gt262140-clause-handled {𝓁} : frame-returns-then-total-gt262140-clause-handled-goal {𝓁}
+unfolding msg_max
+frame-returns-then-total-gt262140-clause-handled known =
+  grind (known, bad_len_of_total_gt_handled)
+
+pub frame-returns-then-total-gt262140-clause-skipped {𝓁} : frame-returns-then-total-gt262140-clause-skipped-goal {𝓁}
+unfolding msg_max
+frame-returns-then-total-gt262140-clause-skipped known =
+  grind (known, bad_len_of_total_gt_skipped)
+
+-- The six arms that answer `Incomplete` or `Skipped` while `v ≤ 262140`: `is_bad_len` is false there, so a
+-- clause that assumes `is_bad_len_p buf.now` assumes something false. `returns-then-len-total` is the C's
+-- "if (*bl < 4 + (size_t)total_len) break;" (src/core/ntx_session_peer.c:868, "        if (*bl < 4 + (size_t)total_len) break;"); the four
+-- `need-lt*` are its payload gates — "if (plen >= 4) {" (:874), "if (plen >= 12)" (:1001, :1014, :1065),
+-- "if (plen >= 8) {" (:1007) and `ntx_ext_msg_parse`'s "if (len < 2) return -1;" (src/proto/ntx_ext.c:23, "    if (len < 2) return -1;") — and
+-- `returns-clause-bad` is the last `else`, the "default:" (:1071) of an opcode with no `case`.
+pub frame-returns-then-len-total-clause-bad {𝓁} : frame-returns-then-len-total-clause-bad-goal {𝓁}
+unfolding msg_max
+frame-returns-then-len-total-clause-bad known =
+  grind (known, not_bad_len_of_short_frame)
+
+pub frame-returns-then-need-lt4-clause-bad {𝓁} : frame-returns-then-need-lt4-clause-bad-goal {𝓁}
+unfolding msg_max
+frame-returns-then-need-lt4-clause-bad known =
+  grind (known, not_bad_len_of_need_lt4)
+
+pub frame-returns-then-need-lt12-clause-bad {𝓁} : frame-returns-then-need-lt12-clause-bad-goal {𝓁}
+unfolding msg_max
+frame-returns-then-need-lt12-clause-bad known =
+  grind (known, not_bad_len_of_need_lt12)
+
+pub frame-returns-then-need-lt8-clause-bad {𝓁} : frame-returns-then-need-lt8-clause-bad-goal {𝓁}
+unfolding msg_max
+frame-returns-then-need-lt8-clause-bad known =
+  grind (known, not_bad_len_of_need_lt8)
+
+pub frame-returns-then-need-lt1-clause-bad {𝓁} : frame-returns-then-need-lt1-clause-bad-goal {𝓁}
+unfolding msg_max
+frame-returns-then-need-lt1-clause-bad known =
+  grind (known, not_bad_len_of_need_lt1)
+
+pub frame-returns-clause-bad {𝓁} : frame-returns-clause-bad-goal {𝓁}
+unfolding msg_max
+frame-returns-clause-bad known =
+  grind (known, not_bad_len_of_unknown_opcode)
+
+-- ---- `build_framed`'s `too_big` arm: this crate's ceiling, named as that ------------------------------
+--
+-- `if (pl.len() > MAX_PAYLOAD) { return None; }` makes that arm's `some` clause an implication with a false
+-- hypothesis — but only because the contract's hypothesis is `builder_fits`, the C's
+-- "if (cap < 5 + nbytes) return 0;" (src/proto/ntx_btmsg.c:46, "    if (cap < 5 + nbytes) return 0;") AND this crate's own
+-- `length pl < 2 ^ 32 - 1`. Under `fits` alone the row is not provable because it is not true: at
+-- `length pl = 2 ^ 32 - 1` with a `cap` above `5 + (2 ^ 32 - 1)` the C's gate passes while the code answers
+-- `None`, so the contract was fixed rather than the row argued around — see `build_framed` in `src/lib.rt`.
+-- The refutation, admitted standalone.
+pub builder_fits_within_prefix : (cap : ℕ) → (n : ℕ) → builder_fits cap n ≡ true → n ≤ 4294967294
+builder_fits_within_prefix cap n bf =
+  grind (bf, lengths)
+
+pub build_framed-returns-then-len-gt4294967294-clause-some {𝓁} : build_framed-returns-then-len-gt4294967294-clause-some-goal {𝓁}
+build_framed-returns-then-len-gt4294967294-clause-some known =
+  grind (known, builder_fits_within_prefix, with_lists)
+
+-- The divergence, pinned where a tactic can reach it. At the top the C's gate opens and its writer wraps:
+-- "if (cap < 5 + nbytes) return 0;" (src/proto/ntx_btmsg.c:46, "if (cap < 5 + nbytes) return 0;") is true for
+-- any `cap ≥ 5 + (2 ^ 32 - 1)`, and "ntx_wire_wr32(out, 1 + nbytes);"
+-- (src/proto/ntx_btmsg.c:47, "ntx_wire_wr32(out, 1 + nbytes);") into
+-- "static inline void ntx_wire_wr32(uint8_t *p, uint32_t v) {"
+-- (src/proto/ntx_wire.h:11, "static inline void ntx_wire_wr32(uint8_t *p, uint32_t v) {") then hands out
+-- `2 ^ 32` as the prefix `0 0 0 0`. A test cannot hand over four gigabytes, so these five are over `List ℕ`
+-- with no `Vec` in sight: `frame_of 0 pl` is the bytes the C would write, `consumed` is what its
+-- "memmove(buf, buf + 4 + total_len, *bl - 4 - (size_t)total_len);"
+-- (src/core/ntx_session_peer.c:1074, "memmove(buf, buf + 4 + total_len, *bl - 4 - (size_t)total_len);") would
+-- skip, and `msg_of` is what its dispatch table would run. All five admitted standalone under
+-- `--no-cache`; `refuses_at_top` cannot be `refl`, because `builder_fits cap 4294967295` computes to
+-- `is_le (compare 4294967300 cap) && false` at a variable `cap` and only `native.Bool`'s `ltb-eq-false_iff`
+-- closes it. The last one is the pin's sharpest edge: the frame does not come back as the `Extended` it went
+-- out as, because the truncated prefix makes the buffer look like a zero-length frame whose type byte is the
+-- `0` of `MSG_CHOKE` (src/core/ntx_session_internal.h:31-32, "MSG_CHOKE = 0, MSG_UNCHOKE = 1, MSG_INTERESTED = 2, MSG_NOT_INTERESTED = 3, MSG_HAVE = 4, MSG_BITFIELD = 5, MSG_REQUEST = 6,").
+-- A round-trip claim at the top is false, not merely unproven: the probe asking for
+-- `msg_of (frame_of 0 pl) ≡ Extended 0 pl` came back `NoProofFound ... the goal fails ... at`
+-- `length pl = 4294967295` in `/tmp/opencode/ntx/btmsg-specs-check7.log`. These five are pins, not steps: no
+-- declaration below cites them, so the checker's `was not used so far` for them is the expected answer.
+pub c_gate_opens_at_the_top : (cap : ℕ) → fits cap 4294967295 ≡ true → 4294967296 ≤ cap
+c_gate_opens_at_the_top cap gate =
+  grind (gate, leb-eq-true_iff)
+
+pub refuses_at_top : (cap : ℕ) → builder_fits cap 4294967295 ≡ false
+refuses_at_top cap =
+  grind (ltb-eq-false_iff)
+
+pub c_writes_only_the_prefix_at_the_top : (pl : List ℕ) → length pl ≡ 4294967295 →
+  take (4 + total_len (frame_of 0 pl)) (frame_of 0 pl) ≡ be4 0
+c_writes_only_the_prefix_at_the_top pl len =
+  grind (len, lengths)
+
+pub c_consumes_four_at_the_top : (pl : List ℕ) → length pl ≡ 4294967295 →
+  consumed (frame_of 0 pl) ≡ 4
+c_consumes_four_at_the_top pl len =
+  grind (len, lengths)
+
+pub frame_decodes_as_choke_at_the_top : (pl : List ℕ) → length pl ≡ 4294967295 →
+  msg_of (frame_of 0 pl) ≡ Choke
+frame_decodes_as_choke_at_the_top pl len =
+  grind (len, lengths)
+
+-- ---- `hs_prefix` and `build_handshake`: the nineteen bytes, built by push -----------------------------
+--
+-- `hs_prefix` is nineteen `push`es after the `19`, so its return is `[ 19 ] ++ pstr` by associativity once the
+-- literal is visible; `build_handshake` is three `cat`s over that, the reserved eight, and the two twenty-byte
+-- halves. Both admitted standalone; `hs_prefix_lit` is the C's
+-- "memcpy(m + 1, \"BitTorrent protocol\", 19);" (src/core/ntx_session_bt_hs.c:74, "    memcpy(m + 1, \"BitTorrent protocol\", 19);") as one ground list.
+pub hs_prefix_lit : [ 19 ] ++ pstr ≡
+  [ 19, 66, 105, 116, 84, 111, 114, 114, 101, 110, 116, 32, 112, 114, 111, 116, 111, 99, 111, 108 ]
+unfolding pstr
+hs_prefix_lit = refl
+
+pub hs_bytes_of_cats : (ih pid pre r tail out : List ℕ) → (dht v2 : Bool) →
+  pre ≡ [ 19 ] ++ pstr
+  → r ≡ [ 0, 0, 0, 0, 0, 16, 0, rsv dht v2 ]
+  → tail ≡ ih ++ pid
+  → out ≡ (pre ++ r) ++ tail
+  → out ≡ hs_bytes ih pid dht v2
+hs_bytes_of_cats ih pid pre r tail out dht v2 pre-is r-is tail-is out-is =
+  grind (pre-is, r-is, tail-is, out-is, hs_prefix_lit, append-nil, append_assoc)
+
+pub hs_prefix-returns {𝓁} : hs_prefix-returns-goal {𝓁}
+hs_prefix-returns known =
+  grind (known, hs_prefix_lit, append-nil, with_lists)
+
+pub build_handshake-returns-clause-some {𝓁} : build_handshake-returns-clause-some-goal {𝓁}
+build_handshake-returns-clause-some known =
+  grind (known, hs_bytes_of_cats, with_lists)
+
+-- ---- `bitfield_get`: the byte the reader hands back is the byte `bf_at` reads -------------------------
+--
+-- The arm holds `Some k` from `read_at(bf, i / 8, 1)`, which by that reader's `short`/`no_read` clauses means
+-- `i / 8 + 1 ≤ length bf`, so `k ≡ take 1 (drop (i / 8) bf)`; `k[0]` is `get_elem? k 0 ≡ Some x`.
+-- `get_or bf (i / 8) 0 ≡ x` is then one `get_or-take` and one `get_or-drop` away, and with it the code's
+-- "(x >> (7 - i % 8)) % 2 == 1" is the spec's `bf_at bf i`, the shift already being the division the spec writes. Both
+-- admitted standalone. `bitfield_get_in_range` is the same fact the other way — a bit that reads `true` has a
+-- byte under it — which is what turns `bf_at_p` into a successful read for the `one` clause.
+pub bitfield_get_or_head : (bs : List ℕ) → (i : ℕ) → (k : List ℕ) → (x : ℕ) →
+  i / 8 + 1 ≤ length bs
+  → k ≡ take 1 (drop (i / 8) bs)
+  → get_elem? k 0 ≡ Some x
+  → get_or bs (i / 8) 0 ≡ x
+bitfield_get_or_head bs i k x in-range k-is some-x =
+  grind (in-range, k-is, some-x, get_elem?-eq-get_or k 0, get_or-take 1 (drop (i / 8) bs) 0 0,
+    get_or-drop (i / 8) bs 0 0, lengths)
+
+pub bitfield_get_in_range : (bs : List ℕ) → (i : ℕ) → bf_at bs i ≡ true → i / 8 < length bs
+bitfield_get_in_range bs i at =
+  grind (at, get_or-eq_default, lengths, mod-lt, one-le-pow, pow-suc)
+
+pub bitfield_get-returns-clause-one {𝓁} : bitfield_get-returns-clause-one-goal {𝓁}
+bitfield_get-returns-clause-one known =
+  grind (known, bitfield_get_or_head, bitfield_get_in_range, with_lists, with_elements)
+
+pub bitfield_get-returns-clause-zero {𝓁} : bitfield_get-returns-clause-zero-goal {𝓁}
+bitfield_get-returns-clause-zero known =
+  grind (known, bitfield_get_or_head, with_lists, with_elements)
+
+-- ---- Not attempted here, and why ------------------------------------------------
+--
+-- `bf_set_keeps_others` — setting bit `i` leaves every other bit as it was, the third clause of
+-- `bitfield_set`'s contract — was attempted and is NOT shipped, because it does not admit. It is the reason
+-- the two printed rows `bitfield_set-returns-clause-ok` (`bf_in_range_p i (length bf.old) → result ≡ true ×
+-- specs.bf_at bf.new i ≡ v`, the contract's `ok` clause) and `bitfield_set-returns-clause-kept` (the same hypothesis
+-- with `(j : ℕ) → j < 8 * length bf.old → ¬ (j ≡ i) → specs.bf_at bf.new j ≡ specs.bf_at bf.old j`) stay
+-- open obligations: the first needs the byte's own bit to come back, the second needs the *other* seven to
+-- stay, and both go through `bf_byte`'s `b - (b / 2 ^ k) % 2 * 2 ^ k + cond v (2 ^ k) 0` at a symbolic `k`.
+-- The `refused` clause of the same contract is closed by `auto` and is not one of them.
+-- It reduces to one arithmetic statement, `bf_byte_other`: writing bit `k` of a byte leaves bit `k'` alone when
+-- `k' ≢ k`, both inside a byte. The measured refusal, from `antt check` on the standalone project:
+-- `TacticRefused: in bf_byte_other: prove a part of the goal as a lemma of its own, with fewer hypotheses
+-- in reach` and `grind stopped at its own limit of 12800000 steps, so the goal may hold`, with the model
+-- it reached assigning `b = 7`, `k' = 1`, `2 ^ k' = 1`, `b / 2 ^ k' = 0` — i.e. it never took a lemma into
+-- `2 ^ k' * 2 ^ (k - k')`. Capability class: bit-level `div`/`mod` by a *variable* power of two, the same
+-- class `toolchain-asks` names for `&`/`|`/shifts; `omega` does not reach `2 ^ k` at a symbolic `k`, and
+-- `native.Bits`' `test_bit` theory is about `bit_and`/`bit_or`, not about the subtract-the-bit's-own-weight
+-- shape the C's writer ("b - (b / 2^k) % 2 * 2^k + cond v (2^k) 0") has. The C coordinate is
+-- src/core/ntx_session_peer.c:904, "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1) {" — the guard whose read side `bf_out_of_range`
+-- above does settle.
+--
+-- Why it cannot stop the code from running: `bitfield_set` writes one byte and reads back one byte; the
+-- claim that the *other* bits of that byte survive is what `auto` faces in the `kept` clause, and if it
+-- does not close it there, that row grows here with its own measured refusal. Nothing in the codec's
+-- framing, verdicts or builders depends on it.
+--
+-- Four per-constructor round-trip claims would belong here too — `handled (opcode_of m) (length
+-- (payload_of m)) ≡ true`, `is_complete (encode_of m)` under `1 + length (payload_of m) ≤ msg_max`,
+-- `typ (encode_of m) ≡ opcode_of m` and `consumed (encode_of m) ≡ length (encode_of m)`, all thirteen
+-- `Msg` cases at once. They are inductions, and the toolchain says so:
+-- `ntx_torrent_meta/proofs/Lib.antt:2664, "here means the tactic does no induction, and the fix is cases plus a"`. Each needs thirteen
+-- equational clauses, one per constructor, and none of them is an obligation the checker prints. They are
+-- left unwritten rather than written blind, because a wrong declaration costs
+-- a verdict build and buys nothing the contracts do not already say — the same claims are in `src/lib.rt`'s
+-- `ensures` for `encode` and `frame`. The sentence "they run as behaviour in the six round-trip tests" is a
+-- promise, not evidence, until those tests have been executed.

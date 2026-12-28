@@ -1,0 +1,414 @@
+-- BEP 3's peer wire format, as the C writes and reads it.
+--
+-- Every definition here is the C's rule, over `List ℕ`, with the deciding line quoted next to it. The
+-- contracts in `src/lib.rt` are clauses about these, so nothing about a byte is ever decided by a call
+-- AnTT cannot see into.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, leb, length, ltb, not, take, true,
+    ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌∷◌
+from native.List use get_or, set
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.ntx_bits.specs use be_of
+from Rattle.ntx_btmsg.types use
+    Bitfield, Cancel, Choke, Extended, Have, HaveAll, HaveNone, Interested, Msg, NotInterested, Piece,
+    Reject, Request, Unchoke
+
+-- ---- Writing ------------------------------------------------------------------
+
+-- The C's ceiling on a length prefix: "if (total_len > (uint32_t)(NTX_PEER_BUF - 4)) {"
+-- (src/core/ntx_session_peer.c:860, "if (total_len > (uint32_t)(NTX_PEER_BUF - 4)) {") then "sp_drop(s, pi, \"bad_msg_len\");" (:865), with
+-- "#define NTX_PEER_BUF 262144" (src/core/ntx_session_internal.h:48, "#define NTX_PEER_BUF 262144"). So
+-- `total_len ≤ 262140` is accepted and anything above it is a peer to disconnect. It stands before `fits`,
+-- which reads it, because a declaration here sees only what is above it. `262140` is the C's own number,
+-- from "if (total_len > (uint32_t)(NTX_PEER_BUF - 4)) {" (src/core/ntx_session_peer.c:860, "if (total_len > (uint32_t)(NTX_PEER_BUF - 4)) {")
+-- and "#define NTX_PEER_BUF 262144" (src/core/ntx_session_internal.h:48, "#define NTX_PEER_BUF 262144"),
+-- unchanged here. `unfoldable` is exposure, not a change: it is what lets a tactic reach that numeral, and
+-- eighteen proof declarations in `proofs/Lib.antt` need it. Without the modifier the same `unfolding` line
+-- answers `cannot be unfolded here: take it out of this unfolding and use a lemma about it; or, if you can
+-- change where it is declared, mark it unfoldable` -- measured in `/tmp/opencode/ntx/btmsg-build-8.log`,
+-- which cost an invocation because the standalone project admits `unfolding` either way.
+unfoldable pub msg_max : ℕ
+msg_max = 262140
+
+-- `ntx_wire_wr32` (src/proto/ntx_wire.h:12-15, "p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;"): "p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
+-- p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;". The casts are the `uint8_t` width, so `% 256`.
+abbrev pub be4 : ℕ → List ℕ
+be4 v = (v / 2 ^ 24) % 256 ∷ (v / 2 ^ 16) % 256 ∷ (v / 2 ^ 8) % 256 ∷ [ v % 256 ]
+
+-- `ntx_wire_rd32` (src/proto/ntx_wire.h:8, "return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];"): "return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+-- ((uint32_t)p[2] << 8) | (uint32_t)p[3];" — the fold is `ntx_bits`' proved `be_of`, truncated to the
+-- `uint32_t` the C reads into. `get_or`'s default 0 is the C reading a byte that is not there, which no
+-- contract below allows: every clause that uses it first requires the bytes to exist.
+abbrev pub rd32 : ℕ → List ℕ → ℕ
+rd32 off bs = be_of (take 4 (drop off bs)) % 2 ^ 32
+
+-- What one builder writes: the length prefix "ntx_wire_wr32(out, 1 + nbytes);"
+-- (src/proto/ntx_btmsg.c:47, "ntx_wire_wr32(out, 1 + nbytes);") — which counts the type byte — then the type byte itself
+-- ("out[4] = (uint8_t)MSG_BITFIELD;", :48), then the payload ("memcpy(out + 5, bits, nbytes);", :49).
+-- The header's one sentence about all ten: "Each returns the number of bytes written to `out` (0 if
+-- `cap` is too small)." (src/proto/ntx_btmsg.h:8, "Each returns the number of bytes written to").
+abbrev pub frame_of : ℕ → List ℕ → List ℕ
+frame_of t pl = be4 (1 + length pl) ++ [ t ] ++ pl
+
+-- A builder's capacity test, in the C's own shape: "if (cap < 5 + nbytes) return 0;"
+-- (src/proto/ntx_btmsg.c:46, "if (cap < 5 + nbytes) return 0;") — 5 is `<len:4><type>`, and every one of the ten gates in
+-- src/proto/ntx_btmsg.c is this with its own payload length (5, 9, 17, 13 + dlen).
+abbrev pub fits : ℕ → ℕ → Bool
+fits cap n = leb (5 + n) cap
+
+-- Our own ceiling, and it is ours, not the C's. `fits` is the C's only gate
+-- ("if (cap < 5 + nbytes) return 0;", src/proto/ntx_btmsg.c:46, "if (cap < 5 + nbytes) return 0;") — there is no length test anywhere in
+-- `src/proto/ntx_btmsg.c`: the C hands `1 + nbytes` straight to `ntx_wire_wr32`, which takes a `uint32_t`
+-- (src/proto/ntx_wire.h:11, "static inline void ntx_wire_wr32(uint8_t *p, uint32_t v) {") and would announce a payload of
+-- `2 ^ 32 - 1` bytes as a length prefix of 0. This crate refuses that instead, the way the closed
+-- `ntx_hash_msg` crate refuses the same shape ("if (pln > (size_t)UINT32_MAX - 1) return 0;",
+-- src/core/ntx_hash_msg.c:113, "    if (pln > (size_t)UINT32_MAX - 1) return 0;"). So a builder promises its bytes exactly when
+-- the C's gate AND this ceiling hold: `4294967294` is `MAX_PAYLOAD`, the largest payload whose `1 + n`
+-- still fits four bytes, and `4294967295` is `UINT32_MAX`.
+abbrev pub builder_fits : ℕ → ℕ → Bool
+builder_fits cap n = fits cap n && ltb n 4294967295
+
+-- The divergence this ceiling creates, and where it is pinned. At `length pl = 2 ^ 32 - 1` the C's one gate
+-- accepts a `cap` of `5 + (2 ^ 32 - 1)` ("if (cap < 5 + nbytes) return 0;",
+-- src/proto/ntx_btmsg.c:46, "if (cap < 5 + nbytes) return 0;") and goes on to write the frame, while
+-- "ntx_wire_wr32(out, 1 + nbytes);" (src/proto/ntx_btmsg.c:47, "ntx_wire_wr32(out, 1 + nbytes);") through
+-- "static inline void ntx_wire_wr32(uint8_t *p, uint32_t v) {"
+-- (src/proto/ntx_wire.h:11, "static inline void ntx_wire_wr32(uint8_t *p, uint32_t v) {") announces its length
+-- as the four bytes `0 0 0 0`, the parameter being a `uint32_t`. This crate answers `None` there instead. No
+-- test can allocate four gigabytes to watch that happen, so the divergence is pinned over `List ℕ` rather
+-- than observed: `refuses_at_top`, `c_gate_opens_at_the_top`, `c_writes_only_the_prefix_at_the_top`,
+-- `c_consumes_four_at_the_top` and `frame_decodes_as_choke_at_the_top`, in `proofs/Lib.antt`.
+
+-- The outbound handshake's three refusals, one Bool: the C's writer always writes 68 bytes, so a smaller
+-- `cap` cannot hold it (the same rule as `fits`, with the handshake's own size), and the two `memcpy`s of
+-- twenty ("memcpy(m + 28, s->tts[ti].info_hash, 20);", src/core/ntx_session_bt_hs.c:90, "memcpy(m + 28, s->tts[ti].info_hash, 20);" and
+-- "memcpy(m + 48, s->peer_id, 20);" (:91)) cannot read past a short slice. Named here so the contract's
+-- hypothesis is one thing, not a chain of connectives.
+abbrev pub hs_gate : ℕ → ℕ → ℕ → Bool
+hs_gate cap il pl = leb 68 cap && eqb il 20 && eqb pl 20
+
+-- "memcpy(m + 1, \"BitTorrent protocol\", 19);" (src/core/ntx_session_bt_hs.c:74, "    memcpy(m + 1, \"BitTorrent protocol\", 19);"), as bytes.
+-- It stands before `hs_bytes`, which spells it, because a declaration here sees only what is above it.
+-- `unfoldable` for the same reason as `msg_max`: `hs_prefix_lit` in `proofs/Lib.antt` compares the twenty
+-- pushes against these bytes, and `unfolding pstr` reaches them only with the modifier. The bytes are the
+-- C's, unchanged, and the `memcpy` that fixes them is cited above.
+unfoldable pub pstr : List ℕ
+pstr =
+  [ 66, 105, 116, 84, 111, 114, 114, 101, 110, 116, 32, 112, 114, 111, 116, 111, 99, 111, 108 ]
+
+-- The 68 bytes `sp_fill_bt_handshake` writes: "m[0] = 19;" (src/core/ntx_session_bt_hs.c:73, "m[0] = 19;"), the pstr
+-- (:74), "memset(m + 20, 0, 8);" then "m[25] = 0x10;" (:76) and "m[27] = 0x04;" (:77), with
+-- "if (s->cfg && s->cfg->dht) m[27] |= 0x01;" (:78) and
+-- "if (s->tts[ti].hybrid || s->tts[ti].meta_version == 2) m[27] |= 0x10;" (:89), then
+-- "memcpy(m + 28, s->tts[ti].info_hash, 20);" (:90) and "memcpy(m + 48, s->peer_id, 20);" (:91).
+-- The two `|=` set bits 0 and 4 of one byte, so `+` and `|` agree and the sum needs no carry argument.
+abbrev pub hs_bytes : List ℕ → List ℕ → Bool → Bool → List ℕ
+hs_bytes ih pid dht v2 =
+  [ 19 ] ++ pstr ++ [ 0, 0, 0, 0, 0, 16, 0, 4 + cond dht 1 0 + cond v2 16 0 ] ++ ih ++ pid
+
+-- The last reserved byte, `m[27]`: "m[27] = 0x04;" then the two `|=` of :78 and :89. Bits 0 and 4 are
+-- clear in `0x04`, so adding the flags and or-ing them agree.
+abbrev pub rsv : Bool → Bool → ℕ
+rsv dht v2 = 4 + cond dht 1 0 + cond v2 16 0
+
+-- ---- Reading: framing ---------------------------------------------------------
+
+abbrev pub has_hdr : List ℕ → Bool
+has_hdr bs = leb 4 (length bs)
+
+-- `ntx_wire_rd32(buf)` (src/core/ntx_session_peer.c:854, "uint32_t total_len = ntx_wire_rd32(buf);").
+abbrev pub total_len : List ℕ → ℕ
+total_len bs = rd32 0 bs
+
+abbrev pub is_keepalive : List ℕ → Bool
+is_keepalive bs = has_hdr bs && eqb (total_len bs) 0
+
+abbrev pub is_bad_len : List ℕ → Bool
+is_bad_len bs = has_hdr bs && ltb 0 (total_len bs) && ltb msg_max (total_len bs)
+
+-- "if (*bl < 4 + (size_t)total_len) break;" (src/core/ntx_session_peer.c:868, "if (*bl < 4 + (size_t)total_len) break;") — wait for the rest,
+-- which is a different thing from the drop above, and the reason `Frame` has both.
+abbrev pub is_incomplete : List ℕ → Bool
+is_incomplete bs = has_hdr bs && ltb 0 (total_len bs) && not (is_bad_len bs)
+  && ltb (length bs) (4 + total_len bs)
+
+-- A whole message is in the buffer: past all three tests, so byte 4 and the payload exist.
+abbrev pub is_complete : List ℕ → Bool
+is_complete bs = has_hdr bs && ltb 0 (total_len bs) && not (is_bad_len bs)
+  && not (is_incomplete bs)
+
+-- `uint8_t type = buf[4];` `uint8_t *payload = buf + 5;` `size_t plen = (size_t)total_len - 1;`
+-- (src/core/ntx_session_peer.c:869-871, "uint8_t type = buf[4]; uint8_t *payload = buf + 5; size_t plen = (size_t)total_len - 1;").
+abbrev pub typ : List ℕ → ℕ
+typ bs = get_or bs 4 0
+
+abbrev pub plen : List ℕ → ℕ
+plen bs = total_len bs - 1
+
+abbrev pub pay : List ℕ → List ℕ
+pay bs = take (plen bs) (drop 5 bs)
+
+abbrev pub consumed : List ℕ → ℕ
+consumed bs = 4 + total_len bs
+
+-- ---- Reading: the dispatch table ---------------------------------------------
+
+-- Which opcodes have a `case`, and what each one's payload gate demands. The left column is
+-- `src/core/ntx_session_internal.h:31-34, "MSG_CHOKE = 0, MSG_UNCHOKE = 1, MSG_INTERESTED = 2, MSG_NOT_INTERESTED = 3, MSG_HAVE = 4, MSG_BITFIELD = 5, MSG_REQUEST = 6, MSG_PIECE = 7, MSG_CANCEL = 8, MSG_HAVE_ALL = 14, MSG_HAVE_NONE = 15, MSG_EXT = 20"` — "MSG_CHOKE = 0, MSG_UNCHOKE = 1, MSG_INTERESTED = 2,
+-- MSG_NOT_INTERESTED = 3, MSG_HAVE = 4, MSG_BITFIELD = 5, MSG_REQUEST = 6, MSG_PIECE = 7,
+-- MSG_CANCEL = 8, … MSG_HAVE_ALL = 14, MSG_HAVE_NONE = 15, MSG_EXT = 20" — plus BEP 52's 21/22/23
+-- (src/core/ntx_session_peer.c:21, "enum { MSG_HASH_REQUEST = 21, MSG_HASHES = 22, MSG_HASH_REJECT = 23 };") and BEP 6's 16, which has a case of its own.
+--
+-- Every gate is `>=`, never `==`: "if (plen >= 4) {" (:874 HAVE), "if (plen >= 12)" (:1001 REQUEST,
+-- :1014 CANCEL, :1065 REJECT), "if (plen >= 8) {" (:1007 PIECE). BITFIELD has no gate at all (:880-888
+-- `malloc`s and `memcpy`s whatever arrives), and CHOKE, UNCHOKE, INTERESTED, NOT_INTERESTED, HAVE_ALL
+-- and HAVE_NONE have none either — their cases read no payload byte.
+--
+-- Opcodes with a case that reads nothing and does nothing are SKIPPED, not handled:
+-- "case 13: /* MSG_SUGGEST BEP6 — ignore */" (:1068) and "case 17: /* MSG_ALLOWED_FAST */" (:1069)
+-- fall straight to `break`, and "default:" (:1071) skips anything else. Skipping still consumes the
+-- frame — "memmove(buf, buf + 4 + total_len, *bl - 4 - (size_t)total_len);" (:1074).
+abbrev pub handled : ℕ → ℕ → Bool
+handled t p =
+  eqb t 0 || eqb t 1 || eqb t 2 || eqb t 3 || eqb t 5 || eqb t 14 || eqb t 15
+    || (eqb t 4 && leb 4 p)
+    || ((eqb t 6 || eqb t 8 || eqb t 16) && leb 12 p)
+    || (eqb t 7 && leb 8 p)
+    || (eqb t 20 && ltb 0 p)
+
+-- 21, 22 and 23 have cases (:1048, :1055, :1060) that hand the whole frame to another codec —
+-- "sp_serve_hash_request(s, pi, buf, 4 + (size_t)total_len);" (:1053),
+-- "sp_rx_hashes(s, pi, buf, 4 + (size_t)total_len);" (:1058),
+-- "sp_rx_reject(s, pi, buf, 4 + (size_t)total_len);" (:1062). Those are `ntx_hash_msg`'s, so this
+-- table does not claim them: they are skipped here and read there.
+abbrev pub is_handled : List ℕ → Bool
+is_handled bs = is_complete bs && handled (typ bs) (plen bs)
+
+abbrev pub is_skipped : List ℕ → Bool
+is_skipped bs = is_complete bs && not (is_handled bs)
+
+-- The message the dispatch table would run its handler on, as data. Fields are read where the C reads
+-- them: "ntx_wire_rd32(payload)" for HAVE (:875) and for the three of REQUEST (:1002), CANCEL (:1015)
+-- and REJECT (:1066); "uint32_t pidx = ntx_wire_rd32(payload), poff = ntx_wire_rd32(payload + 4);"
+-- (:1008) for PIECE, whose data is "payload + 8" with length "(uint32_t)(plen - 8)" (:1010) — derived,
+-- never a field. EXT is the split `ntx_ext_msg_parse` answers with: "if (ext_id) *ext_id = buf[5];"
+-- (src/proto/ntx_ext.c:25, "    if (ext_id) *ext_id = buf[5];"), "if (payload) *payload = buf + 6;" (:26, "    if (payload) *payload = buf + 6;")
+-- and "if (plen) *plen = (size_t)(len - 2);" (:27, "    if (plen) *plen = (size_t)(len - 2);"), which at this codec's `n = 4 + total_len` is
+-- `buf + 6` with `plen - 1` bytes. `Choke` is the answer for an unhandled opcode: this function is only
+-- ever asserted under `is_handled`, where every branch below is the C's own.
+abbrev pub msg_of : List ℕ → Msg
+msg_of bs =
+  cond (eqb (typ bs) 0) Choke
+  (cond (eqb (typ bs) 1) Unchoke
+  (cond (eqb (typ bs) 2) Interested
+  (cond (eqb (typ bs) 3) NotInterested
+  (cond (eqb (typ bs) 4) (Have (rd32 5 bs))
+  (cond (eqb (typ bs) 5) (Bitfield (pay bs))
+  (cond (eqb (typ bs) 6) (Request (rd32 5 bs) (rd32 9 bs) (rd32 13 bs))
+  (cond (eqb (typ bs) 7) (Piece (rd32 5 bs) (rd32 9 bs) (drop 8 (pay bs)))
+  (cond (eqb (typ bs) 8) (Cancel (rd32 5 bs) (rd32 9 bs) (rd32 13 bs))
+  (cond (eqb (typ bs) 14) HaveAll
+  (cond (eqb (typ bs) 15) HaveNone
+  (cond (eqb (typ bs) 16) (Reject (rd32 5 bs) (rd32 9 bs) (rd32 13 bs))
+    (Extended (get_or bs 5 0) (take (plen bs - 1) (drop 6 bs))))))))))))))
+
+-- The opcode a message goes out as: the `case` labels read the other way. 0, 1, 2, 3, 4, 5, 6, 7, 8
+-- (src/core/ntx_session_internal.h:31-32, "MSG_CHOKE = 0, MSG_UNCHOKE = 1, MSG_INTERESTED = 2, MSG_NOT_INTERESTED = 3, MSG_HAVE = 4, MSG_BITFIELD = 5, MSG_REQUEST = 6,"), 14, 15 and 20 (:34), and BEP 6's reject at 16
+-- (src/core/ntx_session_peer.c:1064, "case 16: /* MSG_REJECT (BEP6): the peer will not serve one of our requests */", "case 16: /* MSG_REJECT (BEP6): the peer will not serve one of our
+-- requests */").
+abbrev pub opcode_of : Msg → ℕ
+opcode_of Choke = 0
+opcode_of Unchoke = 1
+opcode_of Interested = 2
+opcode_of NotInterested = 3
+opcode_of (Have _) = 4
+opcode_of (Bitfield _) = 5
+opcode_of (Request _ _ _) = 6
+opcode_of (Piece _ _ _) = 7
+opcode_of (Cancel _ _ _) = 8
+opcode_of HaveAll = 14
+opcode_of HaveNone = 15
+opcode_of (Reject _ _ _) = 16
+opcode_of (Extended _ _) = 20
+
+-- The payload a message goes out with, byte for byte what the C's builder would have copied: one
+-- `ntx_wire_wr32` for HAVE (:27), three for REQUEST and CANCEL (:57-59, :67-69), index + offset + data
+-- for PIECE (:78-80), the bitmap verbatim for BITFIELD (:49), and `ext_id` then the bytes for EXT
+-- ("out[5] = ext_id;" then "if (plen) memcpy(out + 6, payload, plen);", src/proto/ntx_ext.c:14-15, "    out[5] = ext_id;" then "    if (plen) memcpy(out + 6, payload, plen);") — so `encode` and
+-- `frame` agree on EXT from the builder's own shape, not by accident.
+abbrev pub payload_of : Msg → List ℕ
+payload_of Choke = []
+payload_of Unchoke = []
+payload_of Interested = []
+payload_of NotInterested = []
+payload_of (Have i) = be4 i
+payload_of (Bitfield b) = b
+payload_of (Request i o l) = be4 i ++ be4 o ++ be4 l
+payload_of (Piece i o d) = be4 i ++ be4 o ++ d
+payload_of (Cancel i o l) = be4 i ++ be4 o ++ be4 l
+payload_of HaveAll = []
+payload_of HaveNone = []
+payload_of (Reject i o l) = be4 i ++ be4 o ++ be4 l
+payload_of (Extended id p) = id ∷ p
+
+-- The bytes of a whole message, from a `Msg`: what `encode` must produce and what `frame` must read
+-- back. `encode` then `frame` on these is the round trip, and it is exact for every opcode the table
+-- handles — the `Piece` case included, because `payload_of (Piece i o d)` puts `d`'s own length into the
+-- prefix, so there is no field for the declaration to disagree with.
+abbrev pub encode_of : Msg → List ℕ
+encode_of m = frame_of (opcode_of m) (payload_of m)
+
+-- `tt->np` is "ntx_torrent *tt = &s->tts[s->peer_tts[pi]];" (src/core/ntx_session_peer.c:881, "ntx_torrent *tt = &s->tts[s->peer_tts[pi]];") and the
+-- rule is :899, "if (plen != ((size_t)tt->np + 7) / 8) { /* BEP3: exactly ceil(np/8) bytes, anything
+-- else is broken */" then "sp_drop(s, pi, \"bad_bitfield_len\");" (:900). It is a predicate here rather
+-- than a gate in `handled`, because the C applies it in only one of its two BITFIELD paths: the
+-- metainfo-less one ("if (!tt->have_meta) {" at :882) stores any length as pending and `break`s
+-- without checking. A caller with `have_meta` applies this; a caller without it does not.
+abbrev pub bitfield_len_ok : ℕ → ℕ → Bool
+bitfield_len_ok p np = eqb p ((np + 7) / 8)
+
+-- ---- Bitfields ----------------------------------------------------------------
+
+-- "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1)" (src/core/ntx_session_peer.c:904, "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1) {"), MSB
+-- first, BEP 3's order. `get_or`'s default 0 is the answer the C's `i / 8 < plen` guard produces when
+-- the bit is past what the peer sent: false, and the loop moves on to the next piece.
+abbrev pub bf_at : List ℕ → ℕ → Bool
+bf_at bs i = eqb ((get_or bs (i / 8) 0 / 2 ^ (7 - i % 8)) % 2) 1
+
+-- One byte with bit `k` set or cleared, idempotent in both directions: the quotient term is the bit's
+-- current value, so subtracting it first makes a set of an already-set bit a no-op.
+abbrev pub bf_byte : ℕ → ℕ → Bool → ℕ
+bf_byte b k v = b - (b / 2 ^ k) % 2 * 2 ^ k + cond v (2 ^ k) 0
+
+-- "returns `false` unchanged when `i ≥ length bf * 8`" — the port's rule, chosen over growing because
+-- the C has no setter here to grow: its one bitmap writer sizes the array from the torrent
+-- ("uint32_t nbytes = (t->np + 7) / 8;", src/core/ntx_session_peer.c:1342, "uint32_t nbytes = (t->np + 7) / 8;") before writing it.
+abbrev pub bf_set : List ℕ → ℕ → Bool → List ℕ
+bf_set bs i v =
+  cond (ltb i (8 * length bs))
+    (set bs (i / 8) (bf_byte (get_or bs (i / 8) 0) (7 - i % 8) v)) bs
+
+abbrev pub bf_in_range : ℕ → ℕ → Bool
+bf_in_range i n = ltb i (8 * n)
+
+-- ---- Handshake ----------------------------------------------------------------
+
+-- "if (*bl < 68) return 0;" (src/core/ntx_session_bt_hs.c:155, "if (*bl < 68) return 0;") — wait.
+abbrev pub hs_incomplete : List ℕ → Bool
+hs_incomplete bs = ltb (length bs) 68
+
+-- "if (buf[0] != 19 || memcmp(buf + 1, \"BitTorrent protocol\", 19) != 0) {" (:156), whose body is
+-- "sp_drop(s, pi, \"bths_bad_magic\");" (:162) — disconnect. The only place in the C that calls
+-- `sp_bths_try` runs it after `sp_bths_resync` (:154), which has already skipped garbage; this is the
+-- check that survives on its own, because a caller with its own buffer still has to answer it.
+abbrev pub hs_bad_magic : List ℕ → Bool
+hs_bad_magic bs =
+  not (hs_incomplete bs) && (not (eqb (get_or bs 0 0) 19) || not (list_eq eqb (take 19 (drop 1 bs)) pstr))
+
+abbrev pub hs_ok : List ℕ → Bool
+hs_ok bs = not (hs_incomplete bs) && not (hs_bad_magic bs)
+
+-- "uint8_t *hash" is `buf + 28` — "int ti = sp_match_tts(s, buf + 28);" (:165) — and the peer id is
+-- "memcpy(s->peers[pi].id, buf + 48, 20); /* BEP55 race tie-break key (peer id) */" (:179).
+abbrev pub hs_info_hash : List ℕ → List ℕ
+hs_info_hash bs = take 20 (drop 28 bs)
+
+abbrev pub hs_peer_id : List ℕ → List ℕ
+hs_peer_id bs = take 20 (drop 48 bs)
+
+abbrev pub hs_reserved : List ℕ → List ℕ
+hs_reserved bs = take 8 (drop 20 bs)
+
+-- The one reserved bit the C acts on: "if (hs[27] & 0x04) s->peer_fast[pi] = 1;"
+-- (src/core/ntx_session_pe.c:120, "if (hs[27] & 0x04) s->peer_fast[pi] = 1;").
+abbrev pub hs_fast : List ℕ → Bool
+hs_fast bs = eqb ((get_or bs 27 0 / 4) % 2) 1
+
+-- ---- Prop views of the Bool predicates -----------------------------------------
+
+-- An `ensures` clause hypothesises a proposition, and `¬ P` and `P → Q` want a `Type 0`; the predicates
+-- above are Bools, so each one is joined to `true` here and the contracts name the view. Nothing new is
+-- claimed: `p` holds exactly when the Bool above answers `true`.
+abbrev pub has_hdr_p : List ℕ → Type 0
+has_hdr_p bs = has_hdr bs ≡ true
+
+abbrev pub fits_p : ℕ → ℕ → Type 0
+fits_p cap n = fits cap n ≡ true
+
+abbrev pub builder_fits_p : ℕ → ℕ → Type 0
+builder_fits_p cap n = builder_fits cap n ≡ true
+
+abbrev pub hs_gate_p : ℕ → ℕ → ℕ → Type 0
+hs_gate_p cap il pl = hs_gate cap il pl ≡ true
+
+abbrev pub is_keepalive_p : List ℕ → Type 0
+is_keepalive_p bs = is_keepalive bs ≡ true
+
+abbrev pub is_bad_len_p : List ℕ → Type 0
+is_bad_len_p bs = is_bad_len bs ≡ true
+
+abbrev pub is_incomplete_p : List ℕ → Type 0
+is_incomplete_p bs = is_incomplete bs ≡ true
+
+abbrev pub is_handled_p : List ℕ → Type 0
+is_handled_p bs = is_handled bs ≡ true
+
+abbrev pub is_skipped_p : List ℕ → Type 0
+is_skipped_p bs = is_skipped bs ≡ true
+
+abbrev pub bf_at_p : List ℕ → ℕ → Type 0
+bf_at_p bs i = bf_at bs i ≡ true
+
+abbrev pub bf_in_range_p : ℕ → ℕ → Type 0
+bf_in_range_p i n = bf_in_range i n ≡ true
+
+abbrev pub hs_incomplete_p : List ℕ → Type 0
+hs_incomplete_p bs = hs_incomplete bs ≡ true
+
+abbrev pub hs_bad_magic_p : List ℕ → Type 0
+hs_bad_magic_p bs = hs_bad_magic bs ≡ true
+
+abbrev pub hs_ok_p : List ℕ → Type 0
+hs_ok_p bs = hs_ok bs ≡ true
+
+abbrev pub hs_fast_p : List ℕ → Type 0
+hs_fast_p bs = hs_fast bs ≡ true
+
+-- The two builders whose opcode depends on a Bool: "out[4] = (uint8_t)(choked ? MSG_CHOKE :
+-- MSG_UNCHOKE);" (src/proto/ntx_btmsg.c:12, "out[4] = (uint8_t)(choked ? MSG_CHOKE : MSG_UNCHOKE);") and its interested twin (:19). Named here because AnTT has
+-- no `if` -- a Bool decision is `cond`, and these are that decision spelled once.
+abbrev pub choke_id : Bool → ℕ
+choke_id c = cond c 0 1
+
+abbrev pub interest_id : Bool → ℕ
+interest_id c = cond c 2 3
+
+-- ---- KAT bytes ----------------------------------------------------------------
+
+-- `test/t_wire_msgs.c`'s assertions, as the bytes the C produced. Each is one probe run of the real
+-- builder (host gcc, `src/proto/ntx_btmsg.c` included directly), and each is the expectation of one
+-- `#[test]` in `src/tests.rt`.
+pub kat_choke : List ℕ
+kat_choke = [ 0x00, 0x00, 0x00, 0x01, 0x00 ]
+
+pub kat_unchoke : List ℕ
+kat_unchoke = [ 0x00, 0x00, 0x00, 0x01, 0x01 ]
+
+pub kat_have : List ℕ
+kat_have = [ 0x00, 0x00, 0x00, 0x05, 0x04, 0x00, 0x00, 0x00, 0x07 ]
+
+pub kat_bitfield : List ℕ
+kat_bitfield = [ 0x00, 0x00, 0x00, 0x04, 0x05, 0x80, 0x01, 0xff ]
+
+pub kat_request : List ℕ
+kat_request =
+  [ 0x00, 0x00, 0x00, 0x0d, 0x06, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x40, 0x00 ]
+
+pub kat_piece : List ℕ
+kat_piece =
+  [ 0x00, 0x00, 0x00, 0x10, 0x07, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x40, 0x00,
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36 ]
+
+pub kat_keepalive : List ℕ
+kat_keepalive = [ 0x00, 0x00, 0x00, 0x00 ]

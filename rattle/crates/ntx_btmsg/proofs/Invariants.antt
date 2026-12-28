@@ -1,0 +1,38 @@
+-- Every loop's invariant, one record per loop, in the terms the function's own `ensures` uses so
+-- `proofs/Lib.antt` can read the exit state and finish the contract. There are three loops in this
+-- crate: the payload copy of the one writer, and the two copies `cat` stands in for the C's adjacent
+-- `memcpy`s. Everything else — the ten builders, `frame`, the handshake, the bitfield helpers — is
+-- straight-line, because the C's ten builders are straight-line too (`src/proto/ntx_btmsg.c` has no
+-- loop in it; the two variable-length writes are `memcpy`s at :49 and :80).
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_btmsg.crate.given use build_framed-given, cat-given
+from Rattle.ntx_btmsg.specs use be4
+from RattleGenerated.Prelude use List, [], length, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌≡◌, ◌∷◌
+
+-- The payload copy of `build_framed`, "memcpy(out + 5, bits, nbytes);" (src/proto/ntx_btmsg.c:49, "memcpy(out + 5, bits, nbytes);") one
+-- byte at a time: the prefix, the type byte, and the `i` payload bytes so far. `lf` is pinned to the
+-- prefix's value so the exit state reads as the contract's `be4 (1 + length pl)` — which is the whole
+-- content of trap 3 on the write side: the prefix that comes out is the one that counts these bytes.
+abbrev pub build_framed {𝓁} : build_framed-given {𝓁, _}
+build_framed = record {
+  loop-i = λ now.
+    now.out ≡ be4 now.lf ++ [ now.id ] ++ take now.i now.pl.now
+      × now.i ≤ length now.pl.now × now.lf ≡ 1 + length now.pl.now;
+  loop-i-measure = λ now. length now.pl - now.i;
+}
+
+-- The first half of `cat`, the first `memcpy` of the pair the C writes side by side
+-- (src/proto/ntx_btmsg.c:57-59, "ntx_wire_wr32(out + 5, idx); ntx_wire_wr32(out + 9, off); ntx_wire_wr32(out + 13, len);" is three adjacent `ntx_wire_wr32` calls): the `i` bytes of `a`.
+abbrev pub cat {𝓁} : cat-given {𝓁, _}
+cat = record {
+  loop-i = λ now. now.out ≡ take now.i now.a.now × now.i ≤ length now.a.now;
+  loop-i-measure = λ now. length now.a - now.i;
+
+  -- The second half: everything of `a` plus the `j` bytes of `b` so far.
+  loop-j = λ now.
+    now.out ≡ now.a.now ++ take now.j now.b.now × now.j ≤ length now.b.now;
+  loop-j-measure = λ now. length now.b - now.j;
+}

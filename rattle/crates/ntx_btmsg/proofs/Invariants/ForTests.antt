@@ -1,0 +1,17 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The byte-walking helpers' loop invariants, which only the tests build can name.
+--
+-- `rattle_library` compiles `proofs/` twice, once with `--tests` and once without (bazel/proofs.bzl:247,
+-- :252), and a `tests-<name>-given` record exists only in the first. So the records `same` and `vec_of` in
+-- `src/tests.rt` need live under `ForTests`, which the compiler reads only with `--tests`, and not in
+-- `Invariants.antt`: a plain `//crates/ntx_btmsg:ntx_btmsg` build names only what both builds can see, and
+-- answered `module Rattle.ntx_btmsg.crate.invariants.ForTests.Tests could not be loaded: no mod line names
+-- this file` for the tree below until this file existed. Shape copied from
+-- `crates/ntx_hash_msg/proofs/Invariants/ForTests.antt`, which copies `crates/ntx_merkle`'s.
+from RattleGenerated.Prelude use ThisTarget
+mod ForTests {𝓁} ⦃this_target : ThisTarget⦄ where
+pub mod Tests
+pub from Rattle.ntx_btmsg.crate.invariants.ForTests.Tests {𝓁} use
+    tests-same, tests-vec_of

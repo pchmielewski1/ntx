@@ -1,0 +1,30 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The two byte-walking helpers of `src/tests.rt`, whose loops are the only ones the test build runs.
+--
+-- Why here: `rattle_library` compiles `proofs/` twice (bazel/proofs.bzl:247 and :252) and a
+-- `tests-<name>-given` record exists only in the `--tests` pass, so anything naming one lives under a
+-- `ForTests` path component (rattle/compiler/proving/prover/src/prover.rt:25, "module.split('/').any(|name| name == FOR_TESTS)"). Shape copied from
+-- `crates/ntx_hash_msg/proofs/Invariants/ForTests/Tests.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Tests {𝓁} ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use length, ⊤, ℕ, ◌≡◌, ◌≤◌
+use Rattle.ntx_btmsg.crate.given {𝓁} as goal
+
+-- `vec_of`, the KAT literals' path into a `Vec`: one push per turn, so the list is the counter.
+abbrev pub tests-vec_of : goal.tests-vec_of-given {0}
+tests-vec_of = record {
+  loop-k = λ now. length now.out ≡ now.k × now.k ≤ length now.args.b.now
+}
+
+-- `same`, the byte-for-byte comparison a derived `PartialEq` would otherwise stand in for: the counter has
+-- not passed either input, and the two are the same length — the second half is what the body's `b[k]`
+-- reads, and it holds because the loop is only reached after "if a.len() != b.len() {"
+-- (`src/tests.rt:90, "    if a.len() != b.len() {") let the call through.
+abbrev pub tests-same : goal.tests-same-given {0}
+tests-same = record {
+  loop-k = λ now.
+    now.k ≤ length now.args.a.now × now.k ≤ length now.args.b.now
+      × length now.args.a.now ≡ length now.args.b.now
+}

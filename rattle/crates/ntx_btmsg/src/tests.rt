@@ -1,0 +1,1156 @@
+//! Behaviour gate for the BEP 3 codec: the bytes `src/proto/ntx_btmsg.c`'s builders really produce, and
+//! the boundary rows the plan names.
+//!
+//! Every `WANT_*` literal below is the output of the real C builder, not a hand-written guess: each of
+//! the ten `ntx_btmsg_build_*` functions was compiled with host gcc and called with the same arguments
+//! the C's own driver uses, and its bytes printed (`/tmp/opencode/ntx/btmsg/probe/probe_a.c`). The
+//! driver's assertions are the second opinion — `test/t_wire_msgs.c:60, "        assert(n == 9);"` on a
+//! nine-byte frame and `test/t_wire_full.c:26, "    wf_wr32(out, (uint32_t)(1 + plen));"` for the framing
+//! every row below is built to.
+//!
+//! Where an input is not the driver's, it is this file's, and its prefix is audited rather than trusted:
+//! the four rows with a variable payload are BITFIELD (`00 00 00 04` = 1 type + 3 bitmap), REQUEST and
+//! CANCEL (`00 00 00 0d` = 1 + 12), PIECE (`00 00 00 10` = 1 + 4 + 4 + the seven bytes of `DATA`) and EXT
+//! (`00 00 00 03` = 1 type + the `ext_id` byte + the one byte of payload `ntx_ext_msg_parse` hands out,
+//! src/proto/ntx_ext.c:27, "    if (plen) *plen = (size_t)(len - 2);"). Each prefix is `1 + length` of the payload that follows
+//! it, checked by hand against the bytes after it and again by `frame`'s own `consumed` figure in the row
+//! that reads it back.
+//!
+//! Contract or behaviour: the `WANT_*` rows are behaviour (KAT) — code and spec wrong together still fail
+//! them. The `frame` rows are contract-backed behaviour, and the three refusals are checked against each
+//! other: `length_above_ceiling_is_bad`, `at_ceiling_is_incomplete` and `truncated_header_is_incomplete`
+//! cannot all pass if any two verdicts were merged.
+
+use crate::{
+    Frame, Hs, Msg, bitfield_get, bitfield_len_ok, bitfield_set, build_bitfield, build_cancel,
+    build_choke, build_have, build_have_all, build_have_none, build_handshake, build_interest,
+    build_keepalive, build_piece, build_request, decode_handshake, decode_msg, encode, frame, hs_fast,
+    hs_info_hash, hs_peer_id, hs_reserved,
+};
+
+// ---- The C's own bytes --------------------------------------------------------
+
+const WANT_CHOKE: &[u8] = &[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8];
+const WANT_UNCHOKE: &[u8] = &[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x01u8];
+const WANT_INTERESTED: &[u8] = &[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x02u8];
+const WANT_NOT_INTERESTED: &[u8] = &[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x03u8];
+const WANT_HAVE: &[u8] = &[0x00u8, 0x00u8, 0x00u8, 0x05u8, 0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x07u8];
+const WANT_HAVE_ALL: &[u8] = &[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x0eu8];
+const WANT_HAVE_NONE: &[u8] = &[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x0fu8];
+const WANT_BITFIELD: &[u8] =
+    &[0x00u8, 0x00u8, 0x00u8, 0x04u8, 0x05u8, 0x80u8, 0x01u8, 0xffu8];
+const WANT_REQUEST: &[u8] = &[
+    0x00u8, 0x00u8, 0x00u8, 0x0du8, 0x06u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x00u8, 0x40u8,
+    0x00u8, 0x00u8, 0x00u8, 0x40u8, 0x00u8,
+];
+const WANT_CANCEL: &[u8] = &[
+    0x00u8, 0x00u8, 0x00u8, 0x0du8, 0x08u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+    0x00u8, 0x00u8, 0x00u8, 0x40u8, 0x00u8,
+];
+const WANT_PIECE: &[u8] = &[
+    0x00u8, 0x00u8, 0x00u8, 0x10u8, 0x07u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8, 0x40u8,
+    0x00u8, 0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8,
+];
+const WANT_KEEPALIVE: &[u8] = &[0x00u8, 0x00u8, 0x00u8, 0x00u8];
+
+/// The probe's own PIECE payload — seven bytes counting up from `'0'`, this file's input rather than the
+/// driver's (`/tmp/opencode/ntx/btmsg/probe/probe_a.c`), with `WANT_PIECE`'s prefix read off it: nine
+/// bytes of `index`/`offset`/type plus these seven is `16`, and `0x00000010` is 16.
+const DATA: [u8; 7] = [0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8];
+
+/// The two bytes the EXT row's frame carries as `*payload`: `d` `e`, the beginning of `d5:extide0e`. They
+/// are `buf + 6` with `len - 2` of them — "if (payload) *payload = buf + 6;"
+/// (src/proto/ntx_ext.c:26, "    if (payload) *payload = buf + 6;"), "if (plen) *plen = (size_t)(len - 2);" (:27, "    if (plen) *plen = (size_t)(len - 2);") — and the
+/// `ext_id` in front of them, `buf[5]`, is `Msg::Extended`'s own first field (:25, "    if (ext_id) *ext_id = buf[5];"), not part of these bytes.
+const EXT: [u8; 2] = [0x64u8, 0x65u8];
+
+/// The three-byte bitmap of the BITFIELD row: piece 0, piece 15, and pieces 16..23.
+const BITS: [u8; 3] = [0x80u8, 0x01u8, 0xffu8];
+
+const HASH: [u8; 20] = [
+    0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8, 0x0au8, 0x0bu8, 0x0cu8,
+    0x0du8, 0x0eu8, 0x0fu8, 0x10u8, 0x11u8, 0x12u8, 0x13u8, 0x14u8,
+];
+const PEER: [u8; 20] = [
+    0x2du8, 0x4eu8, 0x54u8, 0x2du8, 0x34u8, 0x2eu8, 0x30u8, 0x2eu8, 0x30u8, 0x2du8, 0x6eu8, 0x61u8,
+    0x6eu8, 0x69u8, 0x6eu8, 0x61u8, 0x6eu8, 0x30u8, 0x30u8, 0x31u8,
+];
+
+const LOW: [u8; 1] = [0x01u8];
+const HIGH: [u8; 1] = [0x80u8];
+
+/// Sixty-eight bytes of noise, for the handshake rows that must be refused by shape and not by chance.
+const GARBAGE: &[u8] = &[0x41u8; 68];
+
+// ---- helpers ------------------------------------------------------------------
+
+/// Byte-for-byte equality, element by element so no derived `.eq` is asked to compute.
+#[unconfined]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < a.len() {
+        if a[k] != b[k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// The bytes, as a `Vec`, so `same` can compare two of them.
+#[unconfined]
+fn vec_of(b: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut k: usize = 0;
+    while k < b.len() {
+        out.push(b[k]);
+        k += 1;
+    }
+    out
+}
+
+/// The builder answered `Some` with exactly these bytes — the C's `n == want && memcmp(out, want, n) == 0`.
+#[unconfined]
+fn is_bytes(o: Option<Vec<u8>>, want: &[u8]) -> bool {
+    match o {
+        None => false,
+        Some(v) => {
+            let w = vec_of(want);
+            same(v.as_slice(), w.as_slice())
+        }
+    }
+}
+
+/// The builder refused, which is the C's `return 0`.
+#[unconfined]
+fn refused(o: Option<Vec<u8>>) -> bool {
+    match o {
+        None => true,
+        Some(_) => false,
+    }
+}
+
+#[unconfined]
+fn accepted(o: Option<Vec<u8>>) -> bool {
+    match o {
+        None => false,
+        Some(_) => true,
+    }
+}
+
+#[unconfined]
+fn n_have(b: &[u8], i: u32, n: usize) -> bool {
+    match frame(b) {
+        Frame::Handled(Msg::Have(j), m) => j == i && m == n,
+        _ => false,
+    }
+}
+
+/// The three-field messages, checked field by field against the bytes the C's `ntx_wire_rd32` read.
+#[unconfined]
+fn n_three(b: &[u8], want: u8, i: u32, o: u32, l: u32, n: usize) -> bool {
+    match frame(b) {
+        Frame::Handled(m, k) => {
+            if k != n {
+                return false;
+            }
+            match m {
+                Msg::Request(a, b2, c) =>
+                    want == 6 && a == i && b2 == o && c == l,
+                Msg::Cancel(a, b2, c) =>
+                    want == 8 && a == i && b2 == o && c == l,
+                Msg::Reject(a, b2, c) =>
+                    want == 16 && a == i && b2 == o && c == l,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn n_piece(b: &[u8], i: u32, o: u32, d: &[u8], n: usize) -> bool {
+    match frame(b) {
+        Frame::Handled(Msg::Piece(a, b2, data), k) =>
+            a == i && b2 == o && k == n && is_bytes(Some(data), d),
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn n_bitfield(b: &[u8], bits: &[u8], n: usize) -> bool {
+    match frame(b) {
+        Frame::Handled(Msg::Bitfield(v), k) => k == n && is_bytes(Some(v), bits),
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn n_ext(b: &[u8], id: u8, pl: &[u8], n: usize) -> bool {
+    match frame(b) {
+        Frame::Handled(Msg::Extended(v, p), k) =>
+            v == id && k == n && is_bytes(Some(p), pl),
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn n_opcode(b: &[u8], op: u8, n: usize) -> bool {
+    match frame(b) {
+        Frame::Handled(m, k) => m.opcode() == op && k == n,
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn is_skipped(b: &[u8], n: usize) -> bool {
+    match frame(b) {
+        Frame::Skipped(k) => k == n,
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn is_incomplete(b: &[u8]) -> bool {
+    match frame(b) {
+        Frame::Incomplete => true,
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn is_bad_len(b: &[u8]) -> bool {
+    match frame(b) {
+        Frame::BadLength => true,
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn is_keepalive(b: &[u8]) -> bool {
+    match frame(b) {
+        Frame::KeepAlive => true,
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn is_whole(h: Hs) -> bool {
+    match h {
+        Hs::Whole => true,
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn is_hs_incomplete(h: Hs) -> bool {
+    match h {
+        Hs::Waiting => true,
+        _ => false,
+    }
+}
+
+#[unconfined]
+fn is_bad_magic(h: Hs) -> bool {
+    match h {
+        Hs::BadMagic => true,
+        _ => false,
+    }
+}
+
+/// `encode` then `decode_msg` gives the same message back, with the whole frame consumed — the round
+/// trip the plan asks for, and the reason a length prefix cannot disagree with the bytes it counts.
+#[unconfined]
+fn round_trips(m: &Msg, cap: usize) -> bool {
+    let bs = match encode(m, cap) {
+        None => {
+            return false;
+        }
+        Some(v) => v,
+    };
+    match decode_msg(bs.as_slice()) {
+        None => {
+            return false;
+        }
+        Some((back, n)) =>
+            n == bs.len() && back.opcode() == m.opcode() && same_payload(&back, m),
+    }
+}
+
+#[unconfined]
+fn same_payload(a: &Msg, b: &Msg) -> bool {
+    match a {
+        Msg::Bitfield(x) => match b {
+            Msg::Bitfield(y) => same(x.as_slice(), y.as_slice()),
+            _ => false,
+        },
+        Msg::Piece(i, o, x) => match b {
+            Msg::Piece(j, p, y) => i == j && o == p && same(x.as_slice(), y.as_slice()),
+            _ => false,
+        },
+        Msg::Extended(x, y) => match b {
+            Msg::Extended(z, w) => x == z && same(y.as_slice(), w.as_slice()),
+            _ => false,
+        },
+        _ => a.opcode() == b.opcode(),
+    }
+}
+
+// ---- Builders: the C's bytes --------------------------------------------------
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn choke_bytes() {
+    assert!(is_bytes(build_choke(true, 5), WANT_CHOKE));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn unchoke_bytes() {
+    assert!(is_bytes(build_choke(false, 5), WANT_UNCHOKE));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn interested_bytes() {
+    assert!(is_bytes(build_interest(true, 5), WANT_INTERESTED));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn not_interested_bytes() {
+    assert!(is_bytes(build_interest(false, 5), WANT_NOT_INTERESTED));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn have_bytes() {
+    assert!(is_bytes(build_have(7, 9), WANT_HAVE));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn have_index_max_bytes() {
+    // `0xffffffff` for `idx == UINT32_MAX`, and no question asked about a piece count.
+    assert!(is_bytes(
+        build_have(4294967295, 9),
+        &[0x00u8, 0x00u8, 0x00u8, 0x05u8, 0x04u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8]
+    ));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn have_all_bytes() {
+    assert!(is_bytes(build_have_all(5), WANT_HAVE_ALL));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn have_none_bytes() {
+    assert!(is_bytes(build_have_none(5), WANT_HAVE_NONE));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_bytes() {
+    assert!(is_bytes(build_bitfield(BITS.as_slice(), 8), WANT_BITFIELD));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn request_bytes() {
+    assert!(is_bytes(build_request(3, 16384, 16384, 17), WANT_REQUEST));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn cancel_bytes() {
+    assert!(is_bytes(build_cancel(1, 0, 16384, 17), WANT_CANCEL));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn piece_bytes() {
+    assert!(is_bytes(build_piece(2, 16384, DATA.as_slice(), 20), WANT_PIECE));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn keepalive_bytes() {
+    assert!(is_bytes(build_keepalive(4), WANT_KEEPALIVE));
+}
+
+// ---- Builders: each C capacity gate, one byte short ---------------------------
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn choke_gate() {
+    // "if (cap < 5) return 0;" (src/proto/ntx_btmsg.c:10, "if (cap < 5) return 0;"): cap 4 writes nothing.
+    assert!(refused(build_choke(true, 4)) && accepted(build_choke(true, 5)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn have_gate() {
+    // "if (cap < 9) return 0;" (src/proto/ntx_btmsg.c:24, "if (cap < 9) return 0;").
+    assert!(refused(build_have(7, 8)) && accepted(build_have(7, 9)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_gate() {
+    // "if (cap < 5 + nbytes) return 0;" (src/proto/ntx_btmsg.c:46, "if (cap < 5 + nbytes) return 0;"): three bytes of bitmap need 8.
+    assert!(refused(build_bitfield(BITS.as_slice(), 7))
+        && accepted(build_bitfield(BITS.as_slice(), 8)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn request_gate() {
+    // "if (cap < 17) return 0;" (src/proto/ntx_btmsg.c:54, "if (cap < 17) return 0;").
+    assert!(refused(build_request(3, 0, 16384, 16)) && accepted(build_request(3, 0, 16384, 17)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn cancel_gate() {
+    // "if (cap < 17) return 0;" (src/proto/ntx_btmsg.c:64, "if (cap < 17) return 0;").
+    assert!(refused(build_cancel(1, 0, 16384, 16)) && accepted(build_cancel(1, 0, 16384, 17)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn piece_gate() {
+    // "if (cap < 13 + len) return 0;" (src/proto/ntx_btmsg.c:75, "if (cap < 13 + len) return 0;"): 13 + 7 = 20, so 19 is one short.
+    assert!(refused(build_piece(2, 16384, DATA.as_slice(), 19))
+        && accepted(build_piece(2, 16384, DATA.as_slice(), 20)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn keepalive_gate() {
+    // "if (cap < 4) return 0;" (src/proto/ntx_btmsg.c:85, "if (cap < 4) return 0;").
+    assert!(refused(build_keepalive(3)) && accepted(build_keepalive(4)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn empty_piece_bytes() {
+    // The C's "if (plen >= 8) {" (src/core/ntx_session_peer.c:1007, "if (plen >= 8) {") admits a PIECE with no data, and
+    // "(uint32_t)(plen - 8)" (:1010) hands the store a zero-length block.
+    assert!(is_bytes(
+        build_piece(4, 0, &[], 13),
+        &[0x00u8, 0x00u8, 0x00u8, 0x09u8, 0x07u8, 0x00u8, 0x00u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8,
+          0x00u8, 0x00u8]
+    ));
+}
+
+// ---- frame: the refusals, kept apart -----------------------------------------
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn keepalive_row() {
+    assert!(is_keepalive(WANT_KEEPALIVE));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn zero_len_with_a_type_byte_is_keepalive() {
+    // "if (total_len == 0) {" (src/core/ntx_session_peer.c:855, "if (total_len == 0) {") is tested before byte 4 is read, so four
+    // zero bytes are liveness whatever follows them.
+    assert!(is_keepalive(&[0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x07u8]));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn length_above_ceiling_is_bad() {
+    // "if (total_len > (uint32_t)(NTX_PEER_BUF - 4))" (src/core/ntx_session_peer.c:860, "if (total_len > (uint32_t)(NTX_PEER_BUF - 4)) {") with
+    // "#define NTX_PEER_BUF 262144" (src/core/ntx_session_internal.h:48, "#define NTX_PEER_BUF 262144"): 262141 is one over, and 262141
+    // bytes will never arrive, so waiting for them is the wrong answer.
+    assert!(is_bad_len(&[0x00u8, 0x04u8, 0x00u8, 0x1du8, 0x00u8]));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn length_max_is_bad() {
+    // The plan's `length = 2^32-1` row: `ff ff ff ff` is a drop, not a wait.
+    assert!(is_bad_len(&[0xffu8, 0xffu8, 0xffu8, 0xffu8]));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn at_ceiling_is_incomplete() {
+    // Exactly at the ceiling, 262140 = 0x0003fffc, is not above it, so the peer is not dropped — the
+    // buffer simply does not hold the message. Read with the two rows above, this is what stops any two
+    // of the three verdicts from having been merged.
+    assert!(is_incomplete(&[0x00u8, 0x03u8, 0xffu8, 0xfcu8]));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn truncated_header_is_incomplete() {
+    // Fewer than four bytes: "while (*bl >= 4) {" (src/core/ntx_session_peer.c:853, "while (*bl >= 4) {") would not have read a
+    // length at all.
+    assert!(is_incomplete(&[0x00u8, 0x00u8, 0x00u8]));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn truncated_payload_is_incomplete() {
+    // A five-byte message with three bytes in the buffer: "if (*bl < 4 + (size_t)total_len) break;"
+    // (src/core/ntx_session_peer.c:868, "if (*bl < 4 + (size_t)total_len) break;").
+    assert!(is_incomplete(&[0x00u8, 0x00u8, 0x00u8, 0x05u8, 0x04u8, 0x00u8, 0x00u8]));
+}
+
+// ---- frame: the dispatch table, per opcode -----------------------------------
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn have_row() {
+    assert!(n_have(WANT_HAVE, 7, 9));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn have_long_payload_accepted() {
+    // Trap 1: "if (plen >= 4) {" (src/core/ntx_session_peer.c:874, "if (plen >= 4) {") is a lower bound. Eight payload bytes
+    // are accepted and the four extra ignored — a decoder that demanded exactly 4 would reject where the
+    // C accepts, and the brief calls that a port bug, not strictness.
+    assert!(n_have(
+        &[0x00u8, 0x00u8, 0x00u8, 0x09u8, 0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x07u8, 0xffu8, 0xffu8,
+          0xffu8, 0xffu8],
+        7,
+        13
+    ));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn have_short_payload_skipped() {
+    // Two payload bytes: the handler does not run, and the C still consumes the frame —
+    // "memmove(buf, buf + 4 + total_len, *bl - 4 - (size_t)total_len);" (src/core/ntx_session_peer.c:1074, "memmove(buf, buf + 4 + total_len, *bl - 4 - (size_t)total_len);").
+    assert!(is_skipped(&[0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x04u8, 0x00u8, 0x00u8], 7));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn request_row() {
+    assert!(n_three(WANT_REQUEST, 6, 3, 16384, 16384, 17));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn cancel_row() {
+    assert!(n_three(WANT_CANCEL, 8, 1, 0, 16384, 17));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn reject_row() {
+    // BEP 6's reject has a case of its own: "if (plen >= 12)" then three fields
+    // (src/core/ntx_session_peer.c:1064-1066, "case 16: /* MSG_REJECT (BEP6): the peer will not serve one of our requests */ if (plen >= 12) ntx_session_data_on_reject(s, pi, ntx_wire_rd32(payload), ntx_wire_rd32(payload + 4), ntx_wire_rd32(payload + 8));").
+    assert!(n_three(
+        &[0x00u8, 0x00u8, 0x00u8, 0x0du8, 0x10u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x00u8,
+          0x40u8, 0x00u8, 0x00u8, 0x00u8, 0x40u8, 0x00u8],
+        16,
+        3,
+        16384,
+        16384,
+        17
+    ));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn request_short_payload_skipped() {
+    // All sixteen bytes of the frame are present — "if (*bl < 4 + (size_t)total_len) break;"
+    // (src/core/ntx_session_peer.c:868, "if (*bl < 4 + (size_t)total_len) break;") does not break, so the
+    // dispatch really reaches "if (plen >= 12)" (src/core/ntx_session_peer.c:1001, "if (plen >= 12)") —
+    // and there the eleven-byte payload fails it: skipped, not refused, and the frame is still consumed
+    // by "memmove(buf, buf + 4 + total_len, *bl - 4 - (size_t)total_len);" (:1074).
+    assert!(is_skipped(
+        &[0x00u8, 0x00u8, 0x00u8, 0x0cu8, 0x06u8, 0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x00u8, 0x00u8,
+          0x40u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8],
+        16
+    ));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn piece_row() {
+    assert!(n_piece(WANT_PIECE, 2, 16384, DATA.as_slice(), 20));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn piece_empty_data_row() {
+    // "if (plen >= 8)" (src/core/ntx_session_peer.c:1007, "if (plen >= 8) {") with exactly 8: the block is empty and legal.
+    assert!(n_piece(
+        &[0x00u8, 0x00u8, 0x00u8, 0x09u8, 0x07u8, 0x00u8, 0x00u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8,
+          0x00u8, 0x00u8],
+        4,
+        0,
+        &[],
+        13
+    ));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn piece_short_payload_skipped() {
+    // Seven payload bytes is under the gate, so the C never computes `plen - 8` and never calls
+    // `ntx_session_data_on_piece` (:1010).
+    assert!(is_skipped(
+        &[0x00u8, 0x00u8, 0x00u8, 0x08u8, 0x07u8, 0x00u8, 0x00u8, 0x00u8, 0x04u8, 0x00u8, 0x00u8,
+          0x00u8],
+        12
+    ));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn piece_long_payload_accepted() {
+    // A block of nine data bytes is `plen == 17`, over the gate (:1007), and the block's length is derived
+    // from the frame, never a field: "ntx_session_data_on_piece(s, pi, pidx, poff, payload + 8,
+    // (uint32_t)(plen - 8));" (src/core/ntx_session_peer.c:1010, "                    ntx_session_data_on_piece(s, pi, pidx, poff, payload + 8, (uint32_t)(plen - 8));").
+    // `plen - 8` is 17 - 8 = 9, so the nine bytes the C hands to the store are `payload + 8` = buffer
+    // position 13 onward: the `00` that the fixture's index/offset fields do not reach, then `30`..`37`.
+    assert!(n_piece(
+        &[0x00u8, 0x00u8, 0x00u8, 0x12u8, 0x07u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+          0x00u8, 0x00u8, 0x00u8, 0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8],
+        0,
+        0,
+        &[0x00u8, 0x30u8, 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8],
+        22
+    ));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_row() {
+    assert!(n_bitfield(WANT_BITFIELD, BITS.as_slice(), 8));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_empty_row() {
+    // Trap 4: there is no gate at src/core/ntx_session_peer.c:880-888, "case MSG_BITFIELD: { ntx_torrent *tt = &s->tts[s->peer_tts[pi]]; if (!tt->have_meta) { s->peer_have_none_pending[pi] = 0; free(s->peer_bf_pending[pi]); s->peer_bf_pending[pi] = malloc(plen); if (s->peer_bf_pending[pi] && plen) { memcpy(s->p" — the C `malloc(plen)`s whatever
+    // arrives — so a zero-length bitmap is a frame. Whether it suits the torrent is `bitfield_len_ok`.
+    assert!(n_bitfield(&[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x05u8], &[], 5));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn simple_opcodes_rows() {
+    assert!(
+        n_opcode(WANT_CHOKE, 0, 5)
+            && n_opcode(WANT_UNCHOKE, 1, 5)
+            && n_opcode(WANT_INTERESTED, 2, 5)
+            && n_opcode(WANT_NOT_INTERESTED, 3, 5)
+            && n_opcode(WANT_HAVE_ALL, 14, 5)
+            && n_opcode(WANT_HAVE_NONE, 15, 5)
+    );
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn no_handler_opcodes_skipped() {
+    // "case 13: /* MSG_SUGGEST BEP6 — ignore */" (src/core/ntx_session_peer.c:1068, "case 13: /* MSG_SUGGEST BEP6 — ignore */"),
+    // "case 17: /* MSG_ALLOWED_FAST */" (:1069) and "default:" (:1071) for 9.
+    assert!(
+        is_skipped(&[0x00u8, 0x00u8, 0x00u8, 0x05u8, 0x09u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8], 9)
+            && is_skipped(&[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x0du8], 5)
+            && is_skipped(&[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x11u8], 5)
+    );
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn hash_opcodes_are_not_this_codecs() {
+    // 21, 22 and 23 (src/core/ntx_session_peer.c:21, "enum { MSG_HASH_REQUEST = 21, MSG_HASHES = 22, MSG_HASH_REJECT = 23 };", "enum { MSG_HASH_REQUEST = 21, MSG_HASHES = 22,
+    // MSG_HASH_REJECT = 23 };") hand the frame to `ntx_hash_msg` (:1053, :1058, :1062), so `frame` skips
+    // them rather than pretending to read a payload it has no parser for.
+    assert!(is_skipped(&[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x15u8], 5));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn extended_row() {
+    // "if (ntx_ext_msg_parse(buf, 4 + (size_t)total_len, &eid, &ep, &eplen) == 0) {"
+    // (src/core/ntx_session_peer.c:1021, "if (ntx_ext_msg_parse(buf, 4 + (size_t)total_len, &eid, &ep, &eplen) == 0) {") on a `total_len` of 3 is a call with `n = 7`: it passes
+    // its three gates ("if (!buf || n < 6) return -1;", src/proto/ntx_ext.c:20, "    if (!buf || n < 6) return -1;"; "if (len < 2) return -1;" :23, "    if (len < 2) return -1;";
+    // "if ((size_t)len + 4 > n) return -1;" :24, "    if ((size_t)len + 4 > n) return -1;") and then hands out `ext_id = buf[5]` = 0 (:25, "    if (ext_id) *ext_id = buf[5];")
+    // and `payload = buf + 6` with `len - 2` = 1 byte (:26, "    if (payload) *payload = buf + 6;", :27, "    if (plen) *plen = (size_t)(len - 2);") — so the payload is `d`
+    // alone, not the `ext_id` in front of it and not the `e` that sits outside the frame.
+    assert!(n_ext(
+        &[0x00u8, 0x00u8, 0x00u8, 0x03u8, 0x14u8, 0x00u8, 0x64u8],
+        0,
+        &[0x64u8],
+        7
+    ));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn extended_empty_payload_skipped() {
+    // No byte to hold `ext_id`, which is what `ntx_ext_msg_parse` is being asked for at :1021.
+    assert!(is_skipped(&[0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x14u8], 5));
+}
+
+// ---- Round trips --------------------------------------------------------------
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn round_trip_simple() {
+    assert!(
+        round_trips(&Msg::Choke, 5)
+            && round_trips(&Msg::Unchoke, 5)
+            && round_trips(&Msg::HaveAll, 5)
+            && round_trips(&Msg::HaveNone, 5)
+    );
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn round_trip_fields() {
+    assert!(
+        round_trips(&Msg::Have(7), 9)
+            && round_trips(&Msg::Request(3, 16384, 16384), 17)
+            && round_trips(&Msg::Cancel(1, 0, 16384), 17)
+            && round_trips(&Msg::Reject(3, 0, 16), 17)
+    );
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn round_trip_bitfield() {
+    assert!(round_trips(&Msg::Bitfield(vec_of(BITS.as_slice())), 8));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn round_trip_piece() {
+    assert!(round_trips(&Msg::Piece(2, 16384, vec_of(DATA.as_slice())), 20));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn round_trip_piece_empty() {
+    assert!(round_trips(&Msg::Piece(4, 0, Vec::new()), 13));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn round_trip_extended() {
+    // The builder's shape and the reader's split agree: `encode` writes `ext_id` then the bytes
+    // (`payload_of (Extended id p) = id ∷ p`), and `frame` takes them apart again at `buf[5]` and `buf + 6`
+    // (src/proto/ntx_ext.c:25-27, "    if (ext_id) *ext_id = buf[5];"). Eight bytes: 4 prefix + 1 type + 1 id + 2 payload.
+    assert!(round_trips(&Msg::Extended(0x00u8, vec_of(EXT.as_slice())), 8));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn encode_gate_is_the_builders_gate() {
+    // One byte short of the frame and nothing is written: the same `cap < 5 + length` rule the C's HAVE
+    // builder applies at src/proto/ntx_btmsg.c:24, "if (cap < 9) return 0;".
+    assert!(refused(encode(&Msg::Have(7), 8)) && accepted(encode(&Msg::Have(7), 9)));
+}
+
+// ---- Bitfields ----------------------------------------------------------------
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_get_first_byte() {
+    // "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1)" (src/core/ntx_session_peer.c:904, "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1) {"):
+    // `0x80` is piece 0 alone, and `0x01` is piece 7 alone.
+    assert!(
+        bitfield_get(BITS.as_slice(), 0)
+            && !bitfield_get(BITS.as_slice(), 1)
+            && !bitfield_get(BITS.as_slice(), 7)
+    );
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_get_byte_boundary() {
+    // Bit 7 is the low bit of byte 0, bit 8 the high bit of byte 1.
+    assert!(
+        bitfield_get(LOW.as_slice(), 7)
+            && !bitfield_get(LOW.as_slice(), 8)
+            && !bitfield_get(HIGH.as_slice(), 8)
+            && bitfield_get(HIGH.as_slice(), 7) == false
+    );
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_get_high_indexes() {
+    // `80 01 ff`: piece 15, and pieces 16 and 23, the last bit the three bytes can hold.
+    assert!(
+        bitfield_get(BITS.as_slice(), 15)
+            && !bitfield_get(BITS.as_slice(), 14)
+            && bitfield_get(BITS.as_slice(), 16)
+            && bitfield_get(BITS.as_slice(), 23)
+    );
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_get_past_end_is_false() {
+    // The plan's "out of range" row and trap 4: the C's `i / 8 < plen` guard makes this `false`, and it
+    // must not panic and must not read what follows the buffer.
+    assert!(
+        !bitfield_get(BITS.as_slice(), 24)
+            && !bitfield_get(BITS.as_slice(), 255)
+            && !bitfield_get(BITS.as_slice(), 256)
+    );
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_get_empty_is_false() {
+    assert!(!bitfield_get(&[], 0));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_set_then_get() {
+    let mut bf: Vec<u8> = Vec::new();
+    bf.push(0);
+    bf.push(0);
+    let ok = bitfield_set(&mut bf, 9, true);
+    assert!(ok && bitfield_get(bf.as_slice(), 9) && !bitfield_get(bf.as_slice(), 8));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_set_clears_one_bit() {
+    let mut bf: Vec<u8> = Vec::new();
+    bf.push(0xffu8);
+    let ok = bitfield_set(&mut bf, 3, false);
+    assert!(ok && !bitfield_get(bf.as_slice(), 3) && bitfield_get(bf.as_slice(), 4));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_set_is_idempotent() {
+    let mut bf: Vec<u8> = Vec::new();
+    bf.push(0x00u8);
+    let a = bitfield_set(&mut bf, 5, true);
+    let b = bitfield_set(&mut bf, 5, true);
+    assert!(a && b && bitfield_get(bf.as_slice(), 5) && bitfield_get(bf.as_slice(), 4) == false);
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_set_out_of_range_refuses() {
+    // The port's rule, stated in `bitfield_set`'s contract: `i ≥ length bf * 8` answers `false` and
+    // leaves the bytes as they were.
+    let mut bf: Vec<u8> = Vec::new();
+    bf.push(0x80u8);
+    let ok = bitfield_set(&mut bf, 8, true);
+    assert!(!ok && bitfield_get(bf.as_slice(), 0) && !bitfield_get(bf.as_slice(), 7));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn bitfield_len_rule() {
+    // "if (plen != ((size_t)tt->np + 7) / 8) { /* BEP3: exactly ceil(np/8) bytes, anything else is
+    // broken */" (src/core/ntx_session_peer.c:899, "if (plen != ((size_t)tt->np + 7) / 8) { /* BEP3: exactly ceil(np/8) bytes, anything else is broken */"): three bytes suit 17..24 pieces and nobody else, and
+    // zero bytes suit only a torrent with no pieces.
+    assert!(
+        bitfield_len_ok(3, 17)
+            && bitfield_len_ok(3, 24)
+            && !bitfield_len_ok(3, 25)
+            && !bitfield_len_ok(3, 16)
+            && bitfield_len_ok(0, 0)
+            && !bitfield_len_ok(0, 1)
+    );
+}
+
+// ---- Handshake ----------------------------------------------------------------
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_is_a_handshake() {
+    let bs = match build_handshake(HASH.as_slice(), PEER.as_slice(), true, false, 68) {
+        None => {
+            return;
+        }
+        Some(v) => v,
+    };
+    assert!(bs.len() == 68 && is_whole(decode_handshake(bs.as_slice())));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_info_hash_round_trips() {
+    let bs = match build_handshake(HASH.as_slice(), PEER.as_slice(), true, false, 68) {
+        None => {
+            return;
+        }
+        Some(v) => v,
+    };
+    assert!(is_bytes(hs_info_hash(bs.as_slice()), HASH.as_slice()));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_peer_id_round_trips() {
+    let bs = match build_handshake(HASH.as_slice(), PEER.as_slice(), false, false, 68) {
+        None => {
+            return;
+        }
+        Some(v) => v,
+    };
+    assert!(is_bytes(hs_peer_id(bs.as_slice()), PEER.as_slice()));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_reserved_bytes() {
+    // "memset(m + 20, 0, 8); m[25] = 0x10; m[27] = 0x04;" (src/core/ntx_session_bt_hs.c:75-77, "memset(m + 20, 0, 8); m[25] = 0x10; m[27] = 0x04;") plus
+    // dht's 0x01 (:78) and BEP 52's 0x10 (:89), which make the last byte 0x15.
+    let bs = match build_handshake(HASH.as_slice(), PEER.as_slice(), true, true, 68) {
+        None => {
+            return;
+        }
+        Some(v) => v,
+    };
+    assert!(is_bytes(
+        hs_reserved(bs.as_slice()),
+        &[0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x10u8, 0x00u8, 0x15u8]
+    ));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_fast_bit() {
+    // "if (hs[27] & 0x04) s->peer_fast[pi] = 1;" (src/core/ntx_session_pe.c:120, "if (hs[27] & 0x04) s->peer_fast[pi] = 1;").
+    let bs = match build_handshake(HASH.as_slice(), PEER.as_slice(), false, false, 68) {
+        None => {
+            return;
+        }
+        Some(v) => v,
+    };
+    assert!(hs_fast(bs.as_slice()));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_without_fast_bit() {
+    let bs = match build_handshake(HASH.as_slice(), PEER.as_slice(), true, false, 68) {
+        None => {
+            return;
+        }
+        Some(mut v) => {
+            v[27] = 0x11u8;
+            v
+        }
+    };
+    assert!(!hs_fast(bs.as_slice()));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_truncated_is_incomplete() {
+    // "if (*bl < 68) return 0;" (src/core/ntx_session_bt_hs.c:155, "if (*bl < 68) return 0;") — wait, do not drop.
+    assert!(is_hs_incomplete(decode_handshake(WANT_CHOKE)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_garbage_is_bad_magic() {
+    // "if (buf[0] != 19 || memcmp(buf + 1, \"BitTorrent protocol\", 19) != 0) {" (:156), whose body is
+    // "sp_drop(s, pi, \"bths_bad_magic\");" (:162): a drop, and a different verdict from the row above.
+    assert!(is_bad_magic(decode_handshake(GARBAGE)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_wrong_pstr_len_is_bad_magic() {
+    // `m[0] == 19` is half the test, and the plan's "wrong pstr" row: 20 is refused.
+    let bs = match build_handshake(HASH.as_slice(), PEER.as_slice(), true, false, 68) {
+        None => {
+            return;
+        }
+        Some(mut v) => {
+            v[0] = 20;
+            v
+        }
+    };
+    assert!(is_bad_magic(decode_handshake(bs.as_slice())));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_wrong_pstr_byte_is_bad_magic() {
+    let bs = match build_handshake(HASH.as_slice(), PEER.as_slice(), true, false, 68) {
+        None => {
+            return;
+        }
+        Some(mut v) => {
+            v[5] = 0x58u8;
+            v
+        }
+    };
+    assert!(is_bad_magic(decode_handshake(bs.as_slice())));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+#[unconfined]
+fn handshake_gate_is_68() {
+    assert!(refused(build_handshake(HASH.as_slice(), PEER.as_slice(), false, false, 67))
+        && accepted(build_handshake(HASH.as_slice(), PEER.as_slice(), false, false, 68)));
+}

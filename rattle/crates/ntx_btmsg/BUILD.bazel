@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# BEP 3's peer wire codec: a port of src/proto/ntx_btmsg.c (the ten builders), of sp_process_msgs's
+# framing and dispatch table (src/core/ntx_session_peer.c:847+) and of sp_bths_try's handshake
+# predicate (src/core/ntx_session_bt_hs.c:150+). `//crates/ntx_bits` carries the proved big-endian
+# reader (`be32`) and the bounded slice reader (`read_at`), so this crate adds no byte arithmetic of
+# its own -- only the framing rules and the dispatch table.
+#
+# `//crates/ntx_bencode` is NOT a dep: opcode 20's payload stays the wire bytes here, because parsing
+# `ext_id` out of it is `ntx_ext_msg_parse`'s job (src/core/ntx_session_peer.c:1021,
+# "if (ntx_ext_msg_parse(buf, 4 + (size_t)total_len, &eid, &ep, &eplen) == 0) {") -- Task 14's
+# `ntx_ext` crate. A second, partial bencode reader here would only contradict it.
+rattle_library(
+    name = "ntx_btmsg",
+    deps = [
+        "@rattle//library/std",
+        "//crates/ntx_bits",
+    ],
+)
+
+rattle_test(
+    name = "ntx_btmsg_test",
+    crate = ":ntx_btmsg",
+)

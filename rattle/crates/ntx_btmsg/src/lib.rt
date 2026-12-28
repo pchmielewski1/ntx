@@ -1,0 +1,941 @@
+#![targets("x86_64-linux")]
+
+//! BEP 3's peer wire codec, as the C writes and reads it.
+//!
+//! The ten builders of `src/proto/ntx_btmsg.c`, the framing and dispatch table of `sp_process_msgs`
+//! (`src/core/ntx_session_peer.c:847, "void sp_process_msgs(struct ntx_session *s, int pi) {"`), and the handshake predicate of `sp_bths_try`
+//! (`src/core/ntx_session_bt_hs.c:150, "int sp_bths_try(struct ntx_session *s, int pi) {"`). One crate, because the two halves are one format: a builder
+//! that writes a length the reader does not accept is a bug no single-sided test would catch.
+//!
+//! The two things the C's own header says about them (`src/proto/ntx_btmsg.h:8, "Each returns the number of bytes written to"`): "Each returns the
+//! number of bytes written to `out` (0 if `cap` is too small)." What `out` gets is visible only in the
+//! bodies: `ntx_wire_wr32(out, 1); out[4] = (uint8_t)(choked ? MSG_CHOKE : MSG_UNCHOKE);`
+//! (`src/proto/ntx_btmsg.c:11-12, "ntx_wire_wr32(out, 1); out[4] = (uint8_t)(choked ? MSG_CHOKE : MSG_UNCHOKE);"`) — a four-byte length prefix counting the type byte, then the type,
+//! then the payload (`memcpy(out + 5, bits, nbytes);`, `src/proto/ntx_btmsg.c:49, "memcpy(out + 5, bits, nbytes);"`) — and KeepAlive is the
+//! one message with no type byte at all: "memset(out, 0, 4);" (`src/proto/ntx_btmsg.c:86, "memset(out, 0, 4);"`).
+
+use ntx_bits::{be32, read_at};
+
+// The contracts below name enum constructors bare, the way `specs/Lib.antt` does: the checker's own
+// message for each of them is `add from Rattle.ntx_btmsg.types use Handled`. The code paths spell the
+// same values `Frame::Handled` and `Hs::Whole`; the ghost scope has no namespaces, so the two enums'
+// variants must simply not collide, which is why the handshake's waiting case is `Waiting` and not a
+// second `Incomplete`.
+ghost { from Rattle.ntx_btmsg.types use BadLength, BadMagic, Handled, Incomplete, KeepAlive, Skipped, Waiting, Whole };
+
+#[cfg(test)]
+mod tests;
+
+// ---- The one writer -----------------------------------------------------------
+
+// `MAX_PIECE` is not a limit this crate invents: `NTX_PEER_BUF` is 262144
+// (`src/core/ntx_session_internal.h:48, "#define NTX_PEER_BUF 262144"`) and a message must fit under it, so any payload the session
+// can name is far below what a length prefix can hold. The bound below is only what `ntx_wire_wr32`
+// can express without lying.
+
+/// The C's `ntx_wire_wr32(out, 1 + nbytes)` (src/proto/ntx_btmsg.c:47, "ntx_wire_wr32(out, 1 + nbytes);") writes a `uint32_t`
+/// (`src/proto/ntx_wire.h:11, "static inline void ntx_wire_wr32(uint8_t *p, uint32_t v) {"`, "static inline void ntx_wire_wr32(uint8_t *p, uint32_t v) {"), so a payload
+/// whose `1 + n` would not fit four bytes is one the C would announce wrongly — silently, by truncation.
+/// This refuses it instead. `4294967294` is `UINT32_MAX - 1`, the same `uint32` fit the closed `ntx_hash_msg` crate
+/// makes a refusal of (src/core/ntx_hash_msg.c:113, "if (pln > (size_t)UINT32_MAX - 1) return 0;").
+const MAX_PAYLOAD: usize = 4294967294;
+
+/// `frame_of`: the four-byte length prefix (`ntx_wire_wr32(out, 1 + nbytes);`,
+/// src/proto/ntx_btmsg.c:47, "ntx_wire_wr32(out, 1 + nbytes);"), then the type byte (`out[4] = (uint8_t)MSG_BITFIELD;`, :48), then the
+/// payload copied byte for byte ("memcpy(out + 5, bits, nbytes);", :49).
+/// All ten builders are this, and every capacity gate in `src/proto/ntx_btmsg.c` is `fits` with that
+/// builder's own payload length.
+///
+/// The contract's hypothesis is `specs.builder_fits`, not `specs.fits`: the C's gate is
+/// "if (cap < 5 + nbytes) return 0;" (src/proto/ntx_btmsg.c:46, "if (cap < 5 + nbytes) return 0;") and nothing else, so with a `cap`
+/// above `5 + (2 ^ 32 - 1)` it passes a payload of `2 ^ 32 - 1` bytes to
+/// `ntx_wire_wr32`, which takes a `uint32_t` (src/proto/ntx_wire.h:11, "static inline void ntx_wire_wr32(uint8_t *p, uint32_t v) {") and
+/// writes a prefix of 0 for it. This builder refuses that instead — the refusal
+/// `ntx_hash_msg` also makes ("if (pln > (size_t)UINT32_MAX - 1) return 0;", src/core/ntx_hash_msg.c:113, "    if (pln > (size_t)UINT32_MAX - 1) return 0;") —
+/// and a refusal may not be promised against: `Some` is promised when the C's gate AND our ceiling hold,
+/// `None` when either fails. `specs.fits` stays what it was, the C's gate spelled exactly as the C writes
+/// it, so the difference between the two is this crate's bound and is named as that.
+#[total]
+fn build_framed(id: u8, pl: &[u8], cap: usize) -> Option<Vec<u8>>
+    ensures some { specs.builder_fits_p cap (length pl.now) → result ≡ Some (specs.frame_of id pl.now) }
+    ensures none { ¬ specs.builder_fits_p cap (length pl.now) → result ≡ None }
+    ensures shape {
+        (bytes : List ℕ) → result ≡ Some bytes →
+        specs.builder_fits_p cap (length pl.now) × bytes ≡ specs.frame_of id pl.now
+    }
+{
+    // The `uint32` fit is a REFUSAL, not a precondition: a caller that hands over an unnameable payload
+    // gets `None`, which is what the C's `return 0` means to its caller.
+    if pl.len() > MAX_PAYLOAD {
+        return None;
+    }
+    // The C's gate, spelled in the code and read in the contract as `specs.fits`:
+    // "if (cap < 5 + nbytes) return 0;" (src/proto/ntx_btmsg.c:46, "if (cap < 5 + nbytes) return 0;"), 5 being `<len:4><type>`.
+    if cap < 5 + pl.len() {
+        return None;
+    }
+    let lf = 1 + pl.len();
+    let mut out: Vec<u8> = Vec::new();
+    out.push((((lf >> 24)) % 256) as u8);
+    out.push((((lf >> 16)) % 256) as u8);
+    out.push((((lf >> 8)) % 256) as u8);
+    out.push(((lf) % 256) as u8);
+    out.push(id);
+    let mut i: usize = 0;
+    while i < pl.len() {
+        out.push(pl[i]);
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The four bytes of a `u32` field: `ntx_wire_wr32(out + 5, idx)` (src/proto/ntx_btmsg.c:27, "ntx_wire_wr32(out + 5, idx);"), whose body
+/// is `p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;`
+/// (src/proto/ntx_wire.h:12-15, "p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;").
+#[total]
+fn wr32(v: u32) -> Vec<u8>
+    ensures { result ≡ specs.be4 v }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push((((v >> 24)) % 256) as u8);
+    out.push((((v >> 16)) % 256) as u8);
+    out.push((((v >> 8)) % 256) as u8);
+    out.push(((v) % 256) as u8);
+    out
+}
+
+/// `a ++ b`, byte by byte — the two `memcpy`s the C does side by side
+/// (src/proto/ntx_btmsg.c:57-59, "ntx_wire_wr32(out + 5, idx); ntx_wire_wr32(out + 9, off); ntx_wire_wr32(out + 13, len);", three `ntx_wire_wr32` calls in a row).
+#[total]
+fn cat(a: &[u8], b: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now ++ b.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < a.len() {
+        out.push(a[i]);
+        i += 1;
+    }
+    let mut j: usize = 0;
+    while j < b.len() {
+        out.push(b[j]);
+        j += 1;
+    }
+    out
+}
+
+// ---- The ten builders ---------------------------------------------------------
+//
+// Each is `build_framed` with its own opcode and payload, and each carries its own capacity gate as the
+// C does. They return `Option<Vec<u8>>` where the C writes into the caller's `out` and returns a count:
+// `None` is the C's `return 0`, and `Some bs` is `return <count>` with exactly those bytes — the same
+// shape the closed `ntx_hash_msg` crate gives the identical C signature
+// (`ntx_hash_msg_build_request`, src/core/ntx_hash_msg.c:129, "size_t ntx_hash_msg_build_request(uint8_t *out, size_t cap, const ntx_hash_req *r) {").
+
+/// CHOKE or UNCHOKE. mirrors `ntx_btmsg_build_choke` (src/proto/ntx_btmsg.c:9, "size_t ntx_btmsg_build_choke(uint8_t *out, size_t cap, int choked) {"): gate
+/// "if (cap < 5) return 0;" (:10), "ntx_wire_wr32(out, 1);" (:11),
+/// "out[4] = (uint8_t)(choked ? MSG_CHOKE : MSG_UNCHOKE);" (:12).
+#[total]
+pub fn build_choke(choked: bool, cap: usize) -> Option<Vec<u8>>
+    ensures some { specs.fits_p cap 0 → result ≡ Some (specs.frame_of (specs.choke_id choked) []) }
+    ensures none { ¬ specs.fits_p cap 0 → result ≡ None }
+{
+    let id: u8 = if choked { 0 } else { 1 };
+    let empty: Vec<u8> = Vec::new();
+    let out = build_framed(id, empty.as_slice(), cap);
+    out
+}
+
+/// INTERESTED or NOT_INTERESTED. mirrors `ntx_btmsg_build_interest` (src/proto/ntx_btmsg.c:16, "size_t ntx_btmsg_build_interest(uint8_t *out, size_t cap, int interested) {"): gate
+/// :17, "out[4] = (uint8_t)(interested ? MSG_INTERESTED : MSG_NOT_INTERESTED);" (:19).
+#[total]
+pub fn build_interest(interested: bool, cap: usize) -> Option<Vec<u8>>
+    ensures some { specs.fits_p cap 0 → result ≡ Some (specs.frame_of (specs.interest_id interested) []) }
+    ensures none { ¬ specs.fits_p cap 0 → result ≡ None }
+{
+    let id: u8 = if interested { 2 } else { 3 };
+    let empty: Vec<u8> = Vec::new();
+    let out = build_framed(id, empty.as_slice(), cap);
+    out
+}
+
+/// HAVE. mirrors `ntx_btmsg_build_have` (src/proto/ntx_btmsg.c:23, "size_t ntx_btmsg_build_have(uint8_t *out, size_t cap, uint32_t idx) {"): gate "if (cap < 9) return 0;" (:24),
+/// "ntx_wire_wr32(out, 5);" (:25), "out[4] = (uint8_t)MSG_HAVE;" (:26), "ntx_wire_wr32(out + 5, idx);"
+/// (:27). The index is not checked against a piece count — the C does not; the receiver's
+/// `ntx_peer_set_phave` is where an out-of-range index is dropped (src/core/ntx_peer.c:34, "if (i >= (uint32_t)p->phave_n) return;",
+/// "if (i >= (uint32_t)p->phave_n) return;").
+#[total]
+pub fn build_have(idx: u32, cap: usize) -> Option<Vec<u8>>
+    ensures some { specs.fits_p cap 4 → result ≡ Some (specs.frame_of 4 (specs.be4 idx)) }
+    ensures none { ¬ specs.fits_p cap 4 → result ≡ None }
+{
+    let pl = wr32(idx);
+    let out = build_framed(4, pl.as_slice(), cap);
+    out
+}
+
+/// HAVE_ALL, opcode 14. mirrors `ntx_btmsg_build_have_all` (src/proto/ntx_btmsg.c:31, "size_t ntx_btmsg_build_have_all(uint8_t *out, size_t cap) {"): gate :32,
+/// "out[4] = (uint8_t)MSG_HAVE_ALL;" (:34).
+#[total]
+pub fn build_have_all(cap: usize) -> Option<Vec<u8>>
+    ensures some { specs.fits_p cap 0 → result ≡ Some (specs.frame_of 14 []) }
+    ensures none { ¬ specs.fits_p cap 0 → result ≡ None }
+{
+    let empty: Vec<u8> = Vec::new();
+    let out = build_framed(14, empty.as_slice(), cap);
+    out
+}
+
+/// HAVE_NONE, opcode 15. mirrors `ntx_btmsg_build_have_none` (src/proto/ntx_btmsg.c:38, "size_t ntx_btmsg_build_have_none(uint8_t *out, size_t cap) {"): gate :39,
+/// "out[4] = (uint8_t)MSG_HAVE_NONE;" (:41).
+#[total]
+pub fn build_have_none(cap: usize) -> Option<Vec<u8>>
+    ensures some { specs.fits_p cap 0 → result ≡ Some (specs.frame_of 15 []) }
+    ensures none { ¬ specs.fits_p cap 0 → result ≡ None }
+{
+    let empty: Vec<u8> = Vec::new();
+    let out = build_framed(15, empty.as_slice(), cap);
+    out
+}
+
+/// BITFIELD: the bitmap copied verbatim. mirrors `ntx_btmsg_build_bitfield`
+/// (src/proto/ntx_btmsg.c:45, "size_t ntx_btmsg_build_bitfield(uint8_t *out, size_t cap, const uint8_t *bits, size_t nbytes) {"): gate "if (cap < 5 + nbytes) return 0;" (:46),
+/// "ntx_wire_wr32(out, 1 + nbytes);" (:47), "memcpy(out + 5, bits, nbytes);" (:49). Nothing here rounds
+/// `nbytes` to a piece count or asks what the bits mean, exactly as in the C; whether the length is
+/// legal for a torrent is `bitfield_len_ok`, which is the receiver's rule
+/// (src/core/ntx_session_peer.c:899, "if (plen != ((size_t)tt->np + 7) / 8) { /* BEP3: exactly ceil(np/8) bytes, anything else is broken */").
+#[total]
+pub fn build_bitfield(bits: &[u8], cap: usize) -> Option<Vec<u8>>
+    ensures some { specs.builder_fits_p cap (length bits.now) → result ≡ Some (specs.frame_of 5 bits.now) }
+    ensures none { ¬ specs.builder_fits_p cap (length bits.now) → result ≡ None }
+{
+    let out = build_framed(5, bits, cap);
+    out
+}
+
+/// REQUEST. mirrors `ntx_btmsg_build_request` (src/proto/ntx_btmsg.c:53, "size_t ntx_btmsg_build_request(uint8_t *out, size_t cap, uint32_t idx, uint32_t off, uint32_t len) {"): gate "if (cap < 17) return 0;"
+/// (:54), "ntx_wire_wr32(out, 13);" (:55), "out[4] = (uint8_t)MSG_REQUEST;" (:56), then the three fields
+/// at 5, 9 and 13 (:57-59). The fields are not validated here, exactly as in the C — its
+/// builder writes the three and returns 17 (src/proto/ntx_btmsg.c:57-60, "ntx_wire_wr32(out + 5, idx); ntx_wire_wr32(out + 9, off); ntx_wire_wr32(out + 13, len); return 17;") — and `NTX_PEER_REQ_LEN` is the
+/// caller's bound (src/core/ntx_peer.h:11, "NTX_PEER_REQ_LEN = 16384,").
+#[total]
+pub fn build_request(idx: u32, off: u32, len: u32, cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        specs.fits_p cap 12 → result ≡ Some (specs.frame_of 6 (specs.be4 idx ++ specs.be4 off ++ specs.be4 len))
+    }
+    ensures none { ¬ specs.fits_p cap 12 → result ≡ None }
+{
+    let mut pl: Vec<u8> = Vec::new();
+    let a = wr32(idx);
+    let b = wr32(off);
+    let c = wr32(len);
+    pl = cat(a.as_slice(), b.as_slice());
+    pl = cat(pl.as_slice(), c.as_slice());
+    let out = build_framed(6, pl.as_slice(), cap);
+    out
+}
+
+/// CANCEL. mirrors `ntx_btmsg_build_cancel` (src/proto/ntx_btmsg.c:63, "size_t ntx_btmsg_build_cancel(uint8_t *out, size_t cap, uint32_t idx, uint32_t off, uint32_t len) {"): gate :64,
+/// "out[4] = (uint8_t)MSG_CANCEL;" (:66), fields at 5, 9, 13 (:67-69).
+#[total]
+pub fn build_cancel(idx: u32, off: u32, len: u32, cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        specs.fits_p cap 12 → result ≡ Some (specs.frame_of 8 (specs.be4 idx ++ specs.be4 off ++ specs.be4 len))
+    }
+    ensures none { ¬ specs.fits_p cap 12 → result ≡ None }
+{
+    let mut pl: Vec<u8> = Vec::new();
+    let a = wr32(idx);
+    let b = wr32(off);
+    let c = wr32(len);
+    pl = cat(a.as_slice(), b.as_slice());
+    pl = cat(pl.as_slice(), c.as_slice());
+    let out = build_framed(8, pl.as_slice(), cap);
+    out
+}
+
+/// PIECE. mirrors `ntx_btmsg_build_piece` (src/proto/ntx_btmsg.c:73, "size_t ntx_btmsg_build_piece(uint8_t *out, size_t cap, uint32_t idx, uint32_t off, const uint8_t *data,"): gate "if (cap < 13 + len) return 0;"
+/// (:75), "ntx_wire_wr32(out, 9 + len);" (:76), "out[4] = (uint8_t)MSG_PIECE;" (:77), the index and
+/// offset at 5 and 9 (:78-79), then "memcpy(out + 13, data, len);" (:80).
+///
+/// Two differences from the C, both deliberate and both about the `len` argument. The C takes `len`
+/// separately from `data` (`uint32_t len`, :74), so a caller can ask for more bytes than it handed over
+/// and `memcpy` past the end; here the length is `data.len()`, derived, never a field — which is also
+/// the rule on the way in (trap 3, and src/core/ntx_session_peer.c:1010, "(uint32_t)(plen - 8)"). The
+/// C's gate is `cap < 13 + len`, an addition in `size_t` that on this host cannot overflow because
+/// `len` is a `uint32_t`; written against a `usize` the same addition could, so the test is split into
+/// the two halves that cannot, which accept and refuse exactly the same inputs.
+#[total]
+pub fn build_piece(idx: u32, off: u32, data: &[u8], cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        specs.builder_fits_p cap (8 + (length data.now))
+            → result ≡ Some (specs.frame_of 7 (specs.be4 idx ++ specs.be4 off ++ data.now))
+    }
+    ensures none { ¬ specs.builder_fits_p cap (8 + (length data.now)) → result ≡ None }
+{
+    if cap < 13 {
+        return None;
+    }
+    if data.len() > cap - 13 {
+        return None;
+    }
+    let a = wr32(idx);
+    let b = wr32(off);
+    let head = cat(a.as_slice(), b.as_slice());
+    let mut pl: Vec<u8> = Vec::new();
+    pl = cat(head.as_slice(), data);
+    let out = build_framed(7, pl.as_slice(), cap);
+    out
+}
+
+/// KeepAlive: four zero bytes, and the only message with no type byte. mirrors `ntx_btmsg_build_keepalive` (src/proto/ntx_btmsg.c:84, "size_t ntx_btmsg_build_keepalive(uint8_t *out, size_t cap) {"): gate "if (cap < 4) return
+/// 0;" (:85), "memset(out, 0, 4);" (:86). It cannot share `build_framed`, which always writes a type.
+#[total]
+pub fn build_keepalive(cap: usize) -> Option<Vec<u8>>
+    ensures some { 4 ≤ cap → result ≡ Some (specs.be4 0) }
+    ensures none { cap < 4 → result ≡ None }
+{
+    if cap < 4 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    Some(out)
+}
+
+/// The 68 bytes of an outbound handshake. mirrors `sp_fill_bt_handshake`
+/// (src/core/ntx_session_bt_hs.c:72, "static void sp_fill_bt_handshake(struct ntx_session *s, int ti, uint8_t m[68]) {"): "m[0] = 19;" (:73), "memcpy(m + 1, \"BitTorrent protocol\", 19);"
+/// (:74), "memset(m + 20, 0, 8);" (:75), "m[25] = 0x10;" (:76), "m[27] = 0x04;" (:77),
+/// "if (s->cfg && s->cfg->dht) m[27] |= 0x01;" (:78),
+/// "if (s->tts[ti].hybrid || s->tts[ti].meta_version == 2) m[27] |= 0x10;" (:89),
+/// "memcpy(m + 28, s->tts[ti].info_hash, 20);" (:90), "memcpy(m + 48, s->peer_id, 20);" (:91).
+///
+/// The two `|=` set bits 0 and 4 of `m[27]`, which `0x04` already leaves clear, so the flags add
+/// instead of or-ing and no carry argument is needed. Refuses unless both hashes are 20 bytes, which is
+/// what the two `memcpy`s of 20 require; the C's caller has them by construction.
+#[total]
+pub fn build_handshake(info_hash: &[u8], peer_id: &[u8], dht: bool, v2: bool, cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        specs.hs_gate_p cap (length info_hash.now) (length peer_id.now)
+        → result ≡ Some (specs.hs_bytes info_hash.now peer_id.now dht v2)
+    }
+    ensures none {
+        ¬ specs.hs_gate_p cap (length info_hash.now) (length peer_id.now) → result ≡ None
+    }
+{
+    // Refusals, not preconditions: the C's writer hands over `s->tts[ti].info_hash` and `s->peer_id` and
+    // copies twenty of each -- "memcpy(m + 28, s->tts[ti].info_hash, 20);"
+    // (src/core/ntx_session_bt_hs.c:90, "memcpy(m + 28, s->tts[ti].info_hash, 20);") and "memcpy(m + 48, s->peer_id, 20);" (:91) -- so a shorter slice
+    // asks for bytes that are not there. A caller that has them gets the frame; one that does not gets
+    // `None`, which is what `cap`-short already means.
+    if cap < 68 {
+        return None;
+    }
+    if info_hash.len() != 20 || peer_id.len() != 20 {
+        return None;
+    }
+    let pre = hs_prefix();
+    let r = hs_reserved_bytes(dht, v2);
+    let id = cat(info_hash, peer_id);
+    let head = cat(pre.as_slice(), r.as_slice());
+    let out = cat(head.as_slice(), id.as_slice());
+    Some(out)
+}
+
+/// The first 20 bytes: "m[0] = 19;" (src/core/ntx_session_bt_hs.c:73, "m[0] = 19;") and
+/// "memcpy(m + 1, \"BitTorrent protocol\", 19);" (:74). Nineteen pushes, so the string is in the code and
+/// not only in the spec; `specs.pstr` is the same nineteen.
+#[total]
+fn hs_prefix() -> Vec<u8>
+    ensures { result ≡ [ 19 ] ++ specs.pstr }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(19);
+    out.push(66);
+    out.push(105);
+    out.push(116);
+    out.push(84);
+    out.push(111);
+    out.push(114);
+    out.push(114);
+    out.push(101);
+    out.push(110);
+    out.push(116);
+    out.push(32);
+    out.push(112);
+    out.push(114);
+    out.push(111);
+    out.push(116);
+    out.push(111);
+    out.push(99);
+    out.push(111);
+    out.push(108);
+    out
+}
+
+/// The eight reserved bytes: "memset(m + 20, 0, 8);" (src/core/ntx_session_bt_hs.c:75, "memset(m + 20, 0, 8);"), then
+/// "m[25] = 0x10;" (:76), "m[27] = 0x04;" (:77), "if (s->cfg && s->cfg->dht) m[27] |= 0x01;" (:78) and
+/// "if (s->tts[ti].hybrid || s->tts[ti].meta_version == 2) m[27] |= 0x10;" (:89). The two flags set bits
+/// 0 and 4, which `0x04` leaves clear, so `|` and `+` agree.
+#[total]
+fn hs_reserved_bytes(dht: bool, v2: bool) -> Vec<u8>
+    ensures { result ≡ [ 0, 0, 0, 0, 0, 16, 0, specs.rsv dht v2 ] }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push(0x10);
+    out.push(0);
+    out.push(4);
+    if dht {
+        out[7] = out[7] | 1;
+    }
+    if v2 {
+        out[7] = out[7] | 16;
+    }
+    out
+}
+
+// ---- Messages -----------------------------------------------------------------
+
+/// A message the dispatch table runs a handler on. The set is exactly the `case` labels of
+/// `sp_process_msgs`'s switch that read or act: CHOKE, UNCHOKE, INTERESTED, NOT_INTERESTED
+/// (src/core/ntx_session_peer.c:951, "case MSG_CHOKE: {", :962, :986, :997), HAVE (:873), BITFIELD (:880), REQUEST (:1000),
+/// PIECE (:1004), CANCEL (:1013), HAVE_ALL (:917), HAVE_NONE (:934), REJECT (:1064, BEP 6) and EXT
+/// (:1017), which hands out `ext_id` and the payload as two things — "if (ext_id) *ext_id = buf[5];"
+/// (src/proto/ntx_ext.c:25, "    if (ext_id) *ext_id = buf[5];") and "if (payload) *payload = buf + 6;" (:26, "    if (payload) *payload = buf + 6;") — so `Msg::Extended` has the
+/// same two fields and both stay bytes here; deciding whether they are a valid extension message is
+/// `ntx_ext_msg_parse`'s, which is Task 14's.
+///
+/// Not here, with the reason: opcodes 9..12, 18 and 19 have no `case` and reach
+/// "default:" (:1071); 13 and 17 have labels that do nothing — "case 13: /* MSG_SUGGEST BEP6 — ignore */"
+/// (:1068) and "case 17: /* MSG_ALLOWED_FAST */" (:1069) — so `frame` answers `Skipped` for them;
+/// 21, 22 and 23 (src/core/ntx_session_peer.c:21, "enum { MSG_HASH_REQUEST = 21, MSG_HASHES = 22, MSG_HASH_REJECT = 23 };", "enum { MSG_HASH_REQUEST = 21, MSG_HASHES = 22,
+/// MSG_HASH_REJECT = 23 };") hand the whole frame to another codec (:1053, :1058, :1062) and are read
+/// by `ntx_hash_msg`; and a handshake is 68 bytes with no length prefix, so it has its own type below.
+#[derive(Drop)]
+#[total]
+pub enum Msg {
+    /// opcode 0.
+    Choke,
+    /// opcode 1.
+    Unchoke,
+    /// opcode 2.
+    Interested,
+    /// opcode 3.
+    NotInterested,
+    /// opcode 4: "ntx_wire_rd32(payload)" (src/core/ntx_session_peer.c:875, "uint32_t idx = ntx_wire_rd32(payload);").
+    Have(u32),
+    /// opcode 5, the bytes as the peer sent them: "memcpy(s->peer_bf_pending[pi], payload, plen);"
+    /// (src/core/ntx_session_peer.c:887, "memcpy(s->peer_bf_pending[pi], payload, plen);"). Whether the length is right for the torrent is
+    /// `bitfield_len_ok`, because the C checks it in only one of its two paths.
+    Bitfield(Vec<u8>),
+    /// opcode 6: the three fields at payload 0, 4 and 8 (src/core/ntx_session_peer.c:1002, "ntx_session_data_on_request(s, pi, ntx_wire_rd32(payload), ntx_wire_rd32(payload + 4), ntx_wire_rd32(payload + 8));").
+    Request(u32, u32, u32),
+    /// opcode 7: index and offset at payload 0 and 4 (:1008), and `data` the rest — the C's
+    /// "payload + 8, (uint32_t)(plen - 8)" (:1010). Its length is derived from the frame, never a field.
+    Piece(u32, u32, Vec<u8>),
+    /// opcode 8, the same three fields (:1015).
+    Cancel(u32, u32, u32),
+    /// opcode 14 (BEP 52).
+    HaveAll,
+    /// opcode 15 (BEP 52).
+    HaveNone,
+    /// opcode 16 (BEP 6 `reject`): "if (plen >= 12)" then three fields (:1065-1066).
+    Reject(u32, u32, u32),
+    /// opcode 20, split the way `ntx_ext_msg_parse` splits it: `ext_id` is `buf[5]`
+    /// ("if (ext_id) *ext_id = buf[5];", src/proto/ntx_ext.c:25, "    if (ext_id) *ext_id = buf[5];") and the payload is
+    /// `buf + 6` with `len - 2` bytes ("if (payload) *payload = buf + 6;" :26, "    if (payload) *payload = buf + 6;",
+    /// "if (plen) *plen = (size_t)(len - 2);" :27, "    if (plen) *plen = (size_t)(len - 2);"). Whether the pair is a
+    /// *valid* extension message is that parser's business, whose three refusals are
+    /// "if (!buf || n < 6) return -1;" (:20, "    if (!buf || n < 6) return -1;"), "if (len < 2) return -1;"
+    /// (:23, "    if (len < 2) return -1;") and "if ((size_t)len + 4 > n) return -1;" (:24, "    if ((size_t)len + 4 > n) return -1;"), and
+    /// "if (ntx_ext_msg_parse(buf, 4 + (size_t)total_len, &eid, &ep, &eplen) == 0) {"
+    /// (src/core/ntx_session_peer.c:1021, "if (ntx_ext_msg_parse(buf, 4 + (size_t)total_len, &eid, &ep, &eplen) == 0) {") calls it and ignores a frame it refuses.
+    /// Here the two halves stay bytes; `frame`'s gate is the `plen >= 1` those refusals add up to at that call.
+    Extended(u8, Vec<u8>),
+}
+
+impl Msg {
+    /// The opcode this message goes out as: the inverse of the `case` label that would have produced
+    /// it, from the enum in src/core/ntx_session_internal.h:31-34, "MSG_CHOKE = 0, MSG_UNCHOKE = 1, MSG_INTERESTED = 2, MSG_NOT_INTERESTED = 3, MSG_HAVE = 4, MSG_BITFIELD = 5, MSG_REQUEST = 6, MSG_PIECE = 7, MSG_CANCEL = 8, MSG_HAVE_ALL = 14, MSG_HAVE_NONE = 15, MSG_EXT = 20" — "MSG_CHOKE = 0, MSG_UNCHOKE = 1,
+    /// MSG_INTERESTED = 2, MSG_NOT_INTERESTED = 3, MSG_HAVE = 4, MSG_BITFIELD = 5, MSG_REQUEST = 6,
+    /// MSG_PIECE = 7, MSG_CANCEL = 8" — plus "MSG_HAVE_ALL = 14, MSG_HAVE_NONE = 15, MSG_EXT = 20"
+    /// (:34) and BEP 6's 16 (src/core/ntx_session_peer.c:1064, "case 16: /* MSG_REJECT (BEP6): the peer will not serve one of our requests */").
+    #[total]
+    pub fn opcode(&self) -> u8
+        ensures { result ≡ specs.opcode_of self.now }
+    {
+        match self {
+            Msg::Choke => 0,
+            Msg::Unchoke => 1,
+            Msg::Interested => 2,
+            Msg::NotInterested => 3,
+            Msg::Have(_) => 4,
+            Msg::Bitfield(_) => 5,
+            Msg::Request(..) => 6,
+            Msg::Piece(..) => 7,
+            Msg::Cancel(..) => 8,
+            Msg::HaveAll => 14,
+            Msg::HaveNone => 15,
+            Msg::Reject(..) => 16,
+            Msg::Extended(_, _) => 20,
+        }
+    }
+
+    /// The payload this message goes out with, the bytes the C's `memcpy` would have copied. For
+    /// `Piece` it is index, offset and data (:78-80 of the builder), so the length prefix that
+    /// `build_framed` writes comes out at `9 + len` (:76).
+    #[total]
+    pub fn payload(&self) -> Vec<u8>
+        ensures { result ≡ specs.payload_of self.now }
+    {
+        match self {
+            Msg::Choke => Vec::new(),
+            Msg::Unchoke => Vec::new(),
+            Msg::Interested => Vec::new(),
+            Msg::NotInterested => Vec::new(),
+            Msg::Have(i) => wr32(*i),
+            Msg::Bitfield(b) => b.clone(),
+            Msg::Request(i, o, l) => three(*i, *o, *l),
+            Msg::Piece(i, o, d) => {
+                let a = wr32(*i);
+                let b = wr32(*o);
+                let h = cat(a.as_slice(), b.as_slice());
+                cat(h.as_slice(), d.as_slice())
+            }
+            Msg::Cancel(i, o, l) => three(*i, *o, *l),
+            Msg::HaveAll => Vec::new(),
+            Msg::HaveNone => Vec::new(),
+            Msg::Reject(i, o, l) => three(*i, *o, *l),
+            // `out[5] = ext_id;` then "if (plen) memcpy(out + 6, payload, plen);"
+            // (src/proto/ntx_ext.c:14, "    out[5] = ext_id;", :15, "    if (plen) memcpy(out + 6, payload, plen);") — the id first, then the bytes.
+            Msg::Extended(id, p) => {
+                let mut h: Vec<u8> = Vec::new();
+                h.push(*id);
+                cat(h.as_slice(), p.as_slice())
+            }
+        }
+    }
+}
+
+/// The twelve bytes of a REQUEST, CANCEL or REJECT: three `ntx_wire_wr32` calls at 5, 9 and 13
+/// (src/proto/ntx_btmsg.c:57-59, "ntx_wire_wr32(out + 5, idx); ntx_wire_wr32(out + 9, off); ntx_wire_wr32(out + 13, len);", :67-69) — which is payload 0, 4 and 8.
+#[total]
+fn three(i: u32, o: u32, l: u32) -> Vec<u8>
+    ensures { result ≡ specs.be4 i ++ specs.be4 o ++ specs.be4 l }
+{
+    let a = wr32(i);
+    let b = wr32(o);
+    let c = wr32(l);
+    let ab = cat(a.as_slice(), b.as_slice());
+    cat(ab.as_slice(), c.as_slice())
+}
+
+/// The whole message, ready to write: `frame_of` over the opcode and payload, so the length prefix and
+/// the bytes cannot disagree — the "piece whose declared length disagrees" case the plan names, made
+/// unrepresentable: there is no length field to disagree with.
+#[total]
+pub fn encode(m: &Msg, cap: usize) -> Option<Vec<u8>>
+    ensures some {
+        specs.builder_fits_p cap (length (specs.payload_of m.now))
+        → result ≡ Some (specs.frame_of (specs.opcode_of m.now) (specs.payload_of m.now))
+    }
+    ensures none { ¬ specs.builder_fits_p cap (length (specs.payload_of m.now)) → result ≡ None }
+{
+    let pl = m.payload();
+    let id = m.opcode();
+    let out = build_framed(id, pl.as_slice(), cap);
+    out
+}
+
+// ---- Reading ------------------------------------------------------------------
+
+/// What the head of a receive buffer is. The four refusals are the four the C reaches, and its caller
+/// behaves differently for each, so they are not merged:
+///
+/// - `Incomplete` — "if (*bl < 4 + (size_t)total_len) break;" (src/core/ntx_session_peer.c:868, "if (*bl < 4 + (size_t)total_len) break;"): the
+///   loop stops, the buffer keeps its bytes, and the next poll tries again.
+/// - `BadLength` — "if (total_len > (uint32_t)(NTX_PEER_BUF - 4)) {" (:860) then
+///   "sp_drop(s, pi, \"bad_msg_len\");" (:865): disconnect. With
+///   "#define NTX_PEER_BUF 262144" (src/core/ntx_session_internal.h:48, "#define NTX_PEER_BUF 262144") the ceiling is 262140.
+/// - `KeepAlive` — "if (total_len == 0) {" (:855), which consumes four bytes and continues.
+/// - `Skipped` — a whole frame the table has no handler for: "case 13: /* MSG_SUGGEST BEP6 — ignore */"
+///   (:1068), "case 17: /* MSG_ALLOWED_FAST */" (:1069), "default:" (:1071), and the frames whose
+///   payload is under the gate ("if (plen >= 12)" at :1001 refuses to run the handler, not the frame).
+///   The C consumes it all: "memmove(buf, buf + 4 + total_len, *bl - 4 - (size_t)total_len);" (:1074).
+///
+/// The C has no fifth case, and this type has no fifth variant: no verdict here is `None`, so a caller
+/// can never mistake a short read for a malformed one — which is what trap 2 is about.
+#[derive(Drop)]
+#[total]
+pub enum Frame {
+    /// The header is there but the message is not. Wait; do not drop the peer.
+    Incomplete,
+    /// The length prefix is above `NTX_PEER_BUF - 4`. Drop the peer.
+    BadLength,
+    /// `len == 0`: liveness, not a message. Consumes 4.
+    KeepAlive,
+    /// A frame with a handler, and how many bytes it took.
+    Handled(Msg, usize),
+    /// A frame with no handler, and how many bytes it took. Consumes them; keeps the peer.
+    Skipped(usize),
+}
+
+/// The next message in `buf`, framed and classified. Reads no byte it has not first accounted for: the
+/// order below is the C's and it is what makes `buf[4]` safe — KeepAlive first (:855, so four bytes are
+/// enough), then the ceiling (:860), then the whole-message test (:868), and only then
+/// "uint8_t type = buf[4];" (:869).
+#[total]
+pub fn frame(buf: &[u8]) -> Frame
+    ensures keepalive { specs.is_keepalive_p buf.now → result ≡ KeepAlive }
+    ensures bad { specs.is_bad_len_p buf.now → result ≡ BadLength }
+    ensures incomplete { specs.is_incomplete_p buf.now → result ≡ Incomplete }
+    ensures handled {
+        specs.is_handled_p buf.now
+        → result ≡ Handled (specs.msg_of buf.now) (specs.consumed buf.now)
+    }
+    ensures skipped { specs.is_skipped_p buf.now → result ≡ Skipped (specs.consumed buf.now) }
+    ensures no_header { ¬ specs.has_hdr_p buf.now → result ≡ Incomplete }
+{
+    let l = be32(buf, 0);
+    let total = match l {
+        None => {
+            return Frame::Incomplete;
+        }
+        Some(v) => v,
+    };
+    if total == 0 {
+        return Frame::KeepAlive;
+    }
+    // `(uint32_t)(NTX_PEER_BUF - 4)`, and `#define NTX_PEER_BUF 262144`
+    // (src/core/ntx_session_internal.h:48, "#define NTX_PEER_BUF 262144") makes that 262140: "if (total_len > (uint32_t)(NTX_PEER_BUF -
+    // 4)) {" (src/core/ntx_session_peer.c:860, "if (total_len > (uint32_t)(NTX_PEER_BUF - 4)) {"), whose body is "sp_drop(s, pi, \"bad_msg_len\");" (:865).
+    if total > 262140 {
+        return Frame::BadLength;
+    }
+    // "if (*bl < 4 + (size_t)total_len) break;" (src/core/ntx_session_peer.c:868, "if (*bl < 4 + (size_t)total_len) break;").
+    if buf.len() < 4 + (total as usize) {
+        return Frame::Incomplete;
+    }
+    // "size_t plen = (size_t)total_len - 1;" (src/core/ntx_session_peer.c:871, "size_t plen = (size_t)total_len - 1;"): the payload, the type
+    // byte excluded.
+    let need = total as usize - 1;
+    let t = match read_at(buf, 4, 1) {
+        None => {
+            return Frame::Incomplete;
+        }
+        Some(b) => b[0],
+    };
+    // What the C's `memmove` skips: the four prefix bytes plus `total_len` —
+    // "memmove(buf, buf + 4 + total_len, *bl - 4 - (size_t)total_len);" (src/core/ntx_session_peer.c:1074, "memmove(buf, buf + 4 + total_len, *bl - 4 - (size_t)total_len);"),
+    // which is `specs.consumed`.
+    let n = total as usize + 4;
+    if t == 4 {
+        match field32(buf, 5) {
+            None => Frame::Skipped(n),
+            Some(i) => {
+                if need < 4 {
+                    return Frame::Skipped(n);
+                }
+                Frame::Handled(Msg::Have(i), n)
+            }
+        }
+    } else if t == 5 {
+        match read_at(buf, 5, need) {
+            None => Frame::Skipped(n),
+            Some(b) => Frame::Handled(Msg::Bitfield(b), n),
+        }
+    } else if t == 6 || t == 8 || t == 16 {
+        if need < 12 {
+            return Frame::Skipped(n);
+        }
+        let i = match field32(buf, 5) {
+            None => {
+                return Frame::Skipped(n);
+            }
+            Some(v) => v,
+        };
+        let o = match field32(buf, 9) {
+            None => {
+                return Frame::Skipped(n);
+            }
+            Some(v) => v,
+        };
+        let l2 = match field32(buf, 13) {
+            None => {
+                return Frame::Skipped(n);
+            }
+            Some(v) => v,
+        };
+        let m = if t == 6 {
+            Msg::Request(i, o, l2)
+        } else if t == 8 {
+            Msg::Cancel(i, o, l2)
+        } else {
+            Msg::Reject(i, o, l2)
+        };
+        Frame::Handled(m, n)
+    } else if t == 7 {
+        if need < 8 {
+            return Frame::Skipped(n);
+        }
+        let i = match field32(buf, 5) {
+            None => {
+                return Frame::Skipped(n);
+            }
+            Some(v) => v,
+        };
+        let o = match field32(buf, 9) {
+            None => {
+                return Frame::Skipped(n);
+            }
+            Some(v) => v,
+        };
+        match read_at(buf, 13, need - 8) {
+            None => Frame::Skipped(n),
+            Some(d) => Frame::Handled(Msg::Piece(i, o, d), n),
+        }
+    } else if t == 20 {
+        // `n >= 6` (src/proto/ntx_ext.c:20, "    if (!buf || n < 6) return -1;") and `len >= 2` (:23, "    if (len < 2) return -1;") are both
+        // `plen >= 1` at the call's own `n = 4 + total_len`, and "if ((size_t)len + 4 > n) return -1;"
+        // (:24, "    if ((size_t)len + 4 > n) return -1;") cannot fire there — so the gate below is that parser's, entire.
+        if need < 1 {
+            return Frame::Skipped(n);
+        }
+        // "if (ext_id) *ext_id = buf[5];" (:25, "    if (ext_id) *ext_id = buf[5];")
+        let id = match read_at(buf, 5, 1) {
+            None => {
+                return Frame::Skipped(n);
+            }
+            Some(b) => b[0],
+        };
+        // "if (payload) *payload = buf + 6;" (:26, "    if (payload) *payload = buf + 6;") with "if (plen) *plen = (size_t)(len - 2);" (:27, "    if (plen) *plen = (size_t)(len - 2);")
+        match read_at(buf, 6, need - 1) {
+            None => Frame::Skipped(n),
+            Some(b) => Frame::Handled(Msg::Extended(id, b), n),
+        }
+    } else if t == 0 || t == 1 || t == 2 || t == 3 || t == 14 || t == 15 {
+        let m = if t == 0 {
+            Msg::Choke
+        } else if t == 1 {
+            Msg::Unchoke
+        } else if t == 2 {
+            Msg::Interested
+        } else if t == 3 {
+            Msg::NotInterested
+        } else if t == 14 {
+            Msg::HaveAll
+        } else {
+            Msg::HaveNone
+        };
+        Frame::Handled(m, n)
+    } else {
+        Frame::Skipped(n)
+    }
+}
+
+/// `decode_msg`: the plan's shape, defined over `frame`. `None` when the head of the buffer is not a
+/// message with a handler — including both `Incomplete` and `BadLength`, which is exactly why the brief
+/// forbids using this one alone: a caller that drops on `None` disconnects on a short read. The
+/// distinction is only observable through `frame`, and `frame` is the function the session calls.
+#[total]
+pub fn decode_msg(buf: &[u8]) -> Option<(Msg, usize)>
+    ensures some { specs.is_handled_p buf.now → result ≡ Some (specs.msg_of buf.now, specs.consumed buf.now) }
+    ensures none { ¬ specs.is_handled_p buf.now → result ≡ None }
+{
+    match frame(buf) {
+        Frame::Handled(m, n) => Some((m, n)),
+        _ => None,
+    }
+}
+
+/// One `uint32` field of the buffer at `at` — the C's `ntx_wire_rd32(payload + 4)`
+/// (src/core/ntx_session_peer.c:1008, "uint32_t pidx = ntx_wire_rd32(payload), poff = ntx_wire_rd32(payload + 4);"), with `None` standing for the bytes that are not there.
+#[total]
+fn field32(buf: &[u8], at: usize) -> Option<u32>
+    ensures value { at + 4 ≤ length buf.now → result ≡ Some (specs.rd32 at buf.now) }
+    ensures short { at + 4 > length buf.now → result ≡ None }
+{
+    be32(buf, at)
+}
+
+// ---- Bitfields ----------------------------------------------------------------
+
+/// Piece `i` of a bitmap, MSB first. The C's read is
+/// "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1)" (src/core/ntx_session_peer.c:904, "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1) {"): a bit
+/// past what the peer sent reads false and the loop moves to the next piece. That is the answer here
+/// too, so out of range is a `false`, never a panic and never a read past the buffer. Proved once, here,
+/// so the session crates that build a `phave` array cite it instead of re-deriving the shift.
+#[total]
+pub fn bitfield_get(bf: &[u8], i: u64) -> bool
+    ensures one { specs.bf_at_p bf.now i → result ≡ true }
+    ensures zero { ¬ specs.bf_at_p bf.now i → result ≡ false }
+{
+    let b = read_at(bf, (i / 8) as usize, 1);
+    match b {
+        None => false,
+        Some(k) => ((k[0] >> (7 - (i % 8) as usize)) % 2) == 1,
+    }
+}
+
+/// Set or clear bit `i`, answering whether the bitmap was big enough — the `false` branch leaves it
+/// byte for byte as it was. Refusing rather than growing is the port's choice, and it is the one that
+/// matches the only bitmap writer in the C: `ntx_session_peer_send_bitfield` sizes the array from the
+/// torrent before it touches it ("uint32_t nbytes = (t->np + 7) / 8;", src/core/ntx_session_peer.c:1342, "uint32_t nbytes = (t->np + 7) / 8;"),
+/// so it never needs a byte the allocation did not have. Growing would answer `true` for a bitmap the
+/// caller believes it still owns.
+#[total]
+pub fn bitfield_set(bf: &mut Vec<u8>, i: u64, v: bool) -> bool
+    ensures ok { specs.bf_in_range_p i (length bf.old) → result ≡ true × specs.bf_at bf.new i ≡ v }
+    ensures refused { ¬ specs.bf_in_range_p i (length bf.old) → result ≡ false × bf.new ≡ bf.old }
+    ensures kept {
+        (j : ℕ) → specs.bf_in_range_p i (length bf.old) → j < 8 * length bf.old → ¬ (j ≡ i)
+        → specs.bf_at bf.new j ≡ specs.bf_at bf.old j
+    }
+{
+    let b = read_at(bf.as_slice(), (i / 8) as usize, 1);
+    match b {
+        None => false,
+        Some(k) => {
+            let old = k[0];
+            let sh = 7 - (i % 8) as usize;
+            // The bit's current value, times its weight, taken off: `<<` binds looser than `-` in
+            // Rattle as it does in Rust, so the shift is parenthesised rather than left to sit after the
+            // subtraction, which would shift the whole difference.
+            let cleared = old - (((old >> sh) % 2) << sh);
+            let nw = if v { cleared | (1 << sh) } else { cleared };
+            bf[(i / 8) as usize] = nw;
+            true
+        }
+    }
+}
+
+/// Whether `p` payload bytes are a legal BITFIELD for a torrent of `np` pieces: the C's
+/// "if (plen != ((size_t)tt->np + 7) / 8) { /* BEP3: exactly ceil(np/8) bytes, anything else is broken */"
+/// then "sp_drop(s, pi, \"bad_bitfield_len\");" (src/core/ntx_session_peer.c:899-900, "if (plen != ((size_t)tt->np + 7) / 8) { /* BEP3: exactly ceil(np/8) bytes, anything else is broken */ sp_drop(s, pi,").
+///
+/// It is a predicate rather than a gate inside `frame` because the C applies it in only one of its two
+/// BITFIELD paths: the metainfo-less one — "if (!tt->have_meta) {" (:882) — stores whatever arrived as
+/// pending and leaves (:896) without any length test, so a zero-length BITFIELD is accepted there and a
+/// wrong-length one is dropped only once the metainfo is known. A caller that knows `np` and has its
+/// metainfo applies this; `frame` stays the C's unconditional `memcpy` at :887.
+///
+/// `np` is a `u32`, not a `u64`, and that is the C's domain and not a narrowing of this one: the field is
+/// `uint32_t np;` (src/core/ntx_torrent.h:36, "    uint32_t np;"), and the C adds the 7 in 64-bit
+/// `size_t` after the promotion — "if (plen != ((size_t)tt->np + 7) / 8) {" (:899) — so its own `+ 7`
+/// cannot wrap. A `u64 np` here would have widened the domain past the C's and asked for a proof of
+/// `np + 7 < 2 ^ 64` that the C never has to give; widening before the add is the C's promotion spelled
+/// in Rust, so `ntx` can still hand this function every piece count its torrent can hold.
+#[total]
+pub fn bitfield_len_ok(p: usize, np: u32) -> bool
+    ensures { result ≡ specs.bitfield_len_ok p np }
+{
+    let want = ((np as u64) + 7) / 8;
+    (p as u64) == want
+}
+
+// ---- Handshake ----------------------------------------------------------------
+
+/// The head of `buf` as a handshake, at the codec level: `sp_bths_try`
+/// (src/core/ntx_session_bt_hs.c:150, "int sp_bths_try(struct ntx_session *s, int pi) {") minus the session. The three verdicts are its first three
+/// outcomes, and they are not interchangeable either — `Incomplete` waits (:155, "if (*bl < 68) return
+/// 0;") and `BadMagic` disconnects (:156, whose body is "sp_drop(s, pi, \"bths_bad_magic\");" at :162).
+/// What the C does after that — "int ti = sp_match_tts(s, buf + 28);" (:165) against its table of
+/// shares — is not a codec question, so `hs_info_hash` hands the offered hash over and the session
+/// decides.
+#[derive(Drop)]
+#[total]
+pub enum Hs {
+    /// Fewer than 68 bytes. Wait.
+    Waiting,
+    /// `pstr_len != 19` or the string is not `"BitTorrent protocol"`. Drop the peer.
+    BadMagic,
+    /// 68 bytes of handshake. Consumes them, as "memmove(buf, buf + 68, *bl - 68); *bl -= 68;" (:181) does.
+    /// The offer is read with `hs_info_hash` and `hs_peer_id`, each of which answers `Some` exactly when
+    /// this case does, so the verdict and the bytes are the same question twice.
+    Whole,
+}
+
+#[total]
+pub fn decode_handshake(buf: &[u8]) -> Hs
+    ensures incomplete { specs.hs_incomplete_p buf.now → result ≡ Waiting }
+    ensures bad { specs.hs_bad_magic_p buf.now → result ≡ BadMagic }
+    ensures whole { specs.hs_ok_p buf.now → result ≡ Whole }
+{
+    if buf.len() < 68 {
+        return Hs::Waiting;
+    }
+    let pre = match read_at(buf, 0, 20) {
+        None => {
+            return Hs::Waiting;
+        }
+        Some(v) => v,
+    };
+    let want = hs_prefix();
+    let same = pre.as_slice() == want.as_slice();
+    if !same {
+        return Hs::BadMagic;
+    }
+    Hs::Whole
+}
+
+/// The 20 bytes at `buf + 28` — "int ti = sp_match_tts(s, buf + 28);"
+/// (src/core/ntx_session_bt_hs.c:165, "int ti = sp_match_tts(s, buf + 28);"). `None` unless the buffer holds a whole handshake.
+#[total]
+pub fn hs_info_hash(buf: &[u8]) -> Option<Vec<u8>>
+    ensures some { 68 ≤ length buf.now → result ≡ Some (specs.hs_info_hash buf.now) }
+    ensures none { length buf.now < 68 → result ≡ None }
+{
+    if buf.len() < 68 {
+        return None;
+    }
+    read_at(buf, 28, 20)
+}
+
+/// The 20 bytes at `buf + 48` — "memcpy(s->peers[pi].id, buf + 48, 20); /* BEP55 race tie-break key
+/// (peer id) */" (src/core/ntx_session_bt_hs.c:179, "memcpy(s->peers[pi].id, buf + 48, 20); /* BEP55 race tie-break key (peer id) */").
+#[total]
+pub fn hs_peer_id(buf: &[u8]) -> Option<Vec<u8>>
+    ensures some { 68 ≤ length buf.now → result ≡ Some (specs.hs_peer_id buf.now) }
+    ensures none { length buf.now < 68 → result ≡ None }
+{
+    if buf.len() < 68 {
+        return None;
+    }
+    read_at(buf, 48, 20)
+}
+
+/// The eight reserved bytes at `buf + 20`, verbatim. The C writes them at
+/// src/core/ntx_session_bt_hs.c:75-77, "memset(m + 20, 0, 8); m[25] = 0x10; m[27] = 0x04;" and reads exactly one bit of them on the way in — see `hs_fast`.
+#[total]
+pub fn hs_reserved(buf: &[u8]) -> Option<Vec<u8>>
+    ensures some { 68 ≤ length buf.now → result ≡ Some (specs.hs_reserved buf.now) }
+    ensures none { length buf.now < 68 → result ≡ None }
+{
+    if buf.len() < 68 {
+        return None;
+    }
+    read_at(buf, 20, 8)
+}
+
+/// BEP 52's fast-extension advertisement: the C's one reserved-bit test is
+/// "if (hs[27] & 0x04) s->peer_fast[pi] = 1;" (src/core/ntx_session_pe.c:120, "if (hs[27] & 0x04) s->peer_fast[pi] = 1;"), which is what the
+/// outbound side sets at "m[27] = 0x04;" (src/core/ntx_session_bt_hs.c:77, "m[27] = 0x04;").
+#[total]
+pub fn hs_fast(buf: &[u8]) -> bool
+    ensures one { specs.hs_fast_p buf.now → result ≡ true }
+    ensures zero { ¬ specs.hs_fast_p buf.now → result ≡ false }
+{
+    let r = read_at(buf, 27, 1);
+    match r {
+        None => false,
+        Some(k) => ((k[0] >> 2) % 2) == 1,
+    }
+}
