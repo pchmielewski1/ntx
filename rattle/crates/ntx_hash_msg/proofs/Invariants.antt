@@ -13,7 +13,7 @@ from Rattle.ntx_hash_msg.specs use be4, hdr_of
 from native.List use get_or
 from RattleGenerated.Prelude use List, [], drop, length, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌≡◌, ◌∷◌
 
--- The header's root copy, `memcpy(p, r->pieces_root, 32);` (src/core/ntx_hash_msg.c:25) one byte at a time:
+-- The header's root copy, `memcpy(p, r->pieces_root, 32);` (src/core/ntx_hash_msg.c:25, "memcpy(p, r->pieces_root, 32);") one byte at a time:
 -- `out` is the `i` root bytes so far.
 abbrev pub hdr_bytes {𝓁} : hdr_bytes-given {𝓁, _}
 hdr_bytes = record {
@@ -21,7 +21,7 @@ hdr_bytes = record {
   loop-i-measure = λ now. 32 - now.i;
 }
 
--- The root read, `memcpy(o->pieces_root, p, 32);` (src/core/ntx_hash_msg.c:17) into the C's struct field, here
+-- The root read, `memcpy(o->pieces_root, p, 32);` (src/core/ntx_hash_msg.c:17, "memcpy(o->pieces_root, p, 32);") into the C's struct field, here
 -- into the `[0; 32]` initialiser: the first `i` bytes came from the payload, the rest are still 0.
 abbrev pub req_parse_at {𝓁} : req_parse_at-given {𝓁, _}
 req_parse_at = record {
@@ -33,7 +33,7 @@ req_parse_at = record {
 }
 
 -- The header + blob parse: the same root fill, then the blob copy the C does by returning
--- `p + NTX_HASH_REQ_PAYLOAD` (src/core/ntx_hash_msg.c:50) -- here `k` pushes, so `blob` is the first `k` of
+-- `p + NTX_HASH_REQ_PAYLOAD` (src/core/ntx_hash_msg.c:50, "if (hashes) *hashes = hn ? p + NTX_HASH_REQ_PAYLOAD : NULL;") -- here `k` pushes, so `blob` is the first `k` of
 -- the `n - 48` blob bytes.
 abbrev pub hashes_parse_at {𝓁} : hashes_parse_at-given {𝓁, _}
 hashes_parse_at = record {
@@ -70,7 +70,7 @@ hashes_write = record {
   loop-k-measure = λ now. length now.bs - now.k;
 }
 
--- The payload copy of `hm_build`, `memcpy(out + 5, pl, pln);` (src/core/ntx_hash_msg.c:118): the prefix, the id
+-- The payload copy of `hm_build`, `memcpy(out + 5, pl, pln);` (src/core/ntx_hash_msg.c:118, "memcpy(out + 5, pl, pln);"): the prefix, the id
 -- and the `i` payload bytes written so far, with `lf` pinned to the prefix value so the exit reads as
 -- the contract's `be4 (1 + length pl)`.
 abbrev pub build_framed {𝓁} : build_framed-given {𝓁, _}

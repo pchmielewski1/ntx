@@ -137,11 +137,11 @@ hdr_bytes-cast-proof_layers-4 known =
   grind (known, mod-lt)
 
 -- The exit is the copy loop's `take 32` answer plus the digit pushes read as `be4`; `steps` is the
--- checker's own dial for the 4000000-step limit this record's size hit (j508, caret `Lib.antt:112:3`).
+-- checker's own dial for the 4000000-step limit this record's size hit (j508, caret ``Lib.antt` line 112 col 3`).
 --
 -- OPEN (documented, j522). Measured refusal: `error: prove a part of the goal as a lemma of its own,
 -- with fewer hypotheses in reach; name the hypotheses that the call needs after `only`, `grind only
--- (…)`: it then reads no others` (caret `Lib.antt:159:3`, `j522-verdict.log`). Class: one-function
+-- (…)`: it then reads no others` (caret ``Lib.antt` line 159 col 3`, `j522-verdict.log`). Class: one-function
 -- `*-returns` record over 16 push records + the 32-step copy -- `hashes_write-returns-clause-some`,
 -- which reads this row's answer as a fact, is closed, so the wall is the record's size, not its truth.
 -- C coordinate: src/core/ntx_hash_msg.c:24, `static void hm_wr_hdr(uint8_t *p, const ntx_hash_req *r) {`
@@ -180,7 +180,7 @@ req_parse_at-loop-i-preserved known =
 -- arguments that you mean, or list another lemma; to apply it backward from the goal, try `search` with
 -- it; list the hypothesis that the call needs, or take `only` out` -- `under `only` the hypotheses are
 -- just those that the goal binds: `grind` found no proof. It did not look into `drop (known.args.at +
--- 32) known.args.p.now` … whether `known.loop-i.root` is `r.pieces_root`` (caret `Lib.antt:196:3`,
+-- 32) known.args.p.now` … whether `known.loop-i.root` is `r.pieces_root`` (caret ``Lib.antt` line 196 col 3`,
 -- `j522-verdict.log`). Class: extensionality wall -- `pieces_root` is a `ListOf ℕ 32` array, so the
 -- list-domain `ext_get_or` finds no term at which to apply, and the loop's `get_or`-agreement cannot be
 -- carried across the array/list boundary. C coordinate: src/core/ntx_hash_msg.c:16, `static void
@@ -202,9 +202,9 @@ req_parse_at-returns-clause-some known =
 -- arguments that you mean, or list another lemma … or take `only` out` -- `under `only` the hypotheses
 -- are just those that the goal binds: `grind` found no proof. It did not look into `drop known.args.at
 -- known.args.p.now` … whether `r.pieces_root` is `take 32 (drop known.args.at known.args.p.now)``
--- (caret `Lib.antt:215:3`, `j522-verdict.log`). Class: the same `ListOf`-array extensionality wall as
+-- (caret ``Lib.antt` line 215 col 3`, `j522-verdict.log`). Class: the same `ListOf`-array extensionality wall as
 -- the `some` row, seen from the hypothesis side: `req_fields` gives `r.pieces_root ≡ take 32 (drop at
--- p)` and no list-domain lemma reaches a `ListOf` array. C coordinate: src/core/ntx_hash_msg.c:17,
+-- p)` and no list-domain lemma reaches a `ListOf` array. C coordinate: src/core/ntx_hash_msg.c:17, "memcpy(o->pieces_root, p, 32);",
 -- `memcpy(o->pieces_root, p, 32);` -- the single copy whose result the clause says is the whole root.
 -- Why it cannot stop ntx from running: it is the no-extra-bytes direction of a parse the C performs
 -- with that same `memcpy`; the parsed header re-encodes byte for byte through the proved writer in the
@@ -232,7 +232,7 @@ hashes_parse_at-loop-i-preserved known =
 -- arguments that you mean, or list another lemma; to apply it backward from the goal, try `search` with
 -- it -- `grind` found no proof.` -- `did not look into `length known.borrow-push.new`, `length
 -- known.loop-k.blob`, whether `known.borrow-push.new` is `take known.k.result (drop (known.args.at +
--- 48) known.args.p.now)`` (caret `Lib.antt:246:3`, `j522-verdict.log`). Class: index-to-length bridge --
+-- 48) known.args.p.now)`` (caret ``Lib.antt` line 246 col 3`, `j522-verdict.log`). Class: index-to-length bridge --
 -- the step needs `k < length (drop (at + 48) p)` and the code's only such fact is the slice-index bound
 -- `get_elem? p (at + 48 + k)`, whose reshape past `length-drop` grind will not take; `take_next` then
 -- sits on an unproved premise. C coordinate: src/core/ntx_hash_msg.c:50, `if (hashes) *hashes = hn ? p +
@@ -253,7 +253,7 @@ hashes_parse_at-loop-k-preserved known =
 -- arguments that you mean, or list another lemma; to apply it backward from the goal, try `search` with
 -- it; list the hypothesis that the call needs, or take `only` out` -- `under `only` the hypotheses are
 -- just those that the goal binds: `grind` found no proof. It did not look into `drop (known.args.at +
--- 32) known.args.p.now` … whether `known.loop-i.root` is `r.pieces_root`` (caret `Lib.antt:267:3`,
+-- 32) known.args.p.now` … whether `known.loop-i.root` is `r.pieces_root`` (caret ``Lib.antt` line 267 col 3`,
 -- `j522-verdict.log`). Class: the `ListOf`-array extensionality wall, compounded with the row above --
 -- even given the blob step, `pieces_root` is a `ListOf ℕ 32` array no list-domain extensionality lemma
 -- reaches. C coordinate: src/core/ntx_hash_msg.c:16, `static void hm_rd_hdr(const uint8_t *p,
@@ -271,10 +271,10 @@ hashes_parse_at-returns-clause-some known =
 -- arguments that you mean, or list another lemma … or take `only` out` -- `under `only` the hypotheses
 -- are just those that the goal binds: `grind` found no proof. It did not look into `drop (known.args.at
 -- + 32) known.args.p.now` … `accept_hashes_payload known.args.n ≡ true` … whether `known.loop-k.blob` is
--- the payload's tail`` (caret `Lib.antt:286:3`, `j522-verdict.log`). Class: the `ListOf`-array
+-- the payload's tail`` (caret ``Lib.antt` line 286 col 3`, `j522-verdict.log`). Class: the `ListOf`-array
 -- extensionality wall, with the accept Bool's case split on top: `only` keeps just the goal's binders,
 -- so the model answers `accept_hashes_payload n = false` and the branch premise the clause reads lives
--- in the call record, not in the goal. C coordinate: src/core/ntx_hash_msg.c:46-47, the two refusal
+-- in the call record, not in the goal. C coordinate: src/core/ntx_hash_msg.c:46-47, "const uint8_t **hashes, size_t *hashes_nbytes) { if (!p || !hdr || n < NTX_HASH_REQ_PAYLOAD) return -1; if ((n - NTX_HASH_REQ_PAYLOAD) % 32) return -1; hm_rd_hdr(p, hdr);", the two refusal
 -- guards of `ntx_hash_hashes_parse` (`if (!p || !hdr || n < NTX_HASH_REQ_PAYLOAD) return -1;` and the
 -- `% 32` check) whose conjunction `accept_hashes_payload` spells. Why it cannot stop ntx from running:
 -- the guards themselves run unconditionally in the code (their effect is `None`, tested by the corpus's
@@ -341,7 +341,7 @@ frame_pln-returns-clause-shape known =
 
 -- `lf ≡ 1 + length pl` and the fit guard gave `length pl ≤ 4294967294`, so `lf < 2 ^ 32`: shifting right
 -- 24, 16, 8 leaves something below `2 ^ 8` (`pow-lt-pow_left` over `with_powers`) and `% 256` bounds the
--- raw byte (`mod-lt`) -- the `uint32`-prefix claim of src/core/ntx_hash_msg.c:113,
+-- raw byte (`mod-lt`) -- the `uint32`-prefix claim of src/core/ntx_hash_msg.c:113, "if (pln > (size_t)UINT32_MAX - 1) return 0;",
 -- "    if (pln > (size_t)UINT32_MAX - 1) return 0;" doing proof-duty here.
 pub build_framed-cast-lf-2 {𝓁} : build_framed-cast-lf-2-goal {𝓁}
 build_framed-cast-lf-2 known =

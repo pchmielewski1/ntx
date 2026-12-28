@@ -148,7 +148,7 @@ fn is_none_v(o: Option<Vec<u8>>) -> bool {
     }
 }
 
-/// `n` zero bytes, the buffers the C's rows hand to the writers: `test/t_hash_msg.c:302,
+/// `n` zero bytes, the buffers the C's rows hand to the writers: `test/t_hash_msg.c:302, "ntx_hash_req r = { {0}, 0, 0, 0, 0 };",
 /// "    ntx_hash_req r = { {0}, 0, 0, 0, 0 };"` and friends.
 #[unconfined]
 fn zeros(n: usize) -> Vec<u8> {
@@ -168,8 +168,8 @@ fn blob_vec() -> Vec<u8> {
 }
 
 /// The frame bytes the builder must answer, compared whole -- the `memcmp(out, bin, n) == 0` of
-/// `test/t_hash_msg.c:131` in a `Vec`.
-/// Two built buffers byte-for-byte, for the payload-equality bar of `test/t_hash_msg.c:230,
+/// `test/t_hash_msg.c:131, "expect(t, w == n && (size_t)tb == n && memcmp(out, bin, n) == 0);"` in a `Vec`.
+/// Two built buffers byte-for-byte, for the payload-equality bar of `test/t_hash_msg.c:230, "ln == rn && ln == 53 && memcmp(leaf + 5, rej + 5, ln - 5) == 0);",
 /// "           ln == rn && ln == 53 && memcmp(leaf + 5, rej + 5, ln - 5) == 0);"` -- a `Vec` has no
 /// `PartialEq` here, so the bytes are walked.
 #[unconfined]
@@ -264,13 +264,13 @@ fn push1(b: &[u8], x: u8) -> Vec<u8>
     out
 }
 
-/// One request-or-reject row, checked the way `run_req_vector` (`test/t_hash_msg.c:97`) checks it:
+/// One request-or-reject row, checked the way `run_req_vector` (`test/t_hash_msg.c:97, "static void run_req_vector(const char *stem, uint8_t id,"`) checks it:
 /// framed parse answers the sidecar's fields, the builder reproduces the `.bin` byte for byte, the
 /// payload write reproduces `bin + 5` and reads back, and `constraints_ok` agrees with `legality`.
 #[unconfined]
 fn req_row(name: &str, bin: &[u8], reject: bool, bl: u32, ix: u32, ln: u32, pl: u32, legal: bool) {
     assert!(bin.len() == 53);
-    // `check_framing`, test/t_hash_msg.c:91: id byte and prefix against the sidecar's framing.
+    // `check_framing`, test/t_hash_msg.c:91, "expect(t, tb >= 5 && n == (size_t)tb && pb >= 1 &&": id byte and prefix against the sidecar's framing.
     assert!(bin[3] == 0x31);
     let want_id = if reject { 23u8 } else { 21u8 };
     assert!(bin[4] == want_id);
@@ -288,7 +288,7 @@ fn req_row(name: &str, bin: &[u8], reject: bool, bl: u32, ix: u32, ln: u32, pl: 
     };
     let pld = tail(bin, 5);
     assert!(pld.len() == 48);
-    // `fields_match`, test/t_hash_msg.c:71: the five fields against the sidecar.
+    // `fields_match`, test/t_hash_msg.c:71, "return memcmp(r->pieces_root, expect_root, 32) == 0 &&": the five fields against the sidecar.
     assert!(is_bytes(req_write(&r, 48), pld.as_slice()));
     let mut j: usize = 0;
     while j < 32 {
@@ -299,7 +299,7 @@ fn req_row(name: &str, bin: &[u8], reject: bool, bl: u32, ix: u32, ln: u32, pl: 
     assert!(r.index == ix);
     assert!(r.length == ln);
     assert!(r.proof_layers == pl);
-    // `roundtrip-framed`, test/t_hash_msg.c:131, and `roundtrip-payload`, test/t_hash_msg.c:137.
+    // `roundtrip-framed`, test/t_hash_msg.c:131, "expect(t, w == n && (size_t)tb == n && memcmp(out, bin, n) == 0);", and `roundtrip-payload`, test/t_hash_msg.c:137, "expect(t, ntx_hash_req_write(pl, sizeof pl, &r) == NTX_HASH_REQ_PAYLOAD &&".
     let built = if reject { msg_build_reject(&r, 64) } else { msg_build_request(&r, 64) };
     assert!(is_bytes(built, bin));
     let back = match req_parse(pld.as_slice(), 48) {
@@ -310,9 +310,9 @@ fn req_row(name: &str, bin: &[u8], reject: bool, bl: u32, ix: u32, ln: u32, pl: 
         Some(x) => x,
     };
     assert!(back.base_layer == bl && back.index == ix && back.length == ln && back.proof_layers == pl);
-    // `constraints`, test/t_hash_msg.c:144: `want` is `legality == "legal"`.
+    // `constraints`, test/t_hash_msg.c:144, "expect(t, ntx_hash_req_constraints_ok(&r) == (want ? 1 : 0));": `want` is `legality == "legal"`.
     assert!(constraints_ok(&r) == legal);
-    // The 52-byte cap refusal of `neg:build-request-cap`, test/t_hash_msg.c:258.
+    // The 52-byte cap refusal of `neg:build-request-cap`, test/t_hash_msg.c:258, "ntx_hash_msg_build_request(tmp, 52, &r) == 0);".
     let tight = if reject { msg_build_reject(&r, 52) } else { msg_build_request(&r, 52) };
     assert!(is_none_v(tight));
     let _ = name;
@@ -340,7 +340,7 @@ fn corpus_request_rows() {
 #[unconfined]
 #[unconfined]
 fn reject_payload_equals_leaf_request() {
-    // `run_reject_vs_leaf`, test/t_hash_msg.c:230: the reject payload IS the leaf request payload.
+    // `run_reject_vs_leaf`, test/t_hash_msg.c:230, "ln == rn && ln == 53 && memcmp(leaf + 5, rej + 5, ln - 5) == 0);": the reject payload IS the leaf request payload.
     let j1 = tail(BIN_REJECT, 5);
     let j2 = tail(BIN_LEAF, 5);
     assert!(same(&j1, &j2));
@@ -368,9 +368,9 @@ fn corpus_hashes_row() {
     let (h, blob) = parsed;
     assert!(h.base_layer == 0 && h.index == 0 && h.length == 4 && h.proof_layers == 3);
     assert!(is_bytes(Some(blob.clone()), BLOB));
-    // `payload-len`, test/t_hash_msg.c:196: the sidecar's `framing.payload_bytes`, 240 = 48 + 192.
+    // `payload-len`, test/t_hash_msg.c:196, "expect(t, ntx_hash_msg_hashes_payload_len(&hdr, hn) == (size_t)pb &&": the sidecar's `framing.payload_bytes`, 240 = 48 + 192.
     assert!(hashes_payload_len(&h, 192) == 240);
-    // `roundtrip-framed`, test/t_hash_msg.c:203, and `roundtrip-payload`, test/t_hash_msg.c:210.
+    // `roundtrip-framed`, test/t_hash_msg.c:203, "expect(t, w == n && memcmp(out, bin, n) == 0);", and `roundtrip-payload`, test/t_hash_msg.c:210, "expect(t, ntx_hash_hashes_write(pl, sizeof pl, &hdr, hashes, hn) == hn + NTX_HASH_REQ_PAYLOAD &&".
     assert!(is_bytes(msg_build_hashes(&h, Some(blob_vec()), 256), BIN_HASHES));
     assert!(is_bytes(hashes_write(&h, Some(blob_vec()), 256), plh.as_slice()));
     let rp = match hashes_parse(plh.as_slice(), 240) {
@@ -381,11 +381,11 @@ fn corpus_hashes_row() {
         Some(x) => x,
     };
     assert!(rp.1.len() == 192 && rp.0.length == 4 && rp.0.proof_layers == 3);
-    // `constraints`, test/t_hash_msg.c:218.
+    // `constraints`, test/t_hash_msg.c:218, "expect(t, ntx_hash_req_constraints_ok(&hdr) == (want ? 1 : 0));".
     assert!(constraints_ok(&h));
-    // `neg:build-hashes-cap`, test/t_hash_msg.c:282: 244 of a 245-byte frame is refused.
+    // `neg:build-hashes-cap`, test/t_hash_msg.c:282, "ntx_hash_msg_build_hashes(badpl, 244, &hdr, h, hn) == 0);": 244 of a 245-byte frame is refused.
     assert!(is_none_v(msg_build_hashes(&h, Some(blob_vec()), 244)));
-    // `neg:hashes-payload-len-short-bases`, test/t_hash_msg.c:286: a 64-byte blob is under 4 hashes.
+    // `neg:hashes-payload-len-short-bases`, test/t_hash_msg.c:286, "ntx_hash_msg_hashes_payload_len(&hdr, 64) == 0);": a 64-byte blob is under 4 hashes.
     assert!(hashes_payload_len(&h, 64) == 0);
 }
 
@@ -393,8 +393,8 @@ fn corpus_hashes_row() {
 #[unconfined]
 #[unconfined]
 fn payload_parse_is_exact_not_prefix() {
-    // Trap 1: `n != NTX_HASH_REQ_PAYLOAD` (src/core/ntx_hash_msg.c:33) refuses 47 AND 49, where a
-    // `plen >= k` port would accept the 49. `neg:req-parse-payload-size`, test/t_hash_msg.c:262, is the 47.
+    // Trap 1: `n != NTX_HASH_REQ_PAYLOAD` (src/core/ntx_hash_msg.c:33, "if (!p || !o || n != NTX_HASH_REQ_PAYLOAD) return -1;") refuses 47 AND 49, where a
+    // `plen >= k` port would accept the 49. `neg:req-parse-payload-size`, test/t_hash_msg.c:262, "ntx_hash_req_parse(bin + 5, NTX_HASH_REQ_PAYLOAD - 1, &r) == -1);", is the 47.
     let p48 = tail(BIN_LEAF, 5);
     assert!(p48.len() == 48);
     assert!(!is_none_r(req_parse(p48.as_slice(), 48)));
@@ -406,8 +406,8 @@ fn payload_parse_is_exact_not_prefix() {
     assert!(is_none_r(req_parse(p49.as_slice(), 49)));
     // A declared 49 over a longer buffer too -- the C's `neg` shape is a wrong declared length.
     assert!(is_none_r(req_parse(p49.as_slice(), 49)));
-    // The hashes payload: 47 too short (src/core/ntx_hash_msg.c:46), 49 not a whole number of hashes
-    // (`neg:hashes-parse-not-multiple-32`, test/t_hash_msg.c:276), 80 and 48 accepted -- 48 being the
+    // The hashes payload: 47 too short (src/core/ntx_hash_msg.c:46, "if (!p || !hdr || n < NTX_HASH_REQ_PAYLOAD) return -1;"), 49 not a whole number of hashes
+    // (`neg:hashes-parse-not-multiple-32`, test/t_hash_msg.c:276, "ntx_hash_hashes_parse(badpl, sizeof badpl, &hdr, &h, &hn) == -1);"), 80 and 48 accepted -- 48 being the
     // header-only payload trap 2 says MUST parse.
     assert!(is_none_h(hashes_parse(p47.as_slice(), 47)));
     assert!(is_none_h(hashes_parse(p49.as_slice(), 49)));
@@ -444,10 +444,10 @@ fn payload_parse_is_exact_not_prefix() {
 #[unconfined]
 fn framing_refusals() {
     // Trap 5: exactly one frame per buffer. One trailing byte (n = 54, prefix still 49) is refused
-    // because `(size_t)len != n - 4` (src/core/ntx_hash_msg.c:80); the prefix disagreeing with the buffer
-    // likewise (`neg:parse-request-len-mismatch`, test/t_hash_msg.c:251, bumps byte 3); truncation, the keepalive
-    // (`neg:parse-request-keepalive`, test/t_hash_msg.c:255: a 4-byte `[0,0,0,0]` fails `n < 5`), a `len` of 1
-    // (`len < 2`, src/core/ntx_hash_msg.c:80) and the wrong id (`neg:parse-request-wrong-id`, test/t_hash_msg.c:246) all are.
+    // because `(size_t)len != n - 4` (src/core/ntx_hash_msg.c:80, "if (len < 2 || (size_t)len != n - 4) return -1; /* >= id + 1 payload B */"); the prefix disagreeing with the buffer
+    // likewise (`neg:parse-request-len-mismatch`, test/t_hash_msg.c:251, "neg:parse-request-len-mismatch", bumps byte 3); truncation, the keepalive
+    // (`neg:parse-request-keepalive`, test/t_hash_msg.c:255, "ntx_hash_msg_parse_request(keep, 4, &r) == -1);": a 4-byte `[0,0,0,0]` fails `n < 5`), a `len` of 1
+    // (`len < 2`, src/core/ntx_hash_msg.c:80, "if (len < 2 || (size_t)len != n - 4) return -1; /* >= id + 1 payload B */") and the wrong id (`neg:parse-request-wrong-id`, test/t_hash_msg.c:246, "tmp[4] = NTX_MSG_HASHES;") all are.
     let t54 = push1(BIN_LEAF, 0x00);
     assert!(t54.len() == 54);
     assert!(is_none_r(msg_parse_request(t54.as_slice(), 54)));
@@ -468,112 +468,175 @@ fn framing_refusals() {
     assert!(is_none_h(msg_parse_hashes(poke(BIN_HASHES, 4, 21).as_slice(), 245)));
     // A reject frame parses at the reject level and nowhere else.
     assert!(!is_none_r(msg_parse_reject(BIN_REJECT, 53)));
-    // Truncated hashes: `neg:parse-hashes-truncated`, test/t_hash_msg.c:272.
+    // Truncated hashes: `neg:parse-hashes-truncated`, test/t_hash_msg.c:272, "ntx_hash_msg_parse_hashes(bin, n - 1, &hdr, &h, &hn) == -1);".
     assert!(is_none_h(msg_parse_hashes(BIN_HASHES, 244)));
     // The prefix claiming more than the buffer: n = 245 with prefix 0xf2.
     assert!(is_none_h(msg_parse_hashes(poke(BIN_HASHES, 3, 0xf2).as_slice(), 245)));
 }
 
-#[test]
+/// The empty-blob `hashes_write`, traps 2 and 4, `payload:hashes-empty-blob`, test/t_hash_msg.c:296, "ntx_hash_hashes_write(pl, sizeof pl, &e, NULL, 0) == NTX_HASH_REQ_PAYLOAD &&":
+/// a NULL blob with count 0 writes the header alone (the C's `*hashes = NULL`,
+/// src/core/ntx_hash_msg.c:50, "if (hashes) *hashes = hn ? p + NTX_HASH_REQ_PAYLOAD : NULL;"). A `None` here is a broken port, not a test expectation, so it aborts.
 #[unconfined]
-#[unconfined]
-fn empty_blob_is_framing_legal_payload_and_null_refused_framed() {
-    // Traps 2 and 4, `payload:hashes-empty-blob`, test/t_hash_msg.c:296: a NULL blob with count 0
-    // writes the header alone, and reading those 48 bytes back answers the empty blob (the C's
-    // `*hashes = NULL`, src/core/ntx_hash_msg.c:50) with `hashes_nbytes` 0.
-    let e = rq(0, 0, 2, 0);
-    let w = match hashes_write(&e, None, 64) {
+fn empty_write() -> Vec<u8> {
+    match hashes_write(&rq(0, 0, 2, 0), None, 64) {
         None => {
             assert!(false);
             Vec::new()
         }
         Some(v) => v,
-    };
-    assert!(w.len() == 48);
-    let h48 = match req_write(&e, 48) {
+    }
+}
+
+/// The same 48 bytes written as a plain request payload, the equality the first trap demands.
+#[unconfined]
+fn header48() -> Vec<u8> {
+    match req_write(&rq(0, 0, 2, 0), 48) {
         None => {
             assert!(false);
             Vec::new()
         }
-        Some(x) => x,
-    };
-    assert!(same(&w, &h48));
-    let rp = match hashes_parse(w.as_slice(), 48) {
+        Some(v) => v,
+    }
+}
+
+/// A framed hashes message built honestly: the 4-byte length prefix is COMPUTED from the bytes that
+/// are actually pushed -- `1 + pln`, `hm_build`'s hm_wr32 (src/core/ntx_hash_msg.c:152, "hm_wr32(out, (uint32_t)(1 + pln));") -- instead of
+/// hand-typed. A hand-typed prefix is where a fixture can lie and no contract notices: this file's
+/// first version pushed `[0, 0, 1, 113]` (369) beside `n = 117`, `specs.frame_ok`'s
+/// `eqb len (n - 4)` honestly answered false, and only a `None`-arm `assert!(false)` found it.
+#[unconfined]
+fn hashes_frame(hd: &[u8], bs: &[u8]) -> Vec<u8> {
+    let total: usize = 49 + bs.len();
+    let mut v: Vec<u8> = Vec::new();
+    v.push(((total / 16777216) % 256) as u8);
+    v.push(((total / 65536) % 256) as u8);
+    v.push(((total / 256) % 256) as u8);
+    v.push((total % 256) as u8);
+    v.push(22);
+    let mut k: usize = 0;
+    while k < hd.len() {
+        v.push(hd[k]);
+        k += 1;
+    }
+    let mut j: usize = 0;
+    while j < bs.len() {
+        v.push(bs[j]);
+        j += 1;
+    }
+    v
+}
+
+/// The framed parse of a well-formed frame; `None` is a port failure, so it aborts.
+#[unconfined]
+fn parse_framed_ok(f: &[u8]) -> (HashReq, Vec<u8>) {
+    match msg_parse_hashes(f, f.len()) {
         None => {
             assert!(false);
             (rq(0, 0, 1, 0), Vec::new())
         }
         Some(x) => x,
-    };
+    }
+}
+
+/// The payload parse of a well-formed payload; `None` is a port failure, so it aborts.
+#[unconfined]
+fn parse_payload_ok(f: &[u8]) -> (HashReq, Vec<u8>) {
+    match hashes_parse(f, f.len()) {
+        None => {
+            assert!(false);
+            (rq(0, 0, 1, 0), Vec::new())
+        }
+        Some(x) => x,
+    }
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn empty_blob_hashes_write_is_the_header_alone() {
+    assert!(empty_write().len() == 48);
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn empty_blob_hashes_write_equals_the_payload_write() {
+    assert!(same(&empty_write(), &header48()));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn empty_blob_payload_parse_answers_the_empty_blob() {
+    let rp = parse_payload_ok(empty_write().as_slice());
     assert!(rp.1.len() == 0 && rp.0.length == 2);
-    // The framed parse takes a header-only response too: prefix 49 = 1 + 48, id 22.
-    let frame49 = {
-        let mut v: Vec<u8> = Vec::new();
-        v.push(0);
-        v.push(0);
-        v.push(0);
-        v.push(49);
-        v.push(22);
-        let mut k: usize = 0;
-        while k < 48 {
-            v.push(w[k]);
-            k += 1;
-        }
-        v
-    };
-    assert!(frame49.len() == 53);
-    let fp = match msg_parse_hashes(frame49.as_slice(), 53) {
-        None => {
-            assert!(false);
-            (rq(0, 0, 1, 0), Vec::new())
-        }
-        Some(x) => x,
-    };
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn header_only_hashes_frame_parses_empty() {
+    let fp = parse_framed_ok(hashes_frame(empty_write().as_slice(), &zeros(0)).as_slice());
     assert!(fp.1.len() == 0);
-    // The builder asymmetry the traps demand: payload level takes `None`, framed level refuses it at
-    // `if (!hashes) return 0;` (src/core/ntx_hash_msg.c:147) -- and an empty *buffer* is refused while
-    // `hdr.length` is 4 (src/core/ntx_hash_msg.c:139), the 4 base hashes being missing.
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn framed_build_refuses_null_blob_at_length_4() {
+    // The framed level refuses the C's NULL pointer even at count 0, src/core/ntx_hash_msg.c:147, "if (!hashes) return 0;",
+    // "    if (!hashes) return 0;" -- the asymmetry against the payload level above (trap 4).
     assert!(is_none_v(msg_build_hashes(&rq(0, 0, 4, 0), None, 300)));
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn framed_build_refuses_empty_buffer_at_length_4() {
+    // A real empty buffer under `hdr.length` 4 fails the coverage test at src/core/ntx_hash_msg.c:139, "if (hashes_nbytes / 32 < (size_t)hdr->length) return 0;"
+    // -- the 4 base hashes are missing.
     assert!(is_none_v(msg_build_hashes(&rq(0, 0, 4, 0), Some(zeros(0)), 300)));
-    // At `hdr.length == 0` the C's :139 test passes 0/32 >= 0, and only the NULL of :147 refuses --
-    // so a real empty buffer builds. Parse never consults `hdr.length` either way (trap 3).
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn framed_build_takes_empty_buffer_at_length_0() {
+    // At `hdr.length == 0` the coverage test passes 0/32 >= 0 and only the NULL of :147 refuses.
+    // Parse never consults `hdr.length` either way (trap 3).
     assert!(!is_none_v(msg_build_hashes(&rq(0, 0, 0, 0), Some(zeros(0)), 300)));
-    // And parse accepts a 64-byte blob under a length-4 header though build refuses it: the deliberate
-    // parser/builder asymmetry, exercised separately exactly as test/t_hash_msg.c does.
-    let sh = {
-        let mut v: Vec<u8> = Vec::new();
-        v.push(0);
-        v.push(0);
-        v.push(1);
-        v.push(113);
-        v.push(22);
-        let mut k: usize = 0;
-        while k < 48 {
-            v.push(BIN_LEAF[5 + k]);
-            k += 1;
-        }
-        let mut j: usize = 0;
-        while j < 64 {
-            v.push(0);
-            j += 1;
-        }
-        v
-    };
-    assert!(sh.len() == 117);
-    let sp = match msg_parse_hashes(sh.as_slice(), 117) {
-        None => {
-            assert!(false);
-            (rq(0, 0, 1, 0), Vec::new())
-        }
-        Some(x) => x,
-    };
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn short_blob_parses_under_length_4_header() {
+    // Trap 3's parser side: 64 bytes under a length-4 header parse -- the prefix (49 + 64 = 113) is
+    // computed by `hashes_frame`, the very lie this fixture once told is what killed the first run.
+    let sp = parse_framed_ok(hashes_frame(tail(BIN_LEAF, 5).as_slice(), &zeros(64)).as_slice());
     assert!(sp.1.len() == 64 && sp.0.length == 4);
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn framed_build_refuses_short_blob_at_length_4() {
+    // The builder side of the deliberate parse/build asymmetry, exercised separately exactly as
+    // test/t_hash_msg.c does.
     assert!(is_none_v(msg_build_hashes(&rq(0, 0, 4, 0), Some(zeros(64)), 300)));
-    // Our extra `MAX_BLOB` guard, total and falsifiable: one past the bound answers 0 (where a `requires`
-    // would have left the call stuck), and the builder refuses the same blob. The C refuses its only
-    // caller's version of it at src/core/ntx_hash_msg.c:149, "    if (pln > (size_t)UINT32_MAX - 1) return 0;".
+}
+
+#[test]
+#[unconfined]
+#[unconfined]
+fn payload_len_one_past_the_bound_is_zero() {
+    // Our extra `MAX_BLOB` bound, total: one past it answers 0 (where a `requires` would have left
+    // the call stuck). The C refuses its only caller's version at src/core/ntx_hash_msg.c:149, "if (pln > (size_t)UINT32_MAX - 1) return 0;".
+    // The builder's refusal of the same blob is contract-side only: `Some(zeros(4294967296))` would
+    // ask the harness for a four-gigabyte allocation, so the `accept_build_hashes` clause and the
+    // guard-falsification build -- not a KAT -- are its evidence.
     assert!(hashes_payload_len(&rq(0, 0, 0, 0), 4294967296) == 0);
-    assert!(is_none_v(msg_build_hashes(&rq(0, 0, 0, 0), Some(zeros(4294967296)), 300)));
 }
 
 #[test]
@@ -581,8 +644,8 @@ fn empty_blob_is_framing_legal_payload_and_null_refused_framed() {
 #[unconfined]
 fn constraints_matrix() {
     // length in {0,1,2,3,512,513,2^31,2^32-1} x index in {0, length, length+1}, plus the C table of
-    // test/t_hash_msg.c:303-313. No `length <= 512` anywhere: its row `length-above-512-should-not-enforced`,
-    // test/t_hash_msg.c:311, must be true.
+    // test/t_hash_msg.c:303-313, "ntx_hash_req r = { {0}, 0, 0, 0, 0 }; struct { uint32_t index, length; int want; const char *name; } cases[] = { {0, 0, 0,". No `length <= 512` anywhere: its row `length-above-512-should-not-enforced`,
+    // test/t_hash_msg.c:311, "constraints:length-above-512-should-not-enforced", must be true.
     assert!(!constraints_ok(&rq(0, 0, 0, 0)));
     assert!(!constraints_ok(&rq(0, 0, 1, 0)));
     assert!(constraints_ok(&rq(0, 0, 2, 0)));
@@ -617,8 +680,8 @@ fn constraints_matrix() {
 #[unconfined]
 fn payload_len_rows() {
     // `ntx_hash_msg_hashes_payload_len` at a length-4 header: the sidecar's 192 -> 240,
-    // `neg:hashes-payload-len-short-bases` (test/t_hash_msg.c:286) 64 -> 0, and the other refusals of
-    // src/core/ntx_hash_msg.c:138-139.
+    // `neg:hashes-payload-len-short-bases` (test/t_hash_msg.c:286, "ntx_hash_msg_hashes_payload_len(&hdr, 64) == 0);") 64 -> 0, and the other refusals of
+    // src/core/ntx_hash_msg.c:138-139, "size_t ntx_hash_msg_hashes_payload_len(const ntx_hash_req *hdr, size_t hashes_nbytes) { if (!hdr || hashes_nbytes % 32) return 0; if (hashes_nbytes / 32 < (size_t)hdr->length) return 0; return NTX_HASH_REQ_PAYLOAD + hashes_nbytes;".
     let h = rq(0, 0, 4, 0);
     assert!(hashes_payload_len(&h, 192) == 240);
     assert!(hashes_payload_len(&h, 128) == 176);
@@ -640,7 +703,7 @@ fn payload_len_rows() {
 #[unconfined]
 fn write_caps_and_misalignment() {
     // The cap refusals: `req_write` under 48 (`:39`), `hashes_write` under 48 + nb (`:61`), and the
-    // blob that is not a multiple of 32 (`neg:hashes-write-not-multiple-32`, test/t_hash_msg.c:278).
+    // blob that is not a multiple of 32 (`neg:hashes-write-not-multiple-32`, test/t_hash_msg.c:278, "ntx_hash_hashes_write(badpl, sizeof badpl, &hdr, h, 33) == 0);").
     let r = rq(0, 0, 2, 0);
     assert!(is_none_v(req_write(&r, 47)));
     assert!(!is_none_v(req_write(&r, 48)));
@@ -649,6 +712,6 @@ fn write_caps_and_misalignment() {
     assert!(!is_none_v(hashes_write(&r, Some(zeros(32)), 80)));
     assert!(is_none_v(hashes_write(&r, None, 47)));
     assert!(!is_none_v(hashes_write(&r, None, 48)));
-    // `neg:build-hashes-not-multiple-32`, test/t_hash_msg.c:280.
+    // `neg:build-hashes-not-multiple-32`, test/t_hash_msg.c:280, "ntx_hash_msg_build_hashes(badpl, sizeof badpl, &hdr, h, 33) == 0);".
     assert!(is_none_v(msg_build_hashes(&r, Some(zeros(33)), 300)));
 }
