@@ -21,6 +21,9 @@ from RattleGenerated.Prelude use ThisTarget
 from RattleGenerated.Prelude use Bool, List, ℕ, [], true, length, max, ◌+◌, ◌*◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌,
     ◌≤◌, ◌≡◌, ◌∷◌
 from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ◌^◌
+from native.Bits use two-pow-pos
+from native.Nat use one-le-pow
 from native.Nat use div-mul-le_self, le_refl, le_trans, mul_assoc, mul_comm, pow-suc
 from native.List use
     get_elem?-eq-get_or, get_or-append, get_or-append_right, get_or-replicate, length-append, lengths,
@@ -166,12 +169,37 @@ div2-pow2-suc-le v r x h =
   let step : (v / 2) * pow2 (suc r) ≡ (v / 2) * 2 * pow2 r = grind (pow-suc 2 r, mul_assoc) in
   grind (half, step, h, mul_comm, le_refl, le_trans)
 
+-- The counter's bound, for the fragment `tests-t_log2-loop-v-preserved` actually fails on: with the
+-- product kept in range, `2 ^ r` is in range, and `r ≤ 2 ^ r` pushes that down to `r ≤ x`. Stated in
+-- `2 ^`, not `pow2`, because that is the term the refusal named -- "It did not look into
+-- `known.loop-v.v * 2 ^ known.loop-v.r`" -- and `pow2` on the row's `unfolding` line becomes exactly
+-- that. The halving loop it bounds is src/core/ntx_merkle.c:13, "while (x > 1) {" and
+-- src/core/ntx_merkle.c:14, "x >>= 1;". Both cases are `omega` once `2 ≤ 2 ^ suc k` (`pow-suc`,
+-- `two-pow-pos`) and `n ≤ 2 ^ n` (`le-pow2`, its own induction, the one `grind` will not do) are in
+-- reach, and `max` on a literal or a `suc` is arithmetic `omega` decides.
+pub le-pow2 : (n : ℕ) → n ≤ pow2 n
+le-pow2 zero = omega
+le-pow2 (suc m) = grind (le-pow2 m, pow-suc, one-le-pow, lengths, two-pow-pos)
+
+pub two-pow-le-implies-le : (r x : ℕ) → 2 ^ r ≤ max 1 x → r ≤ x
+two-pow-le-implies-le zero x h = omega
+two-pow-le-implies-le (suc k) zero h =
+  let g : 2 ≤ 2 ^ suc k = grind (pow-suc 2 k, two-pow-pos k) in
+  let m : max 1 zero ≡ 1 = omega in
+  omega (g, h, m)
+two-pow-le-implies-le (suc k) (suc y) h =
+  let m : max 1 (suc y) ≡ suc y = omega in
+  omega (le-pow2 (suc k), m, h)
+
 -- `t_log2`'s step: `v` came down by a halving and `r` went up by one, both under `x` -- the guard above
 -- the loop has said `x ≤ MAX_FILE`, which is the range the overflow check on `r += 1` reads.
 pub tests-t_log2-loop-v-preserved {𝓁} : tests-t_log2-loop-v-preserved-goal {𝓁}
 unfolding pow2
 tests-t_log2-loop-v-preserved known =
-  grind (known, known.loop-v.invariant, pow-suc, div2-pow2-suc-le)
+  -- `div2-pow2-suc-le` was used and the goal's failure moved off the product onto the counter ("the
+  -- goal fails, where it asks for `known.r.result ≤ known.args.x`"), so the counter's bound is what
+  -- this row was short of; unapplied, same reason as `pad_pow2-of-eq` above.
+  grind (known, known.loop-v.invariant, pow-suc, div2-pow2-suc-le, two-pow-le-implies-le)
 
 -- The two copy helpers' own loop obligations: `v` starts empty, stays at or under the literal 32 it copies
 -- to, and its index is inside the hash the guard above it has just measured. These are the checker's bounds

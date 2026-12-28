@@ -320,6 +320,16 @@ pad_pow2-idem ls =
     omega (next_pow2-idem (length ls)) in
   grind (z, length-pad_pow2, length-append, length-replicate, append-nil, lengths)
 
+-- The one step `pad_pow2-idem` cannot take on its own, and the reason `verify-loop-j-init` is still
+-- open with it listed: the loop's `padded` is not syntactically a `pad_pow2`, it is a variable the
+-- initialiser made *equal* to one, so idempotence has to be rewritten along that equality first. The
+-- initialiser is `let mut padded = pad_pow2(level);` (`src/lib.rt`, the loop `verify`'s fuel runs over)
+-- and the ceiling it applies is src/core/ntx_merkle.c:42, "size_t p = ntx_next_pow2(n_leaf > 0 ? n_leaf : 1);", which the
+-- zero fill at src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);" leaves alone once a
+-- level is already at `p`.
+pub pad_pow2-of-eq : (p level : List (List ℕ)) → p ≡ pad_pow2 level → pad_pow2 p ≡ p
+pad_pow2-of-eq p level h = grind (h, pad_pow2-idem level)
+
 -- The empty buffer's single zero leaf: `ntx_next_pow2(n_leaf > 0 ? n_leaf : 1)`
 -- (src/core/ntx_merkle.c:42, "size_t p = ntx_next_pow2(n_leaf > 0 ? n_leaf : 1);") with `p = 1` at :21, which is also why
 -- `ntx_merkle_root_from_file_buf`'s `n == 0` branch (:58-60) answers the 32 zero bytes instead of
@@ -1181,8 +1191,13 @@ root_from_layer-returns-clause-some known =
 pub verify-loop-j-init {𝓁} : verify-loop-j-init-goal {𝓁}
 unfolding path_ok_first fold_levels pad_pow2 pad_to next_pow2 replicate
 verify-loop-j-init known =
+  -- `pad_pow2-idem` alone left the refusal untouched ("It did not look into `pad_pow2
+  -- known.pad_pow2-padded.result`", the same two terms as without it), because the initialiser's
+  -- equality is a hypothesis, not a redex. `pad_pow2-of-eq` is that step with the equality handed to
+  -- it; listed unapplied so `grind` picks the instance out of `known` -- if it says it did not use
+  -- this, the instance has to be named, which is the measurement to come back with.
   grind (known, fold_levels-zero known.pad_pow2-padded.result,
-    pad_pow2-idem known.pad_pow2-padded.result, lengths)
+    pad_pow2-idem known.pad_pow2-padded.result, pad_pow2-of-eq, lengths)
 
 -- The inclusion walk's step: `fold_levels (suc j) ≡ halves (fold_levels j)` (`halves-fold_levels`),
 -- `ix / 2` is the index in the level above (`div-pow2-halve`), and the proof hash just read is the
