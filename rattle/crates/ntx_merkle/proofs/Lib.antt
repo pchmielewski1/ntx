@@ -14,7 +14,7 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use
     take_next
 from std.List use zip_with
 from Prim.Native.Nat use bit_and
-from native.Bits use bit_and-div-two-pow
+from native.Bits use bit_and-div-two-pow, two-pow-pos, two-pow-le-two-pow
 from native.List use
     drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or,
     get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-take, length-append,
@@ -281,6 +281,44 @@ length-pad_to n ls = grind (pad_to, length-append, length-replicate, lengths)
 pub length-pad_pow2 : (ls : List (List ℕ)) → length (pad_pow2 ls) ≡ next_pow2 (length ls)
 length-pad_pow2 ls =
   grind (pad_pow2, length-pad_to, le-next_pow2, max-eq_left, lengths)
+
+-- The four facts the padding of an already-padded level needs, each proved over plain variables in the
+-- shape `verify-loop-j-init` has the goal: its invariant's first conjunct says the loop's level is
+-- `fold_levels now.j (pad_pow2 now.padded-initial)`, and the initialiser hands that `padded-initial` to
+-- `pad_pow2` again, so the start of the loop is the statement that padding is idempotent. `grind` does no
+-- induction, so the induction is here and the row gets a fact.
+
+-- `ntx_log2` of one less than a power of two: `2 ^ suc e - 1` still halves `e` times, which is the
+-- C's own halving at src/core/ntx_merkle.c:13, "while (x > 1) {" run over `2 ^ suc e - 1`.
+pub log2-pow2-sub-one : (e : ℕ) → log2 (pow2 (suc e) - 1) ≡ e
+log2-pow2-sub-one e =
+  grind (log2-unique (log2 (pow2 (suc e) - 1)) e (pow2 (suc e) - 1), log2-bounds (pow2 (suc e) - 1),
+    pow-suc 2 e, pow2-ge-one e, le_refl, lt_of_le_of_lt, two-pow-pos, two-pow-le-two-pow)
+
+-- `ntx_next_pow2` of a number that already is a power of two answers it: the C's loop never turns,
+-- src/core/ntx_merkle.c:22, "while (p < n) p <<= 1;"
+pub next_pow2-of-pow2 : (k : ℕ) → next_pow2 (pow2 k) ≡ pow2 k
+next_pow2-of-pow2 zero = grind (pow2, lengths)
+next_pow2-of-pow2 (suc e) =
+  let lt : 2 ≤ pow2 (suc e) = grind (pow-suc 2 e, pow2-ge-one e) in
+  let lf : leb (pow2 (suc e)) 1 ≡ false = grind (lt) in
+  grind (lf, log2-pow2-sub-one e, pow-suc 2 e, pow2)
+
+pub next_pow2-idem : (n : ℕ) → next_pow2 (next_pow2 n) ≡ next_pow2 n
+next_pow2-idem n =
+  let k : ℕ = cond (leb n 1) zero (suc (log2 (n - 1))) in
+  let e : next_pow2 n ≡ pow2 k = refl in
+  grind (e, next_pow2, next_pow2-of-pow2 k, le_refl)
+
+-- Padding a level that is already padded to a power of two adds nothing. `verify`'s loop starts from
+-- `pad_pow2` of a list `pad_pow2` built, and the loop's invariant has to survive that: the ceiling is
+-- src/core/ntx_merkle.c:42, "size_t p = ntx_next_pow2(n_leaf > 0 ? n_leaf : 1);" and the fill that follows it is
+-- src/core/ntx_merkle.c:51, "for (size_t i = n_leaf; i < p; i++) memset(lev + i * 32, 0, 32);", which adds nothing to a level already at `p`.
+pub pad_pow2-idem : (ls : List (List ℕ)) → pad_pow2 (pad_pow2 ls) ≡ pad_pow2 ls
+pad_pow2-idem ls =
+  let z : next_pow2 (next_pow2 (length ls)) - next_pow2 (length ls) ≡ 0 =
+    omega (next_pow2-idem (length ls)) in
+  grind (z, length-pad_pow2, length-append, length-replicate, append-nil, lengths)
 
 -- The empty buffer's single zero leaf: `ntx_next_pow2(n_leaf > 0 ? n_leaf : 1)`
 -- (src/core/ntx_merkle.c:42, "size_t p = ntx_next_pow2(n_leaf > 0 ? n_leaf : 1);") with `p = 1` at :21, which is also why
@@ -1143,7 +1181,8 @@ root_from_layer-returns-clause-some known =
 pub verify-loop-j-init {𝓁} : verify-loop-j-init-goal {𝓁}
 unfolding path_ok_first fold_levels pad_pow2 pad_to next_pow2 replicate
 verify-loop-j-init known =
-  grind (known, fold_levels-zero known.pad_pow2-padded.result, lengths)
+  grind (known, fold_levels-zero known.pad_pow2-padded.result,
+    pad_pow2-idem known.pad_pow2-padded.result, lengths)
 
 -- The inclusion walk's step: `fold_levels (suc j) ≡ halves (fold_levels j)` (`halves-fold_levels`),
 -- `ix / 2` is the index in the level above (`div-pow2-halve`), and the proof hash just read is the

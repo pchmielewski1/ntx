@@ -18,11 +18,17 @@
 -- `crates/ntx_torrent_meta/proofs/ForTests.antt`; the loops' invariants are in
 -- `proofs/Invariants/ForTests/Tests.antt`.
 from RattleGenerated.Prelude use ThisTarget
-from RattleGenerated.Prelude use Bool, List, ℕ, [], true, length, ◌+◌, ◌*◌, ◌++◌, ◌≤◌, ◌≡◌, ◌∷◌
+from RattleGenerated.Prelude use Bool, List, ℕ, [], true, length, max, ◌+◌, ◌*◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌,
+    ◌≤◌, ◌≡◌, ◌∷◌
 from Prim.Native.Nat use suc, zero
-from native.Nat use le_refl, le_trans, pow-suc
+from native.Nat use div-mul-le_self, le_refl, le_trans, mul_assoc, mul_comm, pow-suc
 from native.List use
-    get_elem?-eq-get_or, get_or-append, get_or-replicate, length-append, lengths, replicate
+    get_elem?-eq-get_or, get_or-append, get_or-append_right, get_or-replicate, length-append, lengths,
+    replicate
+-- `◌<◌` is in the Prelude list above because `hashes32-snoc`'s index split is a `⊎` over
+-- `i < length ls`; measured, the row's first build said `error: `<` is not in scope` at the
+-- `let d`. `inl`/`inr`/`⊎` come from `std.Logic`, the way `proofs/Lib.antt`'s probe route does.
+from std.Logic use inl, inr, ◌⊎◌
 from Rattle.ntx_merkle.specs use hashes32, pow2, zeros32
 from native.List use get_or
 mod ForTests ⦃this_target : ThisTarget⦄ where
@@ -128,7 +134,12 @@ row_of_cons x ls hx h (suc j) lt = grind (h j (omega (lengths, lt)), get_elem?-e
 pub hashes32-snoc : (ls : List (List ℕ)) → (x : List ℕ) → length x ≡ 32 → hashes32 ls →
     hashes32 (ls ++ [ x ])
 unfolding hashes32
-hashes32-snoc ls x hx h i lt = grind (h, hx, get_or-append, lengths, lt)
+hashes32-snoc ls x hx h i lt =
+  let d : (i < length ls) ⊎ (length ls ≤ i) = omega in
+  elim d
+    [ inl below ↦ grind (h i below, get_or-append ls (x ∷ []) zeros32 i below, lengths)
+    | inr above ↦
+        grind (hx, get_or-append_right ls (x ∷ []) zeros32 i above, lt, lengths, get_or) ]
 
 -- The two helpers' own returns: what the push loops built is 32 bytes a hash, which is the loop
 -- invariant's `hashes32 now.out` together with the copy's stop at the literal.
@@ -144,12 +155,23 @@ tests-one_hash_layer-returns known =
   grind (known, row_of_cons, hashes32, zeros32, get_or, get_elem?-eq-get_or, get_or-replicate,
     replicate, lengths)
 
+-- The halving step, over plain variables: `v` halved as `r` went up, so the product `v * pow2 r` is the
+-- one the invariant has under `max 1 x` and the product the next turn has is `(v / 2) * pow2 (suc r)`,
+-- which costs no more because `v / 2 * 2 ≤ v` (`div-mul-le_self`) and `pow2 (suc r) ≡ 2 * pow2 r`
+-- (`pow-suc`). This is the term the refusal named -- `known.v.result * 2 ^ known.r.result` -- stated as
+-- a fact of its own so the row has one thing to look into.
+pub div2-pow2-suc-le : (v r x : ℕ) → v * pow2 r ≤ max 1 x → (v / 2) * pow2 (suc r) ≤ max 1 x
+div2-pow2-suc-le v r x h =
+  let half : v / 2 * 2 ≤ v = div-mul-le_self v 2 in
+  let step : (v / 2) * pow2 (suc r) ≡ (v / 2) * 2 * pow2 r = grind (pow-suc 2 r, mul_assoc) in
+  grind (half, step, h, mul_comm, le_refl, le_trans)
+
 -- `t_log2`'s step: `v` came down by a halving and `r` went up by one, both under `x` -- the guard above
 -- the loop has said `x ≤ MAX_FILE`, which is the range the overflow check on `r += 1` reads.
 pub tests-t_log2-loop-v-preserved {𝓁} : tests-t_log2-loop-v-preserved-goal {𝓁}
 unfolding pow2
 tests-t_log2-loop-v-preserved known =
-  grind (known, known.loop-v.invariant, pow-suc)
+  grind (known, known.loop-v.invariant, pow-suc, div2-pow2-suc-le)
 
 -- The two copy helpers' own loop obligations: `v` starts empty, stays at or under the literal 32 it copies
 -- to, and its index is inside the hash the guard above it has just measured. These are the checker's bounds
