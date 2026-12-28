@@ -2,6 +2,7 @@
  "crates/ntx_bencode": 91,
  "crates/ntx_bits": 10,
  "crates/ntx_btmsg": 0,
+ "crates/ntx_dht_wire": 0,
  "crates/ntx_hash_msg": 0,
  "crates/ntx_hkdf": 29,
  "crates/ntx_hmac": 6,
