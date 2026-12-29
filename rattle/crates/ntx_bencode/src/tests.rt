@@ -75,7 +75,7 @@ fn encoding_decodes_back_to_the_same_bytes() {
 /// Every key a row's dictionary has, `ntx_be_dict_get` was asked about and answered, and the answer is
 /// in the row: `dict_get` owes the same value, which that value's encoding pins. A dictionary with a
 /// key twice is BEP 3's silence, and the answer is the first entry with that key -- the same one
-/// `ntx_be_dict_get` (src/proto/ntx_bencode.c:276) walks to. And a key no dictionary has is `None`,
+/// `ntx_be_dict_get` (src/proto/ntx_bencode.c:279-281, "for (size_t i = 0; i < d->nd; i++) { const ntx_be *k = d->k[i]; if (k->t == NTX_BE_STR && k->sn == klen && memcmp(k->sp, key, klen) == 0) return d->v[i];") walks to. And a key no dictionary has is `None`,
 /// never the empty string.
 #[test]
 fn dict_get_finds_what_the_c_found() {

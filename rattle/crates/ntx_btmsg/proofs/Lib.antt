@@ -519,7 +519,10 @@ bitfield_get-returns-clause-zero known =
 -- (payload_of m)) ≡ true`, `is_complete (encode_of m)` under `1 + length (payload_of m) ≤ msg_max`,
 -- `typ (encode_of m) ≡ opcode_of m` and `consumed (encode_of m) ≡ length (encode_of m)`, all thirteen
 -- `Msg` cases at once. They are inductions, and the toolchain says so:
--- `ntx_torrent_meta/proofs/Lib.antt:2664, "here means the tactic does no induction, and the fix is cases plus a"`. Each needs thirteen
+-- `ntx_torrent_meta/proofs/Lib.antt`, the note on the thirteen-row `rows_go`/`rows_eqb` family:
+-- "here means the tactic does no induction, and the fix is cases plus a". The line number is left out
+-- on purpose -- that file grows as obligations close, and a number here would be a lie a job later.
+-- Each needs thirteen
 -- equational clauses, one per constructor, and none of them is an obligation the checker prints. They are
 -- left unwritten rather than written blind, because a wrong declaration costs
 -- a verdict build and buys nothing the contracts do not already say — the same claims are in `src/lib.rt`'s

@@ -81,7 +81,7 @@ all_digits = record {
 }
 
 -- `acc` is the number the part already walked spells: the same recurrence as the C's
--- `v = v * 10 + (buf[at++] - '0')` (src/proto/ntx_bencode.c:72), stopped at the same place. The third
+-- `v = v * 10 + (buf[at++] - '0')` (src/proto/ntx_bencode.c:84, "v = v * 10 + (int64_t)(d - '0');"), stopped at the same place. The third
 -- conjunct is that number's size, which the walk alone gets it: the run so far is at most `max_digits`
 -- characters, so `acc` is below `10 ^ max_digits` and the next `acc * 10` still fits a machine word.
 abbrev pub number {𝓁} : number-given {𝓁, _}
@@ -109,15 +109,15 @@ push_bytes = record {
 -- depend on where the walk is. A refusal is therefore a refusal of the parse, not of a budget.
 --
 -- Two bounds this record used to carry are gone, and both for the same reason: the code does not have them.
--- `1 ≤ now.left` asked for a fuel the loop never promises. The only fuel test is `src/lib.rt:231`'s
+-- `1 ≤ now.left` asked for a fuel the loop never promises. The only fuel test is `src/lib.rt:231, "if fuel == 0 {"`'s
 -- `if fuel == 0`, so `fuel = 1` reaches the loop with `left = 0`; `while left > 0` then runs no iteration and
--- the fall-through at `src/lib.rt:391` answers None, which is benign and is what `specs.ploop zero` does too.
--- The C has nothing to compare with: its container loop is `for (;;)` (src/proto/ntx_bencode.c:159) bounded
+-- the fall-through at `src/lib.rt:396, "return None;"` answers None, which is benign and is what `specs.ploop zero` does too.
+-- The C has nothing to compare with: its container loop is `for (;;)` (src/proto/ntx_bencode.c:159, "for (;;) {") bounded
 -- only by `p->pos >= p->n` (:160), with no unit budget at all. `now.used ≤ now.nodes_left` asked for a
--- budget the loop hands out too generously to hold: `used` is tested at the top (`src/lib.rt:347`) but each
--- sibling is called with the caller's whole `nodes_left` (`src/lib.rt:364`, `:381`), so between a push and
+-- budget the loop hands out too generously to hold: `used` is tested at the top (`src/lib.rt:352, "if nodes_left < used {"`) but each
+-- sibling is called with the caller's whole `nodes_left` (`src/lib.rt:369, "scan(b, at, depth + 1, max_depth, left - 1, nodes_left)"`, `src/lib.rt:386, "scan(b, after_first, depth + 1, max_depth, left - 1, nodes_left)"`), so between a push and
 -- the next test `used` may pass it. The C caps no nodes either -- `max_size`'s only use is a declared string
--- length (src/proto/ntx_bencode.c:131) and the `calloc` at :39 is uncapped -- so there is no budget to be
+-- length (src/proto/ntx_bencode.c:131, "if (len > p->max_size) {") and the `calloc` at src/proto/ntx_bencode.c:39, "ntx_be *node = calloc(1, sizeof *node);" is uncapped -- so there is no budget to be
 -- faithful to. The refusals do not lose anything: `now.used ≡ nodes_of_build …` below is the true statement
 -- about `used`, and it is what the loop's own test at :347 compares against `nodes_left`.
 --
@@ -125,35 +125,35 @@ push_bytes = record {
 -- fact about the bytes, not about a budget: every node `used` counts stands on at least one byte of the
 -- buffer the walk has crossed, the container's opener itself included. A sibling's node count is at most the
 -- span it was read from (`specs.count_nodes` under `specs.pval`, and the C matches it by advancing `p->pos`
--- by exactly what it parsed -- src/proto/ntx_bencode.c:159 with the sibling parsers advancing the position),
+-- by exactly what it parsed -- src/proto/ntx_bencode.c:158-170, "p->pos++; for (;;) { if (p->err || p->pos >= p->n) { be_free_all(node); p->err = 1; return NULL; } uint8_t nc = p->buf[p->pos]; if (nc == 'e') { p->pos++; break; } ntx_be *child = be_val(p, depth + 1);" with the sibling parsers advancing the position),
 -- and a dict's pair costs two bytes at least -- its key's count and colon -- for the one node it adds.
 --
 -- The two `get_elem?` conjuncts, the one over `now.items` and the one over `now.entries`, are the depth
--- account, and they are there for one obligation: the container arm's `Some` clause at src/lib.rt:353-359,
+-- account, and they are there for one obligation: the container arm's `Some` clause at src/lib.rt:358-364, "if marker == E { let built = if c == L { Value::List(items) } else { Value::Dict(entries) }; return Some((built, at + 1, used));",
 -- whose value is one container *deeper* than the siblings the loop holds. They bound the siblings rather than
 -- the value the run would build, because at the loop's first state that value is the empty container, which
--- `specs.count_depth` counts as one (specs/Lib.antt:395) and the arm only tested `max_depth > depth` -- the
+-- `specs.count_depth` counts as one (specs/Lib.antt:395, "count_depth (VList xs) = suc (items_depth xs)") and the arm only tested `max_depth > depth` -- the
 -- built value's depth follows from these plus `count_depth-List-le`. They read the accumulators as the code
 -- holds them, oldest first, because that is the order `Value::List` and `Value::Dict` put in the value
 -- (`specs.count_depth`'s maximum does not care which way round they are). Each sibling came out of a
--- recursive `scan` at `depth + 1` -- the `requires { depth ≤ max_depth }` at src/lib.rt:205 is what makes
+-- recursive `scan` at `depth + 1` -- the `requires { depth ≤ max_depth }` at src/lib.rt:205, "requires { depth ≤ max_depth }" is what makes
 -- that call legal, and its contract answers `depth + 1 + count_depth v ≤ max_depth` -- but at the terminator
 -- the siblings are only reachable through this record, so that is the one place the bound can be carried.
 -- `specs.count_depth` of what the loop builds is `suc` of the run's `items_depth`/`entries_depth`
--- (specs/Lib.antt:392-405), a maximum, so an element's depth is inside the run's and the two conjuncts are
--- the same claim read at the two accumulators. `src/lib.rt:335`'s `if max_depth <= depth` is what makes the
+-- (specs/Lib.antt:395-396, "count_depth (VList xs) = suc (items_depth xs) count_depth (Dict xs) = suc (entries_depth xs)", and specs/Lib.antt:400, "items_depth (Value-list-cons x rest) = max (count_depth x) (items_depth rest)"), a maximum, so an element's depth is inside the run's and the two conjuncts are
+-- the same claim read at the two accumulators. `src/lib.rt:340, "if max_depth <= depth {"` is what makes the
 -- empty run satisfy them at the start.
 --
 -- The conjunct `now.left + (length now.items + length now.entries) ≡ now.fuel - 1` is the loop's budget told
 -- as a count: one unit for the container, then one per trip, so what is left is the caller's fuel less the
--- siblings already read (`src/lib.rt:338` starts it at `fuel - 1`, and `src/lib.rt:372`, `:388` give one up
--- per trip, each trip pushing exactly one sibling). It is what turns `specs.count_units`'s charge for the
+-- siblings already read (`src/lib.rt:343, "let mut left = fuel - 1;"` starts it at `fuel - 1`, and `src/lib.rt:377, "left -= 1;"`, `src/lib.rt:393, "left -= 1;"` give one
+-- up per trip, each trip pushing exactly one sibling). It is what turns `specs.count_units`'s charge for the
 -- trips in front of a sibling into the bound that sibling's own call was given, and so into the only shape in
 -- which a sibling's refusal says anything about the whole container.
 --
 -- The last two, `now.c ≡ 0x6c → length now.entries ≡ 0` and its `now.c ≡ 0x64 → length now.items ≡ 0` twin,
--- say a run is on one path or the other: `src/lib.rt:368`'s `if c == L` pushes items and `continue`s,
--- `src/lib.rt:385` pushes entries, and nothing else ever pushes, so the other accumulator is the one
+-- say a run is on one path or the other: `src/lib.rt:373-378, "if c == L { items.push(first); at = after_first; used += m1; left -= 1; continue;"` pushes items and continues,
+-- `src/lib.rt:390, "entries.push((name, value));"` pushes entries, and nothing else ever pushes, so the other accumulator is the one
 -- `Vec::new()` made. It matters because `specs.count_units` of a list charges *every* sibling: the walk's
 -- budget is the caller's fuel less the trips made, and a trip that was never made cannot be charged against a
 -- sibling that was.
@@ -212,7 +212,7 @@ push_all = record {
 }
 
 -- The same over entries: count, colon, key bytes, value -- the four pieces of one `encode_entries` step, in
--- the order the C writes them (src/proto/ntx_bencode.c:361) except for its sort. `key` and `part` are the
+-- the order the C writes them (src/proto/ntx_bencode.c:361-364, "for (size_t i = 0; i < nd; i++) { be_encode_val(w, b->k[idx[i]]); be_encode_val(w, b->v[idx[i]]); }") except for its sort. `key` and `part` are the
 -- code's own borrow and local, so the invariant names the entry by position instead: `key_at` and
 -- `value_at` say the same thing in the spec's vocabulary, which is the one the answer is written in.
 abbrev pub push_entries {𝓁} : push_entries-given {𝓁, _}
@@ -284,7 +284,7 @@ dict_sorted = record {
 }
 
 -- The size the marked `Drop` is proved total by. `specs.count_nodes` is the right one because it is one
--- more than everything it contains (`specs/Lib.antt:366-383`): `count_nodes (VList xs) ≡ suc (items_nodes
+-- more than everything it contains (`specs/Lib.antt:372-373, "count_nodes (VList xs) = suc (items_nodes xs) count_nodes (Dict xs) = suc (entries_nodes xs)", and specs/Lib.antt:383, "suc (count_nodes value) + entries_nodes rest"`): `count_nodes (VList xs) ≡ suc (items_nodes
 -- xs)` and a dict's pair costs a node for its value on top of the key's, so a child's count is always
 -- below its parent's and the derived destructor walks a strictly falling measure. This is the
 -- `T-impl-Drop-drop-size` the mark asks for (rattle/docs/REFERENCE.md:421, SKILL.md:166), and the checker

@@ -48,9 +48,9 @@ from Rattle.ntx_bencode.types use
 -- a parse failure; `rattle/testdata/bencode.rt` labels the rows like that and records what the C did
 -- with the same bytes. The bound is on the magnitude *with the sign taken into account* --
 -- `min_magnitude` for a run led by `-`, `max_i64` without -- so `i-9223372036854775808e` is `i64::MIN`
--- and does decode while the positive `2^63` does not. The C reaches past INT64_MAX by signed overflow
--- instead (src/proto/ntx_bencode.c:79), which is why `i9223372036854775808e` is a test row, not a
--- comment.
+-- and does decode while the positive `2^63` does not. The C is narrower still, and refuses rather than wraps: its gate runs before every digit (src/proto/ntx_bencode.c:79, "if (v > (INT64_MAX - 9) / 10) {"), so its accumulator never
+-- exceeds 9223372036854775799 and it refuses `i9223372036854775807e` and `i-9223372036854775808e`, which this window
+-- takes. That is why `i9223372036854775808e` is a test row, not a comment.
 --
 -- The budgets, and why they are not arguments to `decodes`. `decodes` is the wire format and mentions no
 -- budget, so `¬ ∃ (v, n). decodes b v n` is a statement about the bytes alone -- which is what makes the
@@ -58,7 +58,7 @@ from Rattle.ntx_bencode.types use
 -- the buffer, and its node count and depth fit the caller's `max_nodes` and `max_depth`, counted on the
 -- value by `count_nodes` and `count_depth` so the caller's limits and the contract's claims are the same
 -- numbers. A `max_depth` of `n` admits a value of depth `n` or less, which is what the C's
--- `if (depth >= p->max_depth)` at src/proto/ntx_bencode.c:152 does, on its `max_depth` field (line 13);
+-- `if (depth >= p->max_depth)` at src/proto/ntx_bencode.c:152, "if (depth >= p->max_depth) {" does, on its `max_depth` field (line 13);
 -- `max_nodes` has no C counterpart at all (the C's other limit, `max_size` at line 14, is tested only
 -- against a declared string length, at line 131), so the rows that refuse on it are contract-sourced.
 --
@@ -166,7 +166,7 @@ limit_of neg = cond neg min_magnitude max_i64
 -- The longest digit run either of the two numbers may have: `max_i64` is 19 digits, and a byte-string
 -- count is held to the same bound so its accumulator cannot overflow -- a longer count could not name
 -- bytes that are there. The code's `MAX_DIGITS` is this number. The C caps an integer's run at 19 too
--- (src/proto/ntx_bencode.c:61) and a string's count at `max_size` instead (line 131).
+-- (src/proto/ntx_bencode.c:61, "if (dlen == 0 || dlen > 19) {") and a string's count at `max_size` instead (line 131).
 abbrev pub max_digits : ℕ
 max_digits = 19
 
@@ -209,8 +209,8 @@ key_of _ = None
 -- The six tests the integer arm makes, spelled out so the code's `if`s and these are the same six. `ds`
 -- is the run, `k` the offset of the `e` within `tail`, `from` the offset the run starts at. The list the
 -- dash search is asked of carries the `i`, so its offsets are the value's own, one more than the tail's,
--- and its window `[suc from, suc k)` is the digit run and nothing past the `e` -- the same span the
--- code's own `if` searches (src/lib.rt:251). It is implied by the second test, which makes every byte of
+-- and its window `[suc from, suc k)` is the digit run and nothing past the `e` -- the same span the code's own `find` searches
+-- (src/lib.rt:261, "if find(b, MINUS, first, end) != None {"). It is implied by the second test, which makes every byte of
 -- that run a digit, and it stays because the code spells the search out.
 abbrev pub int_ok : List ℕ → Bool → ℕ → ℕ → List ℕ → Bool
 int_ok tail neg from k ds =
@@ -455,7 +455,7 @@ entries_of (Dict xs) = entries_view xs
 entries_of _ = []
 
 -- The first entry under `key`. BEP 3 says nothing about duplicates; the C's `ntx_be_dict_get`
--- (src/proto/ntx_bencode.c:276) returns the first it finds, and so does this codec.
+-- (src/proto/ntx_bencode.c:279-281, "for (size_t i = 0; i < d->nd; i++) { const ntx_be *k = d->k[i]; if (k->t == NTX_BE_STR && k->sn == klen && memcmp(k->sp, key, klen) == 0) return d->v[i];") returns the first it finds, and so does this codec.
 abbrev pub lookup : List (List ℕ × Value) → List ℕ → Option Value
 lookup [] _ = None
 lookup ((key , val) ∷ rest) want = cond (list_eq eqb key want) (Some val) (lookup rest want)
@@ -482,7 +482,7 @@ sign_of x = cond (neg_b x) (0x2d ∷ []) []
 -- a list of pairs, and normalising that order is the caller's choice, made by asking `sorted_keys` first.
 -- Hence `decode ∘ encode ≡ id`, up to `encodable`.
 --
--- The C sorts a dict's keys before writing it (src/proto/ntx_bencode.c:344), which is why
+-- The C sorts a dict's keys before writing it (src/proto/ntx_bencode.c:349-355, "int cmp = memcmp(a->sp, c->sp, m); if (cmp == 0) cmp = (a->sn < c->sn) ? -1 : (a->sn > c->sn) ? 1 : 0; if (cmp > 0) { size_t t = idx[i]; idx[i] = idx[j]; idx[j] = t;"), which is why
 -- `d3:bar4:spam3:fooe` comes back out sorted. This codec writes what it was given instead.
 abbrev mutual
   pub encodes : Value → List ℕ

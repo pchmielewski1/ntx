@@ -12,8 +12,8 @@ mod tests;
 /// behaviour, so the shape here is src/proto/ntx_magnet.h's `ntx_magnet` (its `info_hash`, `ih_v2`,
 /// `name`, `trackers`, `webseed` and `alt_source`) in the types total code can own.
 ///
-/// `trackers` is BEP 3's `announce-list` shape and `info_hash_v1` is what src/proto/ntx_magnet.h:7
-/// calls "btih value, or trunc20(ih_v2) only btmh". `Drop` and `Clone` are what let total code build
+/// `trackers` is BEP 3's `announce-list` shape and `info_hash_v1` is what src/proto/ntx_magnet.h:7, "uint8_t info_hash[20]; /* btih value, or trunc20(ih_v2) when only btmh (used for tracker/handshake) */"
+/// . `Drop` and `Clone` are what let total code build
 /// and hand out a value that owns four `Vec`s.
 #[derive(Drop, Clone)]
 pub struct Magnet {
@@ -25,7 +25,7 @@ pub struct Magnet {
 }
 
 /// One parameter: the bytes before its first `=`, and the bytes after it, or `None` when the piece had
-/// no `=` at all (src/proto/ntx_magnet.c:104 `if (eq)`). A tuple rather than a struct so the spec's
+/// no `=` at all (src/proto/ntx_magnet.c:104, "if (eq) {"). A tuple rather than a struct so the spec's
 /// `Param` is the same thing, and `&[(Vec<u8>, Option<Vec<u8>>)]` is the shape `ntx_bencode` already
 /// proves over (`push_entries`).
 ///
@@ -38,7 +38,7 @@ const QUESTION: u8 = 0x3f;
 const SPACE: u8 = 0x20;
 
 /// `0`-`9`, `a`-`f`, `A`-`F` and their value, else `None`. RFC 3986 §2.1's hexadecimal digits, RFC
-/// 4648 §8's case-insensitive base 16. mirrors hexval (src/proto/ntx_magnet.c:6), whose -1 is the
+/// 4648 §8's case-insensitive base 16. mirrors hexval (src/proto/ntx_magnet.c:6, "static int hexval(char c) {"), whose -1 is the
 /// `None` here.
 #[total]
 fn hex_digit(c: u8) -> Option<u8>
@@ -56,8 +56,8 @@ fn hex_digit(c: u8) -> Option<u8>
     None
 }
 
-/// Is `c` one of those digits. mirrors the `hexval(...) >= 0` tests of src/proto/ntx_magnet.c:28, :47,
-/// :78.
+/// Is `c` one of those digits. mirrors the sign tests on `hexval`'s pair at src/proto/ntx_magnet.c:28, "if (hi >= 0 && lo >= 0) {", src/proto/ntx_magnet.c:47, "if (hi < 0 || lo < 0) return -1;" and
+/// src/proto/ntx_magnet.c:78, "if (hi < 0 || lo < 0) return -1;".
 #[total]
 fn is_hex_digit(c: u8) -> bool
     ensures { result ≡ specs.is_hex_digit c }
@@ -65,9 +65,9 @@ fn is_hex_digit(c: u8) -> bool
     hex_digit(c).is_some()
 }
 
-/// RFC 4648 §6 Table 3: `A`-`Z` are 0-25 and `2`-`7` are 26-31, either case, nothing else. mirrors
-/// b32val (src/proto/ntx_magnet.c:13), whose -1 is the `None` here and whose `c - 'a' + 'A'` fold is
-/// the second arm.
+/// RFC 4648 §6 Table 3: `A`-`Z` are 0-25 and `2`-`7` are 26-31, either case, nothing else. mirrors b32val
+/// (src/proto/ntx_magnet.c:13-14, "static int b32val(char c) { if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');"), whose -1 is the `None` here and whose `c - 'a' + 'A'` fold is its first
+/// arm.
 #[total]
 fn b32_digit(c: u8) -> Option<u8>
     ensures { result ≡ specs.b32_digit c }
@@ -84,7 +84,7 @@ fn b32_digit(c: u8) -> Option<u8>
     None
 }
 
-/// Is `c` in Table 3. mirrors the `b32val(s[i]) < 0` refusal of src/proto/ntx_magnet.c:58.
+/// Is `c` in Table 3. mirrors the `b32val(s[i]) < 0` refusal of src/proto/ntx_magnet.c:58, "if (d < 0) return -1;".
 #[total]
 fn is_b32_digit(c: u8) -> bool
     ensures { result ≡ specs.is_b32_digit c }
@@ -93,7 +93,7 @@ fn is_b32_digit(c: u8) -> bool
 }
 
 /// The value a Table 3 character carries; `0` for anything else, which nothing reads because
-/// `base32_32` refuses that character first. mirrors what b32val returns at src/proto/ntx_magnet.c:57.
+/// `base32_32` refuses that character first. mirrors what b32val returns at src/proto/ntx_magnet.c:57, "int d = b32val(s[i]);".
 #[total]
 fn b32_value(c: u8) -> usize
     ensures { result ≡ specs.b32_value_of c }
@@ -110,7 +110,7 @@ fn b32_value(c: u8) -> usize
     0
 }
 
-/// §6's case fold, and the `strncasecmp` of src/proto/ntx_magnet.c:41 and :111: a lower-case letter
+/// §6's case fold, and the `strncasecmp` of src/proto/ntx_magnet.c:41, "if (strncasecmp(v, \"urn:btih:\", 9) == 0) s = v + 9;" and src/proto/ntx_magnet.c:111, "if (strncasecmp(dec, \"urn:btmh:\", 9) == 0) {": a lower-case letter
 /// becomes upper case, anything else is itself.
 #[total]
 fn upcase(c: u8) -> u8
@@ -138,7 +138,7 @@ fn upcase_all(bs: &[u8]) -> Vec<u8>
 }
 
 /// `s` starts with `pre`, either case: the two `urn:` labels and the scheme. mirrors
-/// `strncasecmp(v, "urn:btih:", 9) == 0` (src/proto/ntx_magnet.c:41) and :111, and like those it is
+/// `strncasecmp(v, "urn:btih:", 9) == 0` (src/proto/ntx_magnet.c:41, "if (strncasecmp(v, \"urn:btih:\", 9) == 0) s = v + 9;") and src/proto/ntx_magnet.c:111, "if (strncasecmp(dec, \"urn:btmh:\", 9) == 0) {", and like those it is
 /// satisfied by a longer string that merely begins that way.
 #[total]
 fn starts_ci(bs: &[u8], pre: &[u8]) -> bool
@@ -166,8 +166,8 @@ fn starts_ci(bs: &[u8], pre: &[u8]) -> bool
 /// RFC 3986 §2.1 gives one production for an escape, `pct-encoded = "%" HEXDIG HEXDIG`, and §2.4 says a
 /// percent sign used as data "must be percent-encoded as "%25"", so a `%` in front of a non-digit
 /// encodes nothing. RFC 3986 has no clause for a string that fails a production, so refusing it here is
-/// this crate's reading. It is a divergence from the C: src/proto/ntx_magnet.c:25 takes an escape only
-/// when both digits are digits and otherwise falls through to :34, which copies the three characters
+/// this crate's reading. It is a divergence from the C: src/proto/ntx_magnet.c:25, "if (c == '%' && i + 2 < srclen) {" takes an escape only
+/// when both digits are digits and otherwise falls through to src/proto/ntx_magnet.c:34, "dst[o++] = (c == '+') ? ' ' : c;", which copies the three characters
 /// through. `rattle/testdata/magnet.rt` labels
 /// the rows where the two differ. The escape is taken on exactly the C's condition, `i + 2 < srclen`
 /// with both digits digits, so `%2B` is a literal `+` here as it is there.
@@ -246,7 +246,7 @@ fn hex_pairs(bs: &[u8]) -> Option<Vec<u8>>
 }
 
 /// The 20 octets behind BEP 9's "info-hash hex encoded, for a total of 40 characters". mirrors
-/// parse_xt's 40-character arm (src/proto/ntx_magnet.c:43-51), whose `n == 40` is the length test and
+/// parse_xt's 40-character arm (src/proto/ntx_magnet.c:43-47, "if (n == 40) { for (size_t i = 0; i < 20; i++) { int hi = hexval(s[2 * i]); int lo = hexval(s[2 * i + 1]); if (hi < 0 || lo < 0) return -1;"), whose `n == 40` is the length test and
 /// whose `hi < 0 || lo < 0` is `hex_pairs`.
 #[total]
 pub fn hex40(s: &[u8]) -> Option<[u8; 20]>
@@ -278,7 +278,7 @@ fn is_hex40(s: &[u8]) -> bool
     s.len() == 40 && all_hex(s)
 }
 
-/// Every character a hexadecimal digit. The walk of src/proto/ntx_magnet.c:44, run over the whole
+/// Every character a hexadecimal digit. The walk of src/proto/ntx_magnet.c:44, "for (size_t i = 0; i < 20; i++) {", run over the whole
 /// buffer rather than stopping at the first bad one so the loop's answer is one equation.
 #[total]
 fn all_hex(s: &[u8]) -> bool
@@ -296,7 +296,7 @@ fn all_hex(s: &[u8]) -> bool
 }
 
 /// The 32 octets behind BEP 9's "multihash formatted, hex encoded full infohash", which
-/// docs/protocol.md spells as `1220` then 64 hex digits. mirrors parse_btmh (src/proto/ntx_magnet.c:72):
+/// docs/protocol.md spells as `1220` then 64 hex digits. mirrors parse_btmh (src/proto/ntx_magnet.c:72, "static int parse_btmh(const char *s, uint8_t *out32) {"):
 /// `n != 68 || memcmp(s, "1220", 4)` is the length test and the four literal characters, and its
 /// `memcmp` is why the four are compared case-sensitively below.
 #[total]
@@ -310,7 +310,7 @@ pub fn btmh_1220(s: &[u8]) -> Option<[u8; 32]>
 }
 
 /// The 32 octets after the `1220`, as a buffer. The four prefix characters are tested here, byte for
-/// byte, because src/proto/ntx_magnet.c:74 compares them with `memcmp`, not `strncasecmp`: `122A` is not
+/// byte, because src/proto/ntx_magnet.c:74, "if (n != 68 || memcmp(s, \"1220\", 4) != 0) return -1;" compares them with `memcmp`, not `strncasecmp`: `122A` is not
 /// the SHA-256 multihash code point and both refuse it.
 #[total]
 fn btmh_bytes(s: &[u8]) -> Option<Vec<u8>>
@@ -338,7 +338,7 @@ fn is_btmh_1220(s: &[u8]) -> bool
 
 /// The 20 octets behind BEP 9's "the 32 character base32 encoded info-hash": four groups of eight
 /// characters, each group RFC 4648 §6's 40 bits, read "from left to right" as §6 says. mirrors
-/// parse_xt's 32-character arm (src/proto/ntx_magnet.c:52-66), whose `uint32_t acc` with `acc << 5` and
+/// parse_xt's 32-character arm (src/proto/ntx_magnet.c:52-53, "if (n == 32) { uint32_t acc = 0;", and src/proto/ntx_magnet.c:59-63, "acc = (acc << 5) | (uint32_t)d; bits += 5; while (bits >= 8) { bits -= 8; out20[o++] = (uint8_t)(acc >> bits);"), whose `uint32_t acc` with `acc << 5` and
 /// `acc >> bits` is the same 40 bits kept here in one number per group.
 #[total]
 pub fn base32_32(s: &[u8]) -> Option<[u8; 20]>
@@ -409,7 +409,7 @@ fn groups_bytes(s: &[u8]) -> Vec<u8>
 }
 
 /// The 40 bits of one group of eight characters, most significant bit first: the C's `acc` after its
-/// eight `acc = (acc << 5) | d` steps (src/proto/ntx_magnet.c:59).
+/// eight `acc = (acc << 5) | d` steps (src/proto/ntx_magnet.c:59, "acc = (acc << 5) | (uint32_t)d;").
 #[total]
 fn group_value(cs: &[u8]) -> usize
     requires { length cs.now ≤ 8 }
@@ -450,7 +450,7 @@ fn as32(bs: &[u8]) -> Option<[u8; 32]>
 // ---- the framing -----------------------------------------------------------
 
 /// `magnet:` case-insensitively, the C's `strncasecmp(url, "magnet:", 7) != 0` at
-/// src/proto/ntx_magnet.c:94. Seven characters, so a shorter URI fails it as `strncasecmp` fails it at
+/// src/proto/ntx_magnet.c:94, "if (strncasecmp(url, \"magnet:\", 7) != 0) return -1;". Seven characters, so a shorter URI fails it as `strncasecmp` fails it at
 /// its NUL.
 #[total]
 fn is_magnet_prefix(uri: &[u8]) -> bool
@@ -478,7 +478,7 @@ fn question_after_scheme(uri: &[u8]) -> Option<usize>
 }
 
 /// The bytes after the first `?`, or `None` when there is no `?` at all: the C's `const char *q =
-/// strchr(url, '?'); if (!q) return -1; const char *p = q + 1;` (src/proto/ntx_magnet.c:95-97).
+/// strchr(url, '?'); if (!q) return -1; const char *p = q + 1;` (src/proto/ntx_magnet.c:95-97, "const char *q = strchr(url, '?'); if (!q) return -1; const char *p = q + 1;").
 #[total]
 fn query_of(uri: &[u8]) -> Option<Vec<u8>>
     ensures { result ≡ specs.query_of uri.now }
@@ -508,8 +508,8 @@ fn slice_from(bs: &[u8], at: usize) -> Vec<u8>
 
 // ---- the query, split at `&` ----------------------------------------------
 
-/// The pieces between `&`s, in order, empties kept: the C's `for (;;) { amp = strchr(p, '&'); ... }`
-/// loop (src/proto/ntx_magnet.c:99-151). An empty piece is kept rather than skipped here -- that is the
+/// The pieces between `&`s, in order, empties kept: the C's loop
+/// (src/proto/ntx_magnet.c:99-100, "for (;;) { const char *amp = strchr(p, '&');"). An empty piece is kept rather than skipped here -- that is the
 /// C's `if (len > 0)` at :102 -- because `piece_count` in the spec counts them, and `param_is` refuses
 /// one so keeping it changes no answer.
 #[total]
@@ -533,7 +533,7 @@ fn split_pieces(bs: &[u8]) -> Vec<Vec<u8>>
     out
 }
 
-/// The first `=` of a piece: the C's `memchr(p, '=', len)` at src/proto/ntx_magnet.c:103.
+/// The first `=` of a piece: the C's `memchr(p, '=', len)` at src/proto/ntx_magnet.c:103, "const char *eq = memchr(p, '=', len);".
 #[total]
 fn equals_index(piece: &[u8]) -> Option<usize>
     ensures some { (i : ℕ) → result ≡ Some i → specs.equals_index piece.now ≡ Some i }
@@ -550,7 +550,7 @@ fn equals_index(piece: &[u8]) -> Option<usize>
 }
 
 /// One piece as a key and a value: everything before the first `=` and everything after it, the C's
-/// `klen = eq - p` and `v = eq + 1` at src/proto/ntx_magnet.c:105-107. No `=` is `(piece, None)`, which
+/// `klen = eq - p` and `v = eq + 1` at src/proto/ntx_magnet.c:105-107, "size_t klen = (size_t)(eq - p); const char *v = eq + 1; size_t vlen = len - klen - 1;". No `=` is `(piece, None)`, which
 /// `param_is` refuses as the C's `if (eq)` refuses the whole piece.
 #[total]
 fn param_of(piece: &[u8]) -> (Vec<u8>, Option<Vec<u8>>)
@@ -580,7 +580,7 @@ fn params_of(bs: &[u8]) -> Vec<(Vec<u8>, Option<Vec<u8>>)>
 }
 
 /// The value of the first parameter called `key`, decoded, or `None`: the C's `if (!out->has_name)`
-/// (src/proto/ntx_magnet.c:123) and its two twins at :137 and :142. One function for `dn`, `ws` and
+/// (src/proto/ntx_magnet.c:123, "if (!out->has_name) {") and its two twins at src/proto/ntx_magnet.c:137, "if (!out->has_webseed) {" and src/proto/ntx_magnet.c:142, "if (!out->has_alt_source) {". One function for `dn`, `ws` and
 /// `as`, which all three read the same way.
 #[total]
 fn first_decoded(ps: &[(Vec<u8>, Option<Vec<u8>>)], key: &[u8]) -> Option<Vec<u8>>
@@ -625,7 +625,7 @@ fn param_is(key: &[u8], raw: &Option<Vec<u8>>, named: &[u8]) -> bool
 
 /// Every `tr` value, decoded, duplicates dropped, in the order they appeared: the C's
 /// `pct_decode` then the `for (i = 0; i < out->n_trackers; i++) if (strcmp(...))` dedup then the append
-/// (src/proto/ntx_magnet.c:127-135). The C's `out->n_trackers < 32` is a buffer limit, not a rule, so it
+/// (src/proto/ntx_magnet.c:129-135, "int dup = 0; for (int i = 0; i < out->n_trackers; i++) if (strcmp(out->trackers[i], dec) == 0) { dup = 1; break; } if (!dup && out->n_trackers < 32) { copy_field(dec, out->trackers[out->n_trackers], 512); out->n_trackers++; }"). The C's `out->n_trackers < 32` is a buffer limit, not a rule, so it
 /// is not here; `rattle/testdata/magnet.rt` labels the row that shows it.
 #[total]
 fn tr_values(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> Vec<Vec<u8>>
@@ -651,7 +651,7 @@ fn tr_values(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> Vec<Vec<u8>>
 }
 
 /// `v` at the end of `acc`, unless something equal is already in it. mirrors
-/// src/proto/ntx_magnet.c:129-135, which is the only standard-or-C source the dedup has.
+/// src/proto/ntx_magnet.c:129-135, "int dup = 0; for (int i = 0; i < out->n_trackers; i++) if (strcmp(out->trackers[i], dec) == 0) { dup = 1; break; } if (!dup && out->n_trackers < 32) { copy_field(dec, out->trackers[out->n_trackers], 512); out->n_trackers++; }", which is the only standard-or-C source the dedup has.
 #[total]
 fn keep_once(acc: Vec<Vec<u8>>, v: &[u8]) -> Vec<Vec<u8>>
     ensures { result ≡ specs.keep_once acc v.now }
@@ -672,7 +672,7 @@ fn keep_once(acc: Vec<Vec<u8>>, v: &[u8]) -> Vec<Vec<u8>>
     out
 }
 
-/// Two equal-length buffers with equal bytes. The `strcmp` of src/proto/ntx_magnet.c:131, minus the NUL.
+/// Two equal-length buffers with equal bytes. The `strcmp` of src/proto/ntx_magnet.c:131, "if (strcmp(out->trackers[i], dec) == 0) { dup = 1; break; }", minus the NUL.
 #[total]
 fn all_eq(a: &[u8], b: &[u8]) -> bool
     requires { length a.now ≡ length b.now }
@@ -693,7 +693,7 @@ fn all_eq(a: &[u8], b: &[u8]) -> bool
 // ---- the `xt` value, in BEP 9's three shapes -------------------------------
 
 /// Is an already-decoded `xt` value the v2 form: the C's `strncasecmp(dec, "urn:btmh:", 9) == 0`
-/// (src/proto/ntx_magnet.c:111), tested before the v1 path and never after it.
+/// (src/proto/ntx_magnet.c:111, "if (strncasecmp(dec, \"urn:btmh:\", 9) == 0) {"), tested before the v1 path and never after it.
 #[total]
 fn value_is_btmh(v: &[u8]) -> bool
     ensures { result ≡ specs.value_is_btmh v.now }
@@ -701,8 +701,8 @@ fn value_is_btmh(v: &[u8]) -> bool
     starts_ci(v, &[0x75, 0x72, 0x6e, 0x3a, 0x62, 0x74, 0x6d, 0x68, 0x3a])
 }
 
-/// The v1 bytes behind a decoded `xt` value: the optional `urn:btih:` label (src/proto/ntx_magnet.c:41),
-/// then BEP 9's two spellings in the C's order, 40 hex at :43 then 32 base 32 at :52. `None` is the C's
+/// The v1 bytes behind a decoded `xt` value: the optional `urn:btih:` label (src/proto/ntx_magnet.c:41, "if (strncasecmp(v, \"urn:btih:\", 9) == 0) s = v + 9;"),
+/// then BEP 9's two spellings in the C's order, 40 hex at src/proto/ntx_magnet.c:43, "if (n == 40) {" then 32 base 32 at src/proto/ntx_magnet.c:52, "if (n == 32) {". `None` is the C's
 /// `return -1`.
 #[total]
 fn xt_v1_of_value(v: &[u8]) -> Option<Vec<u8>>
@@ -723,7 +723,7 @@ fn xt_v1_of_value(v: &[u8]) -> Option<Vec<u8>>
 }
 
 /// The v2 bytes behind a decoded `xt` value: `1220` then 64 hex after the nine-character label. The C's
-/// `parse_btmh(dec + 9, out->ih_v2)` (src/proto/ntx_magnet.c:113).
+/// `parse_btmh(dec + 9, out->ih_v2)` (src/proto/ntx_magnet.c:113, "if (parse_btmh(dec + 9, out->ih_v2) != 0) return -1;").
 #[total]
 fn xt_v2_of_value(v: &[u8]) -> Option<Vec<u8>>
     ensures { result ≡ specs.xt_v2_of_value v.now }
@@ -759,7 +759,7 @@ fn xt_parses_value(v: &[u8]) -> bool
 }
 
 /// Is this parameter one whose value has to decode: an `xt` whose value did not decode is the C's
-/// `parse_xt`/`parse_btmh` returning -1 (src/proto/ntx_magnet.c:111-120), since with `percent_decode`
+/// `parse_xt`/`parse_btmh` returning -1 (src/proto/ntx_magnet.c:113, "if (parse_btmh(dec + 9, out->ih_v2) != 0) return -1;", and src/proto/ntx_magnet.c:119, "if (parse_xt(dec, out->info_hash) != 0) return -1;"), since with `percent_decode`
 /// refusing a bad escape there is no decoded value for them to look at. Any other key is `true`: the C
 /// keeps a `dn`, `tr`, `ws` or `as` whatever its bytes are.
 #[total]
@@ -809,7 +809,7 @@ fn xt_all_parse(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> bool
 }
 
 /// How many `xt` values carry the v1 label, or no label at all. Two of them is the C's
-/// `if (has_btih) return -1;` at src/proto/ntx_magnet.c:118, and test/t_magnet.c:228 pins it.
+/// `if (has_btih) return -1;` at src/proto/ntx_magnet.c:118, "if (has_btih) return -1;", and test/t_magnet.c:231, "check(ntx_magnet_parse(dup_btih, &m) == -1, \"btih-dup\");" pins it.
 #[total]
 fn count_v1(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> usize
     ensures { result ≡ specs.count_v1 ps.now }
@@ -830,8 +830,8 @@ fn count_v1(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> usize
     n
 }
 
-/// How many `xt` values carry the v2 label: the C's `if (has_btmh) return -1;` at :112, pinned by
-/// test/t_magnet.c:222-227.
+/// How many `xt` values carry the v2 label: the C's `if (has_btmh) return -1;` at src/proto/ntx_magnet.c:112, "if (has_btmh) return -1;", pinned by
+/// test/t_magnet.c:227, "check(ntx_magnet_parse(dup_btmh, &m) == -1, \"btmh-dup\");".
 #[total]
 fn count_v2(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> usize
     ensures { result ≡ specs.count_v2 ps.now }
@@ -877,7 +877,7 @@ fn xt_first_v1(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> Option<Vec<u8>>
     acc
 }
 
-/// The decoded hash of the first v2-shaped `xt`: `parse_btmh` at src/proto/ntx_magnet.c:113.
+/// The decoded hash of the first v2-shaped `xt`: `parse_btmh` at src/proto/ntx_magnet.c:113, "if (parse_btmh(dec + 9, out->ih_v2) != 0) return -1;".
 #[total]
 fn xt_first_v2(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> Option<Vec<u8>>
     ensures { result ≡ specs.v2_first ps.now }
@@ -914,7 +914,7 @@ fn xt_first_v2(ps: &[(Vec<u8>, Option<Vec<u8>>)]) -> Option<Vec<u8>>
 /// place of a `¬ ∃` over `Magnet`s (an `Option` is one answer or the other, so the two clauses together
 /// say `None` exactly when `specs.parsable` is `false`).
 ///
-/// The C reads the query once (src/proto/ntx_magnet.c:99-151); this reads the same parameter list once
+/// The C reads the query once (src/proto/ntx_magnet.c:99-100, "for (;;) { const char *amp = strchr(p, '&');"); this reads the same parameter list once
 /// per field, which is the same function of the same list and lets each loop carry one equation instead
 /// of six. Everything else is the C's, branch for branch: the scheme and the `?` at :94-96, the two
 /// `xt` forms and the two duplicate refusals at :109-121, first-wins `dn` at :122-126, deduplicated
@@ -935,7 +935,7 @@ pub fn parse(uri: &[u8]) -> Option<Magnet>
     let ps = params_of(&query);
 
     // The `xt` refusals: at least one, every one of them a hash, and neither kind twice
-    // (src/proto/ntx_magnet.c:112, :118, :152).
+    // (src/proto/ntx_magnet.c:112, "if (has_btmh) return -1;", src/proto/ntx_magnet.c:118, "if (has_btih) return -1;", src/proto/ntx_magnet.c:152, "if (!has_btih && !has_btmh) return -1;").
     if !xt_all_parse(&ps) {
         return None;
     }
@@ -946,7 +946,7 @@ pub fn parse(uri: &[u8]) -> Option<Magnet>
     let v1_bytes = match xt_first_v1(&ps) {
         None => match &v2_bytes {
             // A btmh-only link still owes the 20-octet id the announce and the handshake want:
-            // src/proto/ntx_magnet.c:153, src/proto/ntx_magnet.h:7.
+            // src/proto/ntx_magnet.c:153, "if (has_btmh && !has_btih) memcpy(out->info_hash, out->ih_v2, 20);", src/proto/ntx_magnet.h:7, "uint8_t info_hash[20]; /* btih value, or trunc20(ih_v2) when only btmh (used for tracker/handshake) */".
             None => return None,
             Some(full) => Some(slice_upto(&full[..], 20)),
         },
@@ -1012,7 +1012,7 @@ fn slice_range(bs: &[u8], from: usize, to: usize) -> Vec<u8>
 }
 
 /// The first `n` bytes of `bs`, the `memcpy(out->info_hash, out->ih_v2, 20)` of
-/// src/proto/ntx_magnet.c:153 and `specs.trunc20`.
+/// src/proto/ntx_magnet.c:153, "if (has_btmh && !has_btih) memcpy(out->info_hash, out->ih_v2, 20);" and `specs.trunc20`.
 #[total]
 fn slice_upto(bs: &[u8], n: usize) -> Vec<u8>
     ensures { result ≡ take n bs.now }

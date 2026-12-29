@@ -37,7 +37,7 @@ const MINUS: u8 = 0x2d;
 /// The longest digit run either of the two numbers on the wire may have: `specs.max_digits`. An integer's
 /// magnitude has to be inside the i64 range, which is at most 19 digits, and a byte-string count is held
 /// to the same bound so its accumulator cannot overflow -- a longer count could not name bytes that are
-/// there. The C caps an integer's run at 19 too (src/proto/ntx_bencode.c:61) and a string's count at
+/// there. The C caps an integer's run at 19 too (src/proto/ntx_bencode.c:61, "if (dlen == 0 || dlen > 19) {") and a string's count at
 /// `max_size` instead (line 131).
 const MAX_DIGITS: usize = 19;
 
@@ -73,11 +73,11 @@ fn digit(c: u8) -> bool
 /// is the same search and `specs.occurs_in` its yes/no half, so there is one place where "the first `e`"
 /// and "the first `:`" mean anything, and every arm of `scan` asks its delimiter question through this.
 ///
-/// mirrors `while (e < p->n && p->buf[e] != 'e') e++` (src/proto/ntx_bencode.c:48), which the C repeats
+/// mirrors `while (e < p->n && p->buf[e] != 'e') e++` (src/proto/ntx_bencode.c:48, "while (e < p->n && p->buf[e] != 'e') e++;"), which the C repeats
 /// for its colon (line 102) with the same first-match rule.
 ///
 /// The `some` half says *first*, not merely *a*, match, because that is what the C's loop does: it stops at
-/// the first byte and only ever reports that one (src/proto/ntx_bencode.c:48, repeated at :428), and
+/// the first byte and only ever reports that one (src/proto/ntx_bencode.c:48, "while (e < p->n && p->buf[e] != 'e') e++;", repeated at src/proto/ntx_bencode.c:428, "while (pos < n && buf[pos] != 'e') pos++;"), and
 /// `specs.index_from` is that same function. Without the conjunct the contract is also satisfied by "the
 /// last match", which is not this function: on `i 1 e 2 e` it answers the second `e`, `all_digits` then
 /// walks `1e2` and `scan` refuses a buffer `specs.pint` accepts. The loop's invariant already proves the
@@ -137,10 +137,10 @@ fn all_digits(b: &[u8], from: usize, to: usize) -> bool
 /// The two preconditions are what make the answer sayable at all, not extra caution: `specs.digits_to_nat`
 /// subtracts `0x30` from whatever character it finds, so a non-digit would underflow the accumulator, and a
 /// run of more than `specs.max_digits` characters spells a number no `usize` holds -- which is also why
-/// `scan` refuses both before it calls this, exactly as the C caps a run at 19 (src/proto/ntx_bencode.c:61).
+/// `scan` refuses both before it calls this, exactly as the C caps a run at 19 (src/proto/ntx_bencode.c:61, "if (dlen == 0 || dlen > 19) {").
 ///
-/// mirrors the `v = v * 10 + (buf[at++] - '0')` accumulator of `be_val` (src/proto/ntx_bencode.c:72,
-/// :123), which the C uses for the integer's magnitude and for the string's declared length alike.
+/// mirrors the `v = v * 10 + (buf[at++] - '0')` accumulator of `be_val` (src/proto/ntx_bencode.c:84, "v = v * 10 + (int64_t)(d - '0');", and src/proto/ntx_bencode.c:129, "len = len * 10 + (size_t)(p->buf[i] - '0');")
+/// which the C uses for the integer's magnitude and for the string's declared length alike.
 #[total]
 fn number(b: &[u8], from: usize, to: usize) -> usize
     requires { to ≤ length b.now }
@@ -182,7 +182,7 @@ fn push_bytes(out: Vec<u8>, b: &[u8], from: usize, to: usize) -> Vec<u8>
 /// scan gave up", but that no `Value` sits at `pos` whose node count, depth and parse cost fit what is
 /// left. That is the hostile-input acceptance theorem: a refusal is a proof, not a mood.
 ///
-/// mirrors `be_val` (src/proto/ntx_bencode.c:41), which answers the same four-way dispatch on the same
+/// mirrors `be_val` (src/proto/ntx_bencode.c:33, "static ntx_be *be_val(be_p *p, int depth) {"), which answers the same four-way dispatch on the same
 /// four opening bytes and returns the same triple of (node, next offset) -- except that the C's budgets
 /// are a `calloc` failure and a `depth` counter, and these are numbers the contract can talk about.
 #[total]
@@ -200,7 +200,7 @@ fn scan(
     // claim is true of this function exactly when its callers keep their side of it, which they do: the
     // top level starts at 0 (`decode`, `:403`) and the container loop only hands a sibling `depth + 1` after
     // `if max_depth <= depth` has refused (`:322`, and the two calls at `:345`, `:362`). The C tests the
-    // depth in one place only, `be_val`'s container arm (src/proto/ntx_bencode.c:152), which is why the
+    // depth in one place only, `be_val`'s container arm (src/proto/ntx_bencode.c:152, "if (depth >= p->max_depth) {"), which is why the
     // leaf arms here have no such test either.
     requires { depth ≤ max_depth }
     ensures some {
@@ -210,7 +210,7 @@ fn scan(
           -- The node limit holds of the answer, not just of the trip that read it: the two leaf arms are
           -- past the `nodes_left == 0` refusal at `:228` and build one node each, and the container arm is
           -- past `:341`'s `nodes_left < used` with `used` the nodes of what it builds. This is the C's per
-          -- value `calloc` refusing the parse (src/proto/ntx_bencode.c:160, :176), and `decode` needs it to
+          -- value `calloc` refusing the parse (src/proto/ntx_bencode.c:39-43, "ntx_be *node = calloc(1, sizeof *node); if (!node) { p->err = 1; return NULL; }", src/proto/ntx_bencode.c:177-183, "ntx_be **ne2 = realloc(node->el, (node->ne + 1) * sizeof *node->el); if (!ne2) { be_free_all(child); be_free_all(node); p->err = 1; return NULL; }"), and `decode` needs it to
           -- end its own `some` clause -- `specs.complete` charges the value it hands back.
           × specs.count_nodes v ≤ nodes_left
           × pos ≤ n × n ≤ length b.now
@@ -239,7 +239,7 @@ fn scan(
     };
 
     if c == I {
-        // `i` <digits> `e`. mirrors be_val's `i` arm (src/proto/ntx_bencode.c:46); the six tests below
+        // `i` <digits> `e`. mirrors be_val's `i` arm (src/proto/ntx_bencode.c:46, "if (c == 'i') {"); the six tests below
         // are `specs.pint`'s `int-ok`, in the same order and with the same meaning.
         let Some(end) = find(b, E, pos + 1, b.len()) else {
             return None;
@@ -267,7 +267,7 @@ fn scan(
         }
         let acc = number(b, first, end);
         // §Bencoding-compatibility: `-0` is not an integer. The C takes the `-` and stores zero anyway
-        // (src/proto/ntx_bencode.c:56, :87), so here the spec is the standard and the C diverges;
+        // (src/proto/ntx_bencode.c:56, "if (s < e && p->buf[s] == '-') {" reads the `-`, src/proto/ntx_bencode.c:87, "node->i = neg ? -v : v;" stores it), so here the spec is the standard and the C diverges;
         // rattle/testdata/bencode.rt records both answers.
         if acc == 0 {
             if neg {
@@ -291,7 +291,7 @@ fn scan(
 
     if digit(c) {
         // <len> `:` <len bytes>, three units. mirrors be_val's digit arm
-        // (src/proto/ntx_bencode.c:93), including the first-colon search at line 102. The six tests are
+        // (src/proto/ntx_bencode.c:93, "if (c >= '0' && c <= '9') {"), including the first-colon test of src/proto/ntx_bencode.c:117, "if (e >= p->n || p->buf[e] != ':') {". The six tests are
         // `specs.pstr`'s `count-ok`.
         if fuel < 3 {
             return None;
@@ -322,7 +322,7 @@ fn scan(
         let len = number(b, pos, colon);
         let data = colon + 1;
         // The count may not name bytes that are not there: `4:abc` is refused, never cut short (Review
-        // Focus 1). The C compares `data + len > p->n` (src/proto/ntx_bencode.c:137), which can overflow;
+        // Focus 1). The C compares `data + len > p->n` (src/proto/ntx_bencode.c:137, "if (data + len > p->n) {"), which can overflow;
         // this subtracts from a bound it has already checked, so it cannot (Review Focus 2). Naming fewer
         // bytes than follow is legal -- that is a string in front of the rest of a container, which is what
         // `3:abc` inside `l3:abce` is -- and it is the caller that decides whether anything is left over.
@@ -335,7 +335,7 @@ fn scan(
 
     if c == L || c == D {
         // `l` .. `e` and `d` (<string-key> <value>)* `e`. mirrors be_val's `l`/`d` arm
-        // (src/proto/ntx_bencode.c:151). The container spends one unit for itself and its loop spends
+        // (src/proto/ntx_bencode.c:151, "if (c == 'l' || c == 'd') {"). The container spends one unit for itself and its loop spends
         // one per sibling walked, one more before a dict's value: `left` is `specs.ploop`'s fuel.
         if max_depth <= depth {
             return None;
@@ -347,7 +347,7 @@ fn scan(
         let mut used: usize = 1;
         while left > 0 {
             // The caller's node limit, charged as the loop goes. This is where the C's `calloc` per value
-            // failed (src/proto/ntx_bencode.c:160, :176): same place, same reason, except that here the
+            // failed (src/proto/ntx_bencode.c:39-43, "ntx_be *node = calloc(1, sizeof *node); if (!node) { p->err = 1; return NULL; }", src/proto/ntx_bencode.c:177-183, "ntx_be **ne2 = realloc(node->el, (node->ne + 1) * sizeof *node->el); if (!ne2) { be_free_all(child); be_free_all(node); p->err = 1; return NULL; }"): same place, same reason, except that here the
             // limit is a number the contract talks about too.
             if nodes_left < used {
                 return None;
@@ -397,7 +397,7 @@ fn scan(
     }
 
     // No bencoded form begins with this byte. mirrors the fall-through `free(node); p->err = 1;` of
-    // src/proto/ntx_bencode.c:234.
+    // src/proto/ntx_bencode.c:234-236, "free(node); p->err = 1; return NULL;".
     None
 }
 
@@ -406,17 +406,17 @@ fn scan(
 /// `max_depth` bounds the container nesting and `max_nodes` the number of `Value` nodes, both counted on
 /// the value by `specs.count_depth` and `specs.count_nodes` so the caller's limits and the contract's
 /// claims are the same numbers. `max_nodes` is this crate's own: the C bounds a string's declared length
-/// by `max_size` instead (src/proto/ntx_bencode.c:131) and never counts nodes, which is why the rows in
+/// by `max_size` instead (src/proto/ntx_bencode.c:131, "if (len > p->max_size) {") and never counts nodes, which is why the rows in
 /// rattle/testdata/bencode.rt that refuse on it are labelled contract-sourced.
 ///
 /// The value has to fill the buffer: trailing bytes are a refusal, the way `ntx_be_parse` ends with
-/// `if (!node || p.pos != n)` (src/proto/ntx_bencode.c:242). What is proved about the parse is the prefix
+/// `if (!node || p.pos != n)` (src/proto/ntx_bencode.c:242, "if (!node || p.pos != n) {"). What is proved about the parse is the prefix
 /// parse, so the `n == length` clause of `specs.complete` is where that refusal is stated, and the `None`
 /// half is the one that says a refusal means there was nothing to find (Review Focus 3).
 /// The depth budget is the CALLER'S, and one number in this signature is outside this crate's reach:
 /// `max_depth` has to be at most 32 at every call site in the port, because the C parses with a hard 32 --
-/// `src/core/ntx_torrent.c:470 `if (ntx_be_parse(info_dict, info_len, &be, &consumed, 32, (size_t)(1u << 20)) != 0) return -1;```
-/// and `src/core/ntx_torrent_meta.c:16 `if (ntx_be_parse(info, n, &be, &consumed, 32, (size_t)(1u << 24)) != 0) return -1;``
+/// `src/core/ntx_torrent.c:470, "if (ntx_be_parse(info_dict, info_len, &be, &consumed, 32, (size_t)(1u << 20)) != 0) return -1;" `if (ntx_be_parse(info_dict, info_len, &be, &consumed, 32, (size_t)(1u << 20)) != 0) return -1;```
+/// and `src/core/ntx_torrent_meta.c:16, "if (ntx_be_parse(info, n, &be, &consumed, 32, (size_t)(1u << 24)) != 0) return -1;" `if (ntx_be_parse(info, n, &be, &consumed, 32, (size_t)(1u << 24)) != 0) return -1;``
 /// -- so a container nested past 32 is UNPARSABLE for the C and is never handed to a validator at all.
 /// The tree walks on the other side take no depth argument: `Rattle.ntx_torrent_meta.specs`' `tree_ok` and
 /// `walk` count fuel and refuse nothing on depth (`ntx_torrent_meta/specs/Lib.antt:146, `FUEL = U64_MAX``,
@@ -522,7 +522,7 @@ fn wire_char(n: usize, place: usize) -> u8
 /// loop walks the 20 places from the most significant down and keeps digits only once a non-zero has
 /// turned up -- `specs.strip` of `specs.digits_nat`, written as the loop the encoder needs.
 ///
-/// mirrors the `%zu` and `%lld` of be_encode_val (src/proto/ntx_bencode.c:315, :322), which print the
+/// mirrors the `%zu` and `%lld` of be_encode_val (src/proto/ntx_bencode.c:315, "int len = snprintf(tmp, sizeof tmp, \"i%lld\", (long long)b->i);" and src/proto/ntx_bencode.c:322, "int len = snprintf(tmp, sizeof tmp, \"%zu\", b->sn);"), which print the
 /// same digits in the same order for every value the C's own encoder accepts.
 #[total]
 fn push_number(out: Vec<u8>, n: usize) -> Vec<u8>
@@ -551,7 +551,7 @@ fn push_number(out: Vec<u8>, n: usize) -> Vec<u8>
 }
 
 /// Every element's bytes, in order. mirrors the `for (i < b->ne) be_encode_val(b->el[i])` of
-/// src/proto/ntx_bencode.c:330.
+/// src/proto/ntx_bencode.c:330, "for (size_t i = 0; i < b->ne; i++) be_encode_val(w, b->el[i]);".
 #[total]
 fn push_all(out: Vec<u8>, xs: &[Value]) -> Vec<u8>
     ensures { result ≡ out ++ specs.encode_items xs.now }
@@ -570,7 +570,7 @@ fn push_all(out: Vec<u8>, xs: &[Value]) -> Vec<u8>
     acc
 }
 
-/// Every entry's key and value, in the order they are stored. mirrors src/proto/ntx_bencode.c:361 --
+/// Every entry's key and value, in the order they are stored. mirrors src/proto/ntx_bencode.c:361-364, "for (size_t i = 0; i < nd; i++) { be_encode_val(w, b->k[idx[i]]); be_encode_val(w, b->v[idx[i]]); }" --
 /// which is where the C sorts first: this encoder writes the value it was given, and `dict_sorted` is how
 /// a caller asks whether that order is the canonical one.
 #[total]
@@ -646,7 +646,7 @@ pub fn encode(v: &Value) -> Vec<u8>
 }
 
 /// `v`'s value under `key`, first match wins. `v` need not be a dict and need not be sorted: this is
-/// lookup, and the C's `ntx_be_dict_get` (src/proto/ntx_bencode.c:276) does the same linear scan with the
+/// lookup, and the C's `ntx_be_dict_get` (src/proto/ntx_bencode.c:279-281, "for (size_t i = 0; i < d->nd; i++) { const ntx_be *k = d->k[i]; if (k->t == NTX_BE_STR && k->sn == klen && memcmp(k->sp, key, klen) == 0) return d->v[i];") does the same linear scan with the
 /// same first-match rule.
 #[total]
 pub fn dict_get<'a>(v: &'a Value, key: &[u8]) -> Option<&'a Value>

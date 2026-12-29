@@ -186,7 +186,7 @@ params_of = record {
 
 -- `seen` is the C's `has_name`/`has_webseed`/`has_alt_source`: the first parameter of that key wins even
 -- when its value will not decode, because the C sets the flag after calling `pct_decode` whatever came out
--- of it (src/proto/ntx_magnet.c:123-126). Without it the loop's `acc` would be the answer for the prefix
+-- of it (src/proto/ntx_magnet.c:123-126, "if (!out->has_name) { pct_decode(v, vlen, out->name, sizeof out->name); out->has_name = 1; }"). Without it the loop's `acc` would be the answer for the prefix
 -- only while no undecodable value had been met.
 abbrev pub first_decoded {𝓁} : first_decoded-given {𝓁, _}
 first_decoded = record {

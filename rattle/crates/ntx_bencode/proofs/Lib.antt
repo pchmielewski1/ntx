@@ -2349,10 +2349,10 @@ index_from-none_of-get_or from c (b ∷ xs) h =
                (λ i he. absurd (grind (h (suc i), he)))) ]
 
 -- The window `occurs_in` reads is `[from, to)`, and its third argument is an *end*, not a count
--- (`specs/Lib.antt:149-150`). These two rows are the guard, computed by `refl`. The first is the shape
+-- (`specs/Lib.antt:149-150, "abbrev pub occurs_in : ℕ → ℕ → ℕ → List ℕ → Bool occurs_in from to c bs = is_some (index_from from c (take (to - from) (drop from bs)))"`). These two rows are the guard, computed by `refl`. The first is the shape
 -- that broke: `i-12e-x`, whose `e` sits at index 4 and whose digits are `[2, 4)`, and a `-` at index 5 --
 -- one byte past the terminator, where the walk's own `find(b, MINUS, first, end)` never looks
--- (src/proto/ntx_bencode.c:47 stops at the first `e`, :72 scans `[s, e)`). Before the repair
+-- (src/proto/ntx_bencode.c:48, "while (e < p->n && p->buf[e] != 'e') e++;", src/proto/ntx_bencode.c:72, "for (size_t i = s; i < e; i++) {"). Before the repair
 -- `occurs_in 2 4 0x2d` read `take 4` after `drop 2` and answered `true`, so `int_ok`'s fourth conjunct
 -- refused an integer the code and the C both take. The second row keeps the window from being trivially
 -- empty: a dash *inside* `[2, 4)` is still found.
@@ -2532,7 +2532,7 @@ pint-some tail v n hp =
   [ inl hn ↦ absurd (grind (hp, pint, hn))
   | inr sk ↦ (sk.0 , sk.1 , grind (hp, pint, sk.1, int_ok)) ]
 
--- The `i` arm's second refusal (`src/lib.rt:223`): `ie` and `i-e` are not integers. The walk's `end` is at
+-- The `i` arm's second refusal (`src/lib.rt:250, "if end <= first {"`): `ie` and `i-e` are not integers. The walk's `end` is at
 -- or before the first digit, while `int_ok`'s first conjunct asks for the terminator strictly after it, so
 -- the two cannot both hold. The offset of the walk's `end` inside the spec's tail is the buffer index with
 -- the `i` and the `pos` taken off it -- `m` below -- and `index_from-none_before` is what turns "the spec's
@@ -2624,7 +2624,7 @@ pstr-none_of-no-colon fuel bs h =
   [ inl hn ↦ grind (pstr, hn)
   | inr sk ↦ absurd (grind (h sk.0, index_from-some-get_or 0 0x3a bs sk.0 sk.1)) ]
 
--- The count arm's `find(b, ':', pos, b.len())` refusing (`src/lib.rt:271`): the walk saw a digit, so
+-- The count arm's `find(b, ':', pos, b.len())` refusing (`src/lib.rt:299, "let Some(colon) = find(b, COLON, pos, b.len()) else {"`): the walk saw a digit, so
 -- `pval-suc` sends the spec to `pstr` on those same bytes, and the walk's refusal is the absence `pstr`'s
 -- own scan needs. The `find` here answers `None`, whose half of the contract *is* strong enough — this is
 -- the goal shape that does not need the first-match strengthening.
@@ -2647,7 +2647,7 @@ scan-returns-else-find-2-clause-none known _ w =
   let nc : (i : ℕ) → get_or bs i zero ≢ 0x3a = get_or-not_of-absent bs 0x3a (omega) absent in
   absurd (grind (hp, pval-suc f bs, dig, pstr-none_of-no-colon (suc f) bs nc))
 
--- The integer arm's third refusal (`src/lib.rt:234`): a byte of the run that is not a digit. With
+-- The integer arm's third refusal (`src/lib.rt:253, "if !all_digits(b, first, end) {"`): a byte of the run that is not a digit. With
 -- `find`'s first-match half of its contract the walk's `end` *is* the spec's terminator -- `km` below, both
 -- inequalities from a different fact each, `index_from-none_before` one way and the contract's new
 -- "nothing earlier matches" the other -- so `take` of the run is the same list on both sides and
@@ -2956,7 +2956,7 @@ scan-returns-then-k-clause-none known _ w =
 -- run the spec checked is the run the walk checked, and the code's refusal contradicts one conjunct of
 -- `int_ok`. Note 
   -- `-0`: §Bencoding-compatibility says it is not an integer, and here the spec is the standard while the C
-  -- stores zero anyway (src/proto/ntx_bencode.c:56, :87; rattle/testdata/bencode.rt records both answers).
+  -- stores zero anyway (src/proto/ntx_bencode.c:56, "if (s < e && p->buf[s] == '-') {", src/proto/ntx_bencode.c:87, "node->i = neg ? -v : v;"; rattle/testdata/bencode.rt records both answers).
   -- The walk's `number` is `specs.digits_to_nat` of the same run, so its zero is the spec's zero, and the
   -- last `int_ok` conjunct refuses a zero that a `-` led.
 pub scan-returns-then-neg-clause-none {𝓁} : scan-returns-then-neg-clause-none-goal {𝓁}
@@ -3373,7 +3373,7 @@ scan-returns-then-len-len-clause-none known _ w =
 
 -- ---- the loop's two accumulators, and one step of `specs.ploop` ------------------
 -- The code appends to its `Vec`s and the spec prepends and reverses at the terminator, so a push is a `∷`
--- seen from the spec's side (`rev_of = reverse`, specs/Lib.antt:338). A container's node count therefore
+-- seen from the spec's side (`rev_of = reverse`, specs/Lib.antt:342, "rev_of = reverse"). A container's node count therefore
 -- grows by exactly the pushed node's own count, which is the whole of what the loop invariant's account of
 -- `used` needs: the sibling's `m` *is* `count_nodes` of it, by `scan`'s own contract.
 
@@ -4248,7 +4248,7 @@ scan-overflow_add-used-then-c-eq100-2 known =
   omega (ib, ip, ih.2, ok1, cs2.1, cb2, cs2.3, cs2.4, mn1, known.in-Some-scan.is, known.ranges,
          lengths)
 
--- The integer arm's answer (`src/lib.rt:265`). Every test the walk passed is one conjunct of `int_ok`, in
+-- The integer arm's answer (`src/lib.rt:289, "return Some((Value::Int(signed_of(neg, acc)), end + 1, 1));"`). Every test the walk passed is one conjunct of `int_ok`, in
 -- the same order and with the same meaning -- the code's own comment says so -- so the whole of it goes to
 -- `grind` at once: `known` carries the branch (the terminator past the first digit, `all_digits`, the
 -- leading zero, the single `-`, the length cap, the i64 window) and `same` says which `Value` the walk built.
@@ -4328,7 +4328,7 @@ scan-returns-then-c-eq105-clause-some known v n m same =
     grind (known.if-end-first.is, fb, k, from', end, first, leb, Bool-decide, lengths) in
   let h2 : all_digit_b ds ≡ true = adb2 in
   -- The two ways the walk's own leading-zero test (`1 < end - first && byte_at(b, first) == Some ZERO`,
-  -- `src/lib.rt:247`) can have gone: a one-byte run, where a zero is allowed, or a longer one, where the
+  -- `src/lib.rt:257, "if 1 < end - first && byte_at(b, first) == Some(ZERO) {"`) can have gone: a one-byte run, where a zero is allowed, or a longer one, where the
   -- byte at `first` was compared against `0` and did not match it. The branch record holds the case in an
   -- `Either`, and the second one carries that comparison, so the case split *is* the test.
   let h3 : cond (ltb 1 (length ds)) (not (eqb (get_or ds zero zero) 0x30)) true ≡ true =
@@ -4344,9 +4344,9 @@ scan-returns-then-c-eq105-clause-some known v n m same =
         grind (long.if-end.is, hne, dseq, di, ds, first, end, lde, get_or-take, get_or-drop, get_or,
                take, drop, cond, ltb, not, eqb, Bool-decide, lengths, known.ranges)
     ] in
-  -- The fourth test is the walk's "at most one `-`, and only ever the first character" (`src/lib.rt:251`,
-  -- mirroring src/proto/ntx_bencode.c:72's scan of `[s, e)`): a `find` over `[first, end)` that found
-  -- nothing. With `occurs_in`'s window repaired (`specs/Lib.antt:150`, see `occurs_in-window-is-a-window`)
+  -- The fourth test is the walk's "at most one `-`, and only ever the first character" (`src/lib.rt:261, "if find(b, MINUS, first, end) != None {"`,
+  -- mirroring src/proto/ntx_bencode.c:72, "for (size_t i = s; i < e; i++) {"'s scan of `[s, e)`): a `find` over `[first, end)` that found
+  -- nothing. With `occurs_in`'s window repaired (`specs/Lib.antt:150, "occurs_in from to c bs = is_some (index_from from c (take (to - from) (drop from bs)))"`, see `occurs_in-window-is-a-window`)
   -- the spec asks the same question of the same span, so the two searches cannot disagree: a byte the
   -- spec saw as a `-` is a `get_elem?` the walk's `find` had to see too.
   let h4p : (i : ℕ) →
@@ -4401,7 +4401,7 @@ scan-returns-then-c-eq105-clause-some known v n m same =
     grind (same, count_nodes, lengths) , grind (same, count_nodes, known, lengths) , omega (nn, known, lengths) , omega (nn, known, lengths) ,
     omega (known) , omega (known) , grind (known, same, count_depth, lengths)))
 
--- The `0:` answer (`src/lib.rt:284`): the only count allowed to begin with a zero, and the empty string.
+-- The `0:` answer (`src/lib.rt:308, "return Some((Value::Bytes(Vec::new()), pos + 2, 1));"`): the only count allowed to begin with a zero, and the empty string.
 -- The walk's `k != 1` refusal not having happened is what makes the colon the *first* one at offset 1,
 -- which is exactly the shape `specs.pstr`'s zero branch takes.
 pub scan-returns-then-eq-2-clause-some {𝓁} : scan-returns-then-eq-2-clause-some-goal {𝓁}
@@ -4440,7 +4440,7 @@ scan-returns-then-eq-2-clause-some known v n m same =
     omega (nn, known, lengths) , omega (known) , omega (known) ,
     grind (known, same, count_depth, lengths)))
 
--- The count's answer (`src/lib.rt:309`). Here the walk's `k` is the spec's colon offset outright, the
+-- The count's answer (`src/lib.rt:333, "return Some((Value::Bytes(out), data + len, 1));"`). Here the walk's `k` is the spec's colon offset outright, the
 -- number it accumulated is `count_ok`'s last conjunct's `n`, and the bytes it copied with `push_bytes` are
 -- the `take` the spec's answer carries.
 pub scan-returns-then-digit-clause-some {𝓁} : scan-returns-then-digit-clause-some-goal {𝓁}
@@ -4561,13 +4561,13 @@ scan-returns-then-digit-clause-some known v n m same =
 -- `items_units (x ∷ xs) = max (suc (count_units x)) (suc (items_units xs))`, so the element at `index`
 -- costs `count_units x + suc index`, and `specs.entries_units` -- a dict's sibling is a key and a value, so
 -- two trips -- costs `count_units p.1 + suc (suc index)`. That is the loop's own accounting: each sibling is
--- read with `left - 1` (`src/lib.rt:358`, `:375`) and `left` has already given up one unit per trip
--- (`src/lib.rt:366`, `:382`). It is what lets a container's budget bound what one of its siblings may cost,
+-- read with `left - 1` (`src/lib.rt:369, "scan(b, at, depth + 1, max_depth, left - 1, nodes_left)"`, `src/lib.rt:386, "scan(b, after_first, depth + 1, max_depth, left - 1, nodes_left)"`) and `left` has already given up one unit per trip
+-- (`src/lib.rt:377, "left -= 1;"`, `src/lib.rt:393, "left -= 1;"`). It is what lets a container's budget bound what one of its siblings may cost,
 -- which is the only way a sibling's refusal can say anything about the whole.
 -- ---- what the walk is about to read -------------------------------------------
 -- A string is the one form whose cost the bytes in front of it cannot hide: `specs.pstr` refuses before it
--- reads the count unless the call can pay the three units `specs.count_units` charges it (`specs/Lib.antt:264`,
--- the same test as `src/lib.rt:285`'s `if fuel < 3`). So an answer of `Bytes` at a fuel says the fuel was
+-- reads the count unless the call can pay the three units `specs.count_units` charges it (`specs/Lib.antt:264, "cond (leb 3 fuel)"`,
+-- the same test as `src/lib.rt:296, "if fuel < 3 {"`'s `if fuel < 3`). So an answer of `Bytes` at a fuel says the fuel was
 -- already three -- which is how a dict's key, whose units `specs.count_units` does *not* count, is still
 -- bounded by the walk's own budget.
 pub pstr-units : (fuel : ℕ) (bs : List ℕ) (v : Value) (n : ℕ) →
@@ -4608,7 +4608,7 @@ st-step (suc (suc fuel)) all bs items entries mark items' entries' n h ne =
 
 -- ---- what the run still has to read, and what it costs ------------------------
 -- `specs.items_units` charges an element for its own units *and* for the trips in front of it
--- (`specs/Lib.antt:425-432`'s two `max` clauses), `specs.items_nodes` sums and `specs.items_depth` takes the
+-- (`specs/Lib.antt:427, "items_units (Value-list-cons x rest) = max (suc (count_units x)) (suc (items_units rest))"` and `specs/Lib.antt:432, "max (suc (suc (count_units value))) (suc (entries_units rest))"`'s two `max` clauses), `specs.items_nodes` sums and `specs.items_depth` takes the
 -- maximum, so a value the run has still to read is bounded by the whole it is going to be part of. Said as a
 -- prefix rather than an index, because the walk's accumulated siblings are a `++` in front of the sibling
 -- (`ploop-List-shape`'s answer), not a list somebody looks up in.
@@ -4634,7 +4634,7 @@ count_depth-prefix-le [] ys x =
 count_depth-prefix-le (y ∷ xs) ys x =
   grind (items_depth, items_of, count_depth, max, Bool-decide, lengths, count_depth-prefix-le xs ys x)
 
--- A list's next sibling, with the three bounds that sibling's own `scan` was given (`src/lib.rt:358`): the
+-- A list's next sibling, with the three bounds that sibling's own `scan` was given (`src/lib.rt:369, "scan(b, at, depth + 1, max_depth, left - 1, nodes_left)"`): the
 -- bytes say what it is and how wide it is, the caller's budget says it can be afforded. The sibling is the
 -- head of what the run has still to read, so `specs.items_units` charges it for itself and for the trips in
 -- front of it -- `length items`, the trips the walk has already made -- and the container's own `count_units`,
@@ -4851,9 +4851,9 @@ count_nodes-pair-le (q ∷ qs) (suc index) p h =
 
 
 -- ---- the container arm: one term, read two ways -------------------------------
--- The container's single `Some` and its six `None`s (src/lib.rt:342-385) are claims about one term:
+-- The container arm's single `Some` and its seven `None`s (src/lib.rt:364, "return Some((built, at + 1, used));", and src/lib.rt:396, "return None;") are claims about one term:
 -- `specs.ploop` run at the walk's position with the two accumulators turned round. `loop_agrees`
--- (specs/Lib.antt:349) carries a statement between that and the loop's answer from its beginning, which is
+-- (specs/Lib.antt:349, "abbrev pub loop_agrees :") carries a statement between that and the loop's answer from its beginning, which is
 -- what `pval`'s container arm unfolds to; the two `ploop-step-*` rewrites and `ploop-suc` above do the
 -- arithmetic of one trip round. What is left is arithmetic on the three counts the contract bounds, and it
 -- comes in two shapes: `count_nodes` is a *sum*, so a run's total survives appending to it and turning it
@@ -4863,7 +4863,7 @@ count_nodes-pair-le (q ∷ qs) (suc index) p h =
 -- one thing the accumulators alone cannot say.
 
 -- A run's nodes cannot fall by appending, nor by being turned round: `specs.items_nodes` sums `count_nodes`
--- over the run (specs/Lib.antt:375-383), so order and length only ever add.
+-- over the run (specs/Lib.antt:375-377, "pub items_nodes : Value-list → ℕ items_nodes Value-list-nil = 0 items_nodes (Value-list-cons x rest) = count_nodes x + items_nodes rest"), so order and length only ever add.
 pub nodes_of_items-append-le : (xs ys : List Value) → nodes_of_items xs ≤ nodes_of_items (xs ++ ys)
 nodes_of_items-append-le xs [] = grind (append-nil)
 nodes_of_items-append-le xs (y ∷ ys) =
@@ -4897,7 +4897,7 @@ nodes_of_entries-reverse (q ∷ xs) =
   grind (reverse-cons, append_assoc, nodes_of_entries-snoc, nodes_of_entries-cons, ih)
 
 -- The value a finished loop builds, said the two ways the loop and the contract say it: `nodes_of_build`
--- (specs/Lib.antt:571) over the accumulators turned round, and `specs.count_nodes` of the value itself.
+-- (specs/Lib.antt:571, "abbrev pub nodes_of_build : ℕ → List Value → List (List ℕ × Value) → ℕ") over the accumulators turned round, and `specs.count_nodes` of the value itself.
 pub nodes_of_build-List-run : (xs : List Value) (ys : List (List ℕ × Value)) →
     nodes_of_build 0x6c (rev_of xs) ys ≡ count_nodes (VList (items_of xs))
 nodes_of_build-List-run xs ys =
@@ -4960,7 +4960,7 @@ count_units-pair-le (q ∷ xs) (suc index) p h =
   grind (ih, units_of_entries-cons, units_of_entries, entries_units, dict_of, max, Bool-decide)
 
 -- A run whose every element fits in `d` is one container deep more than `d`, which is what
--- `specs.count_depth` of the container built from it costs (specs/Lib.antt:392-405).
+-- `specs.count_depth` of the container built from it costs (specs/Lib.antt:395-396, "count_depth (VList xs) = suc (items_depth xs) count_depth (Dict xs) = suc (entries_depth xs)").
 pub count_depth-List-le : (xs : List Value) (d : ℕ) →
     ((index : ℕ) (x : Value) → get_elem? xs index ≡ Some x → count_depth x ≤ d) →
     count_depth (VList (items_of xs)) ≤ suc d
@@ -5008,7 +5008,7 @@ ploop-second-value fuel all bs items entries r j v1 k1 name h he h1 hk =
 
 -- What a `Some` out of the container arm says about the loop: the two runs it accumulated and how many
 -- bytes the loop spent. `pval` has nothing but the loop to build a value from, so a `Some` answer is a
--- `Some` loop answer at one unit less -- the same reading `container_of` (specs/Lib.antt:291) does.
+-- `Some` loop answer at one unit less -- the same reading `container_of` (specs/Lib.antt:285, "Some (cond (eqb mark 0x6c) (VList (items_of r.0.0)) (Dict (dict_of r.0.1)), suc r.1) ]") does.
 pub pval-container-parse : (f : ℕ) (bs : List ℕ) (c : ℕ) (v : Value) (n : ℕ) →
     get_or bs zero zero ≡ c → is_digit c ≡ false → c ≡ 0x6c ⊎ c ≡ 0x64 →
     pval (suc f) bs ≡ Some (v , n) →
@@ -5029,7 +5029,7 @@ pval-container-parse f bs c v n he nd cc h =
                              eqb, cond, Bool-decide))
           | inr sib ↦ (sib.0.0.0 , sib.0.0.1 , sib.0.1 , grind (sib.1, h4)) ] ]
 
--- ---- the container arm's answer: src/lib.rt:347-353 ---------------------------------
+-- ---- the container arm's answer: src/lib.rt:358-364, "if marker == E { let built = if c == L { Value::List(items) } else { Value::Dict(entries) }; return Some((built, at + 1, used));" ---------------------------------
 -- The terminator is the byte under the walk, so the loop answers with the two accumulators and the unit
 -- count it has been keeping, and every clause the contract asks of that answer is either the loop invariant
 -- read at the answer -- `loop_agrees` is what turns the walk's position back into the run `specs.pval`
@@ -5046,7 +5046,7 @@ pval-container-parse f bs c v n he nd cc h =
 -- the walk itself stands, and into a `specs.ploop` that cannot answer at all there. The last is the only
 -- thing each arm contributes, and it is a fact about the bytes at the walk's position: no bytes at all, a
 -- byte that is neither the terminator nor the start of a value, or no trips left to make.
--- The node limit is charged at the top of the loop (`src/lib.rt:341`) against `used`, which the invariant
+-- The node limit is charged at the top of the loop (`src/lib.rt:352, "if nodes_left < used {"`) against `used`, which the invariant
 -- says *is* the node count of what the accumulators hold (`ih.4`); a value that decodes at the opener holds
 -- all of them, so its own count is at least that much. The promise's `count_nodes v ≤ nodes_left` and the
 -- test that just refused are then the two ends of one number.
@@ -5082,7 +5082,7 @@ scan-returns-else-byte_at-2-clause-none known _ (v , n , hd , un , nd , dp) =
                              known.if-digit.is, known.if-c-eq105.is, is_digit, digit_char, eqb, cond,
                              Bool-decide, lengths)) ] ]
 
--- The sibling the walk was about to read refused (`src/lib.rt:358`). The refutation is `sib-of-list` and
+-- The sibling the walk was about to read refused (`src/lib.rt:371, "return None;"`). The refutation is `sib-of-list` and
 -- `sib-of-dict`: the promise the caller holds says the whole container decodes, so the run through the walk's
 -- position has a next sibling, and that sibling decodes at the unit the walk would have spent on it, within
 -- the three bounds its own call was given. Which is exactly what the sibling's `None` says cannot happen.
@@ -5101,7 +5101,7 @@ pval-unique (suc fuel) (y ∷ ys) v w n m h h2 =
          container_of, index_from, count_ok, int_ok, digits_to_nat, get_or, take, drop, lengths)
 
 -- `specs.entries_units` charges an entry for its value and the two trips in front of it (key and value,
--- `specs/Lib.antt:429-432`); `specs.entries_nodes` sums and `specs.entries_depth` takes the maximum, both
+-- `specs/Lib.antt:431-432, "entries_units (Value-Dict-pair-list-cons (Value-Dict-pair-make _ value) rest) = max (suc (suc (count_units value))) (suc (entries_units rest))"`); `specs.entries_nodes` sums and `specs.entries_depth` takes the maximum, both
 -- over the value. As prefixes, for the entry a dict's run has still to read.
 pub units_of_entries-prefix : (xs ys : List (List ℕ × Value)) (p : List ℕ × Value) →
     count_units p.1 + suc (suc (length xs)) ≤ units_of_entries (xs ++ (p ∷ ys))
@@ -5169,7 +5169,7 @@ st-step2 (suc (suc fuel)) all bs items entries x k name items' entries' n h ne p
          grind (h, ne, pe, hk, val.1)) ]
 
 -- A dict's second sibling -- the entry's value -- with the three bounds the second `scan` was given
--- (`src/lib.rt:375`, again at `left - 1`). Its units, nodes and depth are the container's, because it is the
+-- (`src/lib.rt:386, "scan(b, after_first, depth + 1, max_depth, left - 1, nodes_left)"`, again at `left - 1`). Its units, nodes and depth are the container's, because it is the
 -- value half of the entry the run pushes here (`ploop-Dict-shape` on the trip's continuation), and
 -- `specs.entries_units`, `specs.entries_nodes` and `specs.entries_depth` are all read off that value. The
 -- loop is on its dict's path, so no item has been read (`ih.11`) and the walk's `left` is the caller's fuel
@@ -5219,7 +5219,7 @@ sib2-of-dict b ps at left fuel depth max_depth nodes_left items entries items' e
    omega (cn, nd, lengths) ,
    omega (cd, dp, lengths))
 
--- A dict key that is not a byte string (`src/lib.rt:371`). `specs.ploop` matches `specs.key_of` on the
+-- A dict key that is not a byte string (`src/lib.rt:382-383, "let Value::Bytes(name) = first else { return None;"`). `specs.ploop` matches `specs.key_of` on the
 -- sibling before it reads the value, so the walk's answer here is a byte string -- and the code went on to
 -- read the very same answer at the very same fuel, which `pval-unique` says is the same value.
 pub scan-returns-else-first-clause-none {𝓁} : scan-returns-else-first-clause-none-goal {𝓁}
@@ -5269,7 +5269,7 @@ scan-returns-else-first-clause-none known _ (v , n , hd , un , nd , dp) =
                              known.if-digit.is, known.if-c-eq105.is, is_digit, digit_char, eqb, cond,
                              Bool-decide, lengths)) ] ]
 
--- The entry's value refused (`src/lib.rt:375`). The walk's trip read a key and then a value at the same fuel;
+-- The entry's value refused (`src/lib.rt:388, "return None;"`). The walk's trip read a key and then a value at the same fuel;
 -- `sib2-of-dict` puts the caller's budget behind that value, which is the witness the second sibling's
 -- refusal says cannot exist.
 pub scan-returns-else-scan-2-clause-none {𝓁} : scan-returns-else-scan-2-clause-none-goal {𝓁}
@@ -5386,7 +5386,7 @@ scan-returns-else-scan-clause-none known _ (v , n , hd , un , nd , dp) =
                              known.if-digit.is, known.if-c-eq105.is, is_digit, digit_char, eqb, cond,
                              Bool-decide, lengths)) ] ]
 
--- The sibling budget is spent (`src/lib.rt:383`'s test). `specs.ploop` with no fuel answers None for the same
+-- The sibling budget is spent (`src/lib.rt:348, "while left > 0 {"`'s test). `specs.ploop` with no fuel answers None for the same
 -- reason the loop stops: the terminator is never reached, so nothing the caller was promised can be built
 -- from the bytes the walk has left.
 pub scan-returns-then-c-eq100-clause-none {𝓁} : scan-returns-then-c-eq100-clause-none-goal {𝓁}
@@ -5585,7 +5585,7 @@ scan-returns-then-marker-eq101-clause-some known v n m same =
 -- The two recursive arms of `Value`'s marked destructor. Each says: for any limit, if the value's own node
 -- count fits it, the vector of children is droppable -- which is the same claim one level down, and holds
 -- because a child's `count_nodes` is below the parent's, which is what `items_nodes`/`entries_nodes`
--- compute. The shape is `tests/programs/vec/app/proofs/Nodes.antt:19-24`'s, with `count_nodes` in place of
+-- compute. The shape is `tests/programs/vec/app/proofs/Nodes.antt:20-23, "Node-impl-Drop-drop = record { drop-value-children-ends = λ known _ limit within index child found. let fields = known.fields_of-value in let smaller = child_is_smaller fields.value fields.children index child fields.is found in"`'s, with `count_nodes` in place of
 -- the hand-written `size` and no `child_is_smaller` lemma needed: `grind` reaches the child's bound
 -- straight from `within` and the two equations above.
 pub Value-impl-Drop-drop {𝓁} : Value-impl-Drop-drop-needs {𝓁}
@@ -5666,12 +5666,12 @@ decode-returns-then-taken-len-clause-none known hnone =
 -- parser answers with, which is the half of the pair that makes `encode` mean anything -- without it,
 -- `encode` could be a left inverse of a decoder that never agrees with it.
 --
--- Two hypotheses, both the wire's own rather than this crate's. `encodable` (specs/Lib.antt:512) keeps a
+-- Two hypotheses, both the wire's own rather than this crate's. `encodable` (specs/Lib.antt:514, "encodable (Bytes bs) = ltb (length bs) (10 ^ max_digits)") keeps a
 -- byte string's length under `10 ^ max_digits`, because `count_ok`'s fourth test refuses a count of more
--- than `max_digits` characters (specs/Lib.antt:232) and a longer string therefore has no encoding the
+-- than `max_digits` characters (specs/Lib.antt:232, "&& leb k max_digits") and a longer string therefore has no encoding the
 -- parser would accept. `windowed` is the same statement for what `encodable` does not reach: the integer
 -- magnitudes, which `int_ok`'s last two tests hold to `max_digits` characters and the i64 window
--- (specs/Lib.antt:221-223, the C's digit cap and overflow guard at src/proto/ntx_bencode.c:61 and :79), and
+-- (specs/Lib.antt:221-223, "&& leb (length ds) max_digits && cond (eqb (digits_to_nat ds) zero) (not neg) (leb (digits_to_nat ds) (limit_of neg))", the C's digit cap and overflow guard at src/proto/ntx_bencode.c:61, "if (dlen == 0 || dlen > 19) {" and src/proto/ntx_bencode.c:79, "if (v > (INT64_MAX - 9) / 10) {"), and
 -- the dictionary keys, which are byte strings on the wire (BEP 3's `<string-key>`) and so pay for a count
 -- too. A `Value` in AnTT carries a `ℤ` where the code carries an `i64`, and a `List ℕ` where it carries a
 -- buffer of the process's size, so what is a type in the code is a hypothesis here.
@@ -6038,10 +6038,10 @@ pstr-of-bytes fuel h3 bs hl rest =
 --
 -- The second hypothesis, `windowed`, is what the decoder's own leaf tests ask for and `encodable` does not
 -- give: the i64 window on an integer's magnitude -- the sixth test the integer arm makes (`int_ok`,
--- specs/Lib.antt:222) -- and, on a string, the bound that lets a count name it at all. `encodable` is the
+-- specs/Lib.antt:222-223, "&& cond (eqb (digits_to_nat ds) zero) (not neg) (leb (digits_to_nat ds) (limit_of neg))") -- and, on a string, the bound that lets a count name it at all. `encodable` is the
 -- other half: it says the *value* has an encoding, and the encoder will happily write
--- `i9223372036854775808e`, nine bytes of digits past `i64::MAX` refused on the way in
--- (src/proto/ntx_bencode.c:61, :79). A dict's keys are covered by `encodable (Bytes key)` in
+-- `i9223372036854775808e`, nineteen bytes of digits the C's own gate refuses on the way in
+-- (src/proto/ntx_bencode.c:79, "if (v > (INT64_MAX - 9) / 10) {"). A dict's keys are covered by `encodable (Bytes key)` in
 -- `windowed_entries`, since a count may name no more bytes than a string is allowed to be.
 
 -- The four forms, as a decision, in the same shape as `Bool-decide` and `List-decide`: every proof that has
@@ -6580,8 +6580,8 @@ round-claim (suc fuel) =
 -- without, and both are what `decode` itself tests at the leaves: `encodable` says a count can name every
 -- string and a depth can hold every container, `windowed` says every integer's magnitude is inside the i64
 -- window the integer arm checks. Without them the statement is false -- `encodable (Int 9223372036854775808)`
--- is `true`, `encodes` writes `i9223372036854775808e`, and `decode` refuses it (src/proto/ntx_bencode.c:61,
--- :79) -- so the brief's un-hypothesised `encode-decodes` is the deviation, not this one.
+-- is `true`, `encodes` writes `i9223372036854775808e`, and `decode` refuses it
+-- (src/proto/ntx_bencode.c:79, "if (v > (INT64_MAX - 9) / 10) {") -- so the brief's un-hypothesised `encode-decodes` is the deviation, not this one.
 --
 -- `count_units v` many rounds is enough fuel and `decodes` asks only for some: the encoder's bytes are the
 -- value's own, so every arm reads what it expects and the whole encoding is what it crosses.

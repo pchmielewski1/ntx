@@ -10,7 +10,7 @@ use testdata::magnet::MAGNET_KATS;
 /// then 64 hex characters). BEP 9 does name the `btmh` topic -- "Is the multihash formatted, hex
 /// encoded full infohash for torrents in the new metadata format" -- but it does not fix the spelling;
 /// the `1220` prefix is in no BEP, and BEP 52, fetched, names neither `magnet:` nor `btmh` nor `1220`. `B32_OF_HEX40` is the same 20 octets as `HEX40` in base 32, and `FROM_TRUNC20` the
-/// first 20 of `BTMH`, which src/proto/ntx_magnet.c:153 copies into the announce id of a link that
+/// first 20 of `BTMH`, which src/proto/ntx_magnet.c:153, "if (has_btmh && !has_btih) memcpy(out->info_hash, out->ih_v2, 20);" copies into the announce id of a link that
 /// carries only a `btmh`.
 const HEX40: &[u8] = b"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const FROM_HEX40: &[u8] = &[
@@ -101,8 +101,8 @@ fn every_field_of_every_row() {
 /// cannot pass.
 ///
 /// Each label names the line that says why the C differs: its `pct_decode` copies an escape it cannot
-/// read straight through (src/proto/ntx_magnet.c:25-34) where RFC 3986 §2.1 has no such escape, and
-/// its `name[512]`/`trackers[32][512]` (src/proto/ntx_magnet.h:10-11) are buffers, not rules.
+/// read straight through (src/proto/ntx_magnet.c:25-34, "if (c == '%' && i + 2 < srclen) { int hi = hexval(src[i + 1]); int lo = hexval(src[i + 2]); if (hi >= 0 && lo >= 0) { dst[o++] = (char)((hi << 4) | lo); i += 2; continue; } } dst[o++] = (c == '+') ? ' ' : c;") where RFC 3986 §2.1 has no such escape, and
+/// its `name[512]`/`trackers[32][512]` (src/proto/ntx_magnet.h:10-11, "char name[512]; char trackers[32][512];") are buffers, not rules.
 #[test]
 fn the_c_divergences_are_the_labelled_rows() {
     assert!(MAGNET_KATS.len() == 59);
@@ -132,7 +132,7 @@ fn is_labelled(name: &[u8]) -> bool {
 
 /// BEP 9's two `xt` forms alone, and both at once. The hybrid is the fixtures' `dual` shape: two
 /// hashes, one per field, `info_hash_v1` the `btih` value rather than a truncation -- compare the
-/// third block, where only a `btmh` came and src/proto/ntx_magnet.c:153 supplies the truncation. The
+/// third block, where only a `btmh` came and src/proto/ntx_magnet.c:153, "if (has_btmh && !has_btih) memcpy(out->info_hash, out->ih_v2, 20);" supplies the truncation. The
 /// last block is the same hybrid with the parameters the other way round: the folds read the whole
 /// parameter list, so the order cannot move a field.
 #[test]
@@ -191,7 +191,7 @@ fn both_xt_forms_and_both_at_once() {
 /// integral multiple of 8 characters with no "=" padding". A `=` in this position is §3.3's character
 /// outside the base alphabet, not §3.2's padding of a 20-octet value. A `btmh` value is 4 + 64
 /// characters, the 64 hex of a sha2-256 with its `1220` prefix, so the wrong length refuses whatever
-/// the digits are (src/proto/ntx_magnet.c:73-77).
+/// the digits are (src/proto/ntx_magnet.c:73-77, "size_t n = strlen(s); if (n != 68 || memcmp(s, \"1220\", 4) != 0) return -1; for (size_t i = 0; i < 32; i++) { int hi = hexval(s[4 + 2 * i]); int lo = hexval(s[4 + 2 * i + 1]);").
 #[test]
 fn a_hash_is_40_hex_or_32_base32_exactly() {
     assert!(parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f901234567").is_none());
@@ -211,7 +211,7 @@ fn a_hash_is_40_hex_or_32_base32_exactly() {
 
 /// A character outside the alphabet: `g` is neither a hex digit nor one of §6's 32 symbols, and the
 /// multihash prefix is compared as bytes while the hex after it is folded -- `memcmp` at
-/// src/proto/ntx_magnet.c:74 against `hexval`'s three cases at :6-11, with `strncasecmp` at :111 folding
+/// src/proto/ntx_magnet.c:74, "if (n != 68 || memcmp(s, \"1220\", 4) != 0) return -1;" against `hexval`'s three cases at :6-11, with `strncasecmp` at :111 folding
 /// the `urn:` label.
 #[test]
 fn a_character_outside_the_alphabet_refuses() {
@@ -236,7 +236,7 @@ fn a_character_outside_the_alphabet_refuses() {
 /// what to do with a string that fails a production, so refusing one is this parser's own choice.
 /// In an `xt` there is no value to read a hash out of, so the URI is
 /// refused; in a `dn`, `tr`, `ws` or `as` that parameter has no value, which is where the C differs
-/// (its `pct_decode` at src/proto/ntx_magnet.c:25-34 copies the three characters through) and why the
+/// (its `pct_decode` at src/proto/ntx_magnet.c:25-34, "if (c == '%' && i + 2 < srclen) { int hi = hexval(src[i + 1]); int lo = hexval(src[i + 2]); if (hi >= 0 && lo >= 0) { dst[o++] = (char)((hi << 4) | lo); i += 2; continue; } } dst[o++] = (c == '+') ? ' ' : c;" copies the three characters through) and why the
 /// three rows in `testdata/magnet.rt` are labelled.
 #[test]
 fn an_escape_is_a_percent_and_two_hex_digits() {
@@ -252,7 +252,7 @@ fn an_escape_is_a_percent_and_two_hex_digits() {
     assert!(percent_decode(b"%25") == Some(Vec::from(b"%")));
     assert!(percent_decode(b"%20") == Some(Vec::from(b" ")));
     // One bad `xt` refuses the URI even when another `xt` in it parsed fine
-    // (src/proto/ntx_magnet.c:111-120, test/t_magnet.c:206-221).
+    // (src/proto/ntx_magnet.c:113, "if (parse_btmh(dec + 9, out->ih_v2) != 0) return -1;", and src/proto/ntx_magnet.c:119, "if (parse_xt(dec, out->info_hash) != 0) return -1;", test/t_magnet.c:227, "check(ntx_magnet_parse(dup_btmh, &m) == -1, \"btmh-dup\");" and test/t_magnet.c:231, "check(ntx_magnet_parse(dup_btih, &m) == -1, \"btih-dup\");").
     assert!(parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f90123456%zz").is_none());
     assert!(parse(b"magnet:?xt=urn:btmh:12207d1eb831bb31f0ff6bf20b1e393087d6af9e6c94321e09e880df7d0a1d5d3b41&xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345%zz").is_none());
     match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&dn=x%zz") {
@@ -274,8 +274,8 @@ fn an_escape_is_a_percent_and_two_hex_digits() {
 }
 
 /// `+` is a space in `application/x-www-form-urlencoded`, the encoding BEP 9's examples use -- its
-/// `dn=The%20Matrix`, and test/t_magnet.c:82's `dn=Test+Torrent%20File` for `Test Torrent File`,
-/// which src/proto/ntx_magnet.c:34 is what makes true -- and `%2B` is the `+` that stayed a `+`,
+/// `dn=The%20Matrix`, and test/t_magnet.c:82, "\"&dn=Test+Torrent%20File\""'s `dn=Test+Torrent%20File` for `Test Torrent File`,
+/// which src/proto/ntx_magnet.c:34, "dst[o++] = (c == '+') ? ' ' : c;" is what makes true -- and `%2B` is the `+` that stayed a `+`,
 /// because in both parsers the escape is taken first. RFC 3986 says nothing about `+`, which is why
 /// the rule is attributed to the form encoding and not to the URI RFC.
 #[test]
@@ -296,7 +296,7 @@ fn a_plus_is_a_space_and_percent_2b_is_a_plus() {
     }
 }
 
-/// `&dn=` is a name of zero bytes and `&dn` is not a name at all: src/proto/ntx_magnet.c:104 reads a
+/// `&dn=` is a name of zero bytes and `&dn` is not a name at all: src/proto/ntx_magnet.c:104, "if (eq) {" reads a
 /// parameter only when its piece has an `=` in it, so the first sets `has_name` and the second does
 /// not. An empty announce is a value too -- BEP 9 puts no minimum on `tr` and this spec invents none
 /// -- so it is one tier of one empty announce rather than no tier. Empty pieces between the `&`s are
@@ -340,8 +340,8 @@ fn an_empty_value_is_a_value_and_a_piece_without_an_equals_is_not() {
     }
 }
 
-/// One `xt` of each kind, never two of either: src/proto/ntx_magnet.c:112 and :118 refuse a duplicate
-/// and test/t_magnet.c:206-228 pins both. The fourth case is the one a first-wins parser gets wrong --
+/// One `xt` of each kind, never two of either: src/proto/ntx_magnet.c:112, "if (has_btmh) return -1;" and src/proto/ntx_magnet.c:118, "if (has_btih) return -1;" refuse a duplicate
+/// and test/t_magnet.c:227, "check(ntx_magnet_parse(dup_btmh, &m) == -1, \"btmh-dup\");" and test/t_magnet.c:231, "check(ntx_magnet_parse(dup_btih, &m) == -1, \"btih-dup\");" pin both. The fourth case is the one a first-wins parser gets wrong --
 /// a second `btih` after a `btmh` is refused even though the URI would have been a fine hybrid
 /// without it -- and the fifth, that two `btih`s of different lengths are still two `btih`s.
 #[test]
@@ -354,8 +354,8 @@ fn an_xt_kind_never_comes_twice() {
 }
 
 /// An `xt` that is neither form refuses the whole URI, including when another `xt` in it parsed: BEP
-/// 9's "the value of the xt key ... must be" one of the two, over src/proto/ntx_magnet.c:111-120's
-/// `return -1`. A `magnet:` URI with no `xt`, no `?`, or the wrong scheme has no hash either; the
+/// 9's "the value of the xt key ... must be" one of the two, over the two `return -1` of src/proto/ntx_magnet.c:113, "if (parse_btmh(dec + 9, out->ih_v2) != 0) return -1;" and
+/// src/proto/ntx_magnet.c:119, "if (parse_xt(dec, out->info_hash) != 0) return -1;". A `magnet:` URI with no `xt`, no `?`, or the wrong scheme has no hash either; the
 /// scheme itself reads in either case, as the `strncasecmp` at :94 reads it.
 #[test]
 fn an_xt_that_is_neither_form_refuses_the_uri() {
@@ -378,7 +378,7 @@ fn an_xt_that_is_neither_form_refuses_the_uri() {
     assert!(parse(b"MAGNET:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_some());
     assert!(parse(b"MaGnEt:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678").is_some());
     // A `?` inside a value is a byte of the value, not the start of a second query: the query begins
-    // at the first `?` after the scheme (src/proto/ntx_magnet.c:96).
+    // at the first `?` after the scheme (src/proto/ntx_magnet.c:95, "const char *q = strchr(url, '?');").
     match parse(b"magnet:?xt=urn:btih:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678&dn=a%3Fb") {
         None => {
             assert!(false);
@@ -389,11 +389,11 @@ fn an_xt_that_is_neither_form_refuses_the_uri() {
     }
 }
 
-/// BEP 9's "multiple tr entries", the C's dedup at src/proto/ntx_magnet.c:132-134, `ws` and `as`
-/// first-wins (src/proto/ntx_magnet.c:122-126, :136-145), and the seed list as `[ws] ++ [as]` whatever
+/// BEP 9's "multiple tr entries", the C's dedup at src/proto/ntx_magnet.c:132-134, "if (!dup && out->n_trackers < 32) { copy_field(dec, out->trackers[out->n_trackers], 512); out->n_trackers++;", `ws` and `as`
+/// first-wins (src/proto/ntx_magnet.c:137, "if (!out->has_webseed) {" and src/proto/ntx_magnet.c:142, "if (!out->has_alt_source) {"), and the seed list as `[ws] ++ [as]` whatever
 /// order they arrived in -- docs/protocol.md's "If there is no `ws`, `as` is used as the web seed"
 /// over the one list the pinned struct has room for. The last case is the C's buffer limit rather than
-/// a rule: its `trackers[32][512]` (src/proto/ntx_magnet.h:11) stops at 32 announces, and this spec
+/// a rule: its `trackers[32][512]` (src/proto/ntx_magnet.h:11, "char trackers[32][512];") stops at 32 announces, and this spec
 /// counts all 40, which is the labelled `c-tracker-cap` row.
 #[test]
 fn many_announces_one_name_and_the_seeds_in_order() {
@@ -476,7 +476,7 @@ fn respelling_what_parse_answered_parses_to_the_same_magnet() {
             again.extend_from_slice(&escape(t)[..]);
         }
         // `[ws] ++ [as]`, so the first seed is a `ws` and the second an `as`. No row has a third: the
-        // C has one `webseed` and one `alt_source` (src/proto/ntx_magnet.h:13-14) and the spec has one
+        // C has one `webseed` and one `alt_source` (src/proto/ntx_magnet.h:13-14, "char webseed[512]; char alt_source[512];") and the spec has one
         // of each to put in the list.
         assert!(kat.webseeds.len() <= 2);
         if 0 < kat.webseeds.len() {
@@ -534,7 +534,7 @@ fn respelling_what_parse_answered_parses_to_the_same_magnet() {
 }
 
 /// The three spellings of one info-hash are one `Magnet`: BEP 9's 40 hex, BEP 9's 32 characters of
-/// base 32, and the legacy label-free form src/proto/ntx_magnet.c:41 leaves unlabelled.
+/// base 32, and the legacy label-free form src/proto/ntx_magnet.c:41, "if (strncasecmp(v, \"urn:btih:\", 9) == 0) s = v + 9;" leaves unlabelled.
 /// `B32_OF_HEX40` is RFC 4648 §6's encoding of `HEX40`'s own 20 octets, so the second and third
 /// blocks say the same hash arrived by both alphabets.
 #[test]
@@ -568,7 +568,7 @@ fn the_three_spellings_of_one_infohash_agree() {
         }
     }
     // The two alphabets overlap: `2` to `7` are hex digits and §6's six digits both. Forty of them
-    // are 40 characters, so the hex reading takes them (src/proto/ntx_magnet.c:43 before :52) and the
+    // are 40 characters, so the hex reading takes them (src/proto/ntx_magnet.c:43, "if (n == 40) {" before :52) and the
     // octets are `0x22` twenty times. Thirty-two of them are a base-32 value instead: 160 bits of
     // `11010`, i.e. `0xd6b5ad6b5a` four times over. Thirty-two `A`s are §6's zero, the all-zero hash.
     assert!(parse(b"magnet:?xt=urn:btih:2222222222222222222222222222222222222222").is_some());

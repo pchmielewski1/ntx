@@ -1591,7 +1591,7 @@ parse-returns-clause-none known eq =
 -- buffer is not a magnet this spec accepts. Three refusals are the code's own branches (`query_of`
 -- found no `?`, `xt_all_parse` found a value that is neither form, one kind appeared twice) and are
 -- in the branch record; `parsable` unfolds to `good_query` of the same parameter list, so each is the
--- same half of an `&&`. The fourth -- no `xt` at all, src/proto/ntx_magnet.c:152 -- is not a branch:
+-- same half of an `&&`. The fourth -- no `xt` at all, src/proto/ntx_magnet.c:152, "if (!has_btih && !has_btmh) return -1;" -- is not a branch:
 -- the code sees it only as the two scans both coming back empty, which is what `good_query-false`
 -- turns into `xt_values ps ≡ []` and so into `0 < length (xt_values ps) ≡ false`.
 pub parse-returns-in-None-2-clause-none {𝓁} : parse-returns-in-None-2-clause-none-goal {𝓁}
