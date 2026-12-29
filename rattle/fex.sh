@@ -20,6 +20,13 @@ if [ "${args[0]}" = "build" ] || [ "${args[0]}" = "run" ] || [ "${args[0]}" = "t
   args=("${args[0]}" --spawn_strategy=local "${args[@]:1}")
 fi
 
+# BAZEL_JOBS=N caps the action pool. The host has 20 cores and, during a proving campaign, several
+# agents: an unthrottled build pins every core for minutes at a time, which is indistinguishable
+# from a hang, and a second concurrent one starves the first. Unset keeps bazel's own default.
+if [ -n "${BAZEL_JOBS:-}" ] && [ "${BAZEL_JOBS}" -eq "${BAZEL_JOBS}" ] 2>/dev/null && [ "${BAZEL_JOBS}" -gt 0 ]; then
+  args=("${args[0]}" --jobs="${BAZEL_JOBS}" "${args[@]:1}")
+fi
+
 prelude() {
   cat <<EOF
 export PATH=$tools:\$PATH
@@ -42,6 +49,9 @@ guest_file="$log/guest-$$.sh"
   done
   printf '\n'
 } > "$guest_file"
+# A killed run used to leave its guest script behind; thousands of them accumulated during one
+# campaign in .fex-guest/, and the count is the tell that runs died rather than finished.
+trap 'rm -f "$guest_file"' EXIT INT TERM
 
 FEXBash -c "bash '$guest_file'"
 rc=$?
