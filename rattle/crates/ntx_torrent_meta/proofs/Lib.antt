@@ -15,7 +15,8 @@ from Rattle.core.specs.Traits.Cmp use list_eq
 from native.List use
     drop-drop, drop-take, drop_of_length-le, elements, ext_get_or, get_elem?, get_elem?-eq-get_or,
     get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-eq_default,
-    get_or-take, length-append, length-drop, length-take, length-take_of_le, lengths, take-append,
+    get_or-map, get_or-take, length-append, length-drop, length-map, length-take, length-take_of_le, lengths,
+    take-append,
     take-append-drop, take-length, take-suc, take-take, take_of_length-le
 from native.Bridge use le_prop
 from native.Decide use ℕ_discrete
@@ -33,7 +34,7 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌&&◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌,
     ◌⊎◌
-from std.List use append-nil, append_assoc, map, reverse, reverse-cons
+from std.List use append-nil, append_assoc, map, reverse, reverse-append, reverse-cons
 from std.Path use ap, subst, sym, ◌∙◌
 
 from Rattle.ntx_torrent_meta.crate.needs use
@@ -5054,6 +5055,10 @@ Option-decide : {A : Type 0} → (o : Option A) → (o ≡ None) ⊎ ((a : A) ×
 Option-decide None = inl refl
 Option-decide (Some a) = inr (a , refl)
 
+Nat-decide : (n : ℕ) → (n ≡ zero) ⊎ ((m : ℕ) × n ≡ suc m)
+Nat-decide zero = inl refl
+Nat-decide (suc m) = inr (m , refl)
+
 -- The bound, per file rather than per table. `sum_go`'s guard (specs/Lib.antt:678,
 -- "cond (ltb (U64_MAX - acc) (spec_length f)) None (sum_go rest (acc + spec_length f))") refuses any length that
 -- does not fit what is left of `U64_MAX`, so a head whose sum the fold still reports is inside the range
@@ -5104,6 +5109,16 @@ all_path_one-then-all_components_ok (x ∷ xs) h =
     in step x refl in
   grind (h, ih, hd)
 
+-- The bridge the `VList` arm of the row below needs. `v1_path_ok` is `all_path_one` with the emptiness
+-- refusal first: the two nil clauses differ, (specs/Lib.antt:341, "v1_path_ok [] = false") against
+-- (specs/Lib.antt:330, "all_path_one [] = true"), so the two are NOT definitionally equal at a variable,
+-- and at the call site the argument is `Value-list-view cs`, a stuck call -- `Value-list-view` matches on
+-- `cs` -- so no citation rewrites one side into the other. The equation is stated here, at the variable.
+v1-path-ok-then-all_path_one : (vs : List Value) → v1_path_ok vs ≡ true → all_path_one vs ≡ true
+unfolding v1_path_ok all_path_one path_one
+v1-path-ok-then-all_path_one [] h = grind (h)
+v1-path-ok-then-all_path_one (x ∷ vs) h = grind (h)
+
 -- One `files` entry the spec accepted carries a path that passes the table's own gate. The inversion is three cuts
 -- -- the `length` read, the `path` read, the value's constructor -- because `v1_entry` answers `None` at every
 -- other shape (specs/Lib.antt:386, "[ None ↦ None"), and the non-`VList` arms are `specs/Lib.antt:325,
@@ -5133,7 +5148,8 @@ v1-entry-then-components_ok fe f he =
                           elim d
                             [ inl po ↦
                                 grind (he, e, e2, e3, v1_entry,
-                                  all_path_one-then-all_components_ok (Value-list-view cs) po)
+                                  all_path_one-then-all_components_ok (Value-list-view cs)
+                                    (v1-path-ok-then-all_path_one (Value-list-view cs) po))
                             | inr fl ↦ grind (he, e, e2, e3, fl, v1_entry) ] ]
                   in third w refl ]
           in inner (get fe k_path) refl ]
@@ -5149,7 +5165,7 @@ v1-entry-then-components_ok fe f he =
 v1-entries-all_files : (xs : List Value) (acc : ℕ) →
     sum_go (elim (v1_entries xs) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
     all_files (elim (v1_entries xs) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
-unfolding v1_entries v1_entry all_files spec_path spec_length
+unfolding v1_entries v1_entry all_files spec_path spec_length sum_go
 v1-entries-all_files [] acc h = refl
 v1-entries-all_files (x ∷ xs) acc h =
   let d1 = Option-decide (v1_entry x) in
@@ -5160,19 +5176,18 @@ v1-entries-all_files (x ∷ xs) acc h =
         elim d2
           [ inl e2 ↦ grind (h, p.1, e2, v1_entries, all_files)
           | inr q ↦
-              let g = q.0 in
-              let hs : sum_go (g ∷ (elim (v1_entries xs) [ None ↦ [] | Some fs ↦ fs ])) acc ≢ None =
-                grind (h, p.1, q.1, v1_entries) in
-              let cs : (spec_length g ≤ U64_MAX - acc) ⊎ (U64_MAX - acc < spec_length g) = omega in
+              let hs : sum_go (p.0 ∷ q.0) acc ≢ None = grind (h, p.1, q.1, v1_entries) in
+              let cs : (spec_length p.0 ≤ U64_MAX - acc) ⊎ (U64_MAX - acc < spec_length p.0) = omega in
               elim cs
                 [ inl le ↦
-                    let gd : ltb (U64_MAX - acc) (spec_length g) ≡ false =
-                      (ltb-eq-false_iff (U64_MAX - acc) (spec_length g)).1 le in
+                    let gd : ltb (U64_MAX - acc) (spec_length p.0) ≡ false =
+                      (ltb-eq-false_iff (U64_MAX - acc) (spec_length p.0)).1 le in
                     grind (hs, p.1, q.1, gd, v1_entries,
-                      v1-entry-then-components_ok x g (grind (p.1)),
-                      v1-entries-all_files xs (acc + spec_length g) (grind (hs, gd)))
+                      sum_go-head-le q.0 p.0 acc hs,
+                      v1-entry-then-components_ok x p.0 p.1,
+                      v1-entries-all_files xs (acc + spec_length p.0) (grind (hs, gd)))
                 | inr le ↦
-                    grind (hs, p.1, q.1, (ltb-eq-true_iff (U64_MAX - acc) (spec_length g)).1 le, v1_entries) ] ] ]
+                    grind (hs, p.1, q.1, (ltb-eq-true_iff (U64_MAX - acc) (spec_length p.0)).1 le, v1_entries) ] ] ]
 
 -- The v1 arm of `files_of`, end to end. `v1_body`'s own `elim` hands the table
 -- (specs/Lib.antt:940-946, "elim (v1_files_of info (name_or info))"); its
@@ -5215,7 +5230,7 @@ all_files-of-v1-body info name ps h hn =
                                 elim dc
                                   [ inl ec ↦ grind (h, e, el, hn, ec,
                                       v1_component_ok-cons name [] ec (refl))
-                                  | inr fc ↦ grind (h, e, el, fc, hn, v1_files_of) ] ] ] ]
+                                  | inr fc ↦ grind (h, e, el, fc, hn, v1_files_of) ] ] ]
                 | inr fl ↦
                     let df2 = Bool-decide (some (get info k_files)) in
                     elim df2
@@ -5233,9 +5248,9 @@ all_files-of-v1-body info name ps h hn =
                                     | VList xs ↦ λ e3.
                                         grind (h, e, fl, ef2, pk.1, e3, hn,
                                           v1-entries-all_files (Value-list-view xs) zero
-                                            (grind (h, e, fl, ef2, pk.1, e3, sum_files))) ]
+                                            (grind (h, e, fl, ef2, pk.1, e3, total_of, sum_files))) ]
                                 in step pk.0 refl ]
-                      | inr ff ↦ grind (h, e, fl, ff, hn, v1_files_of, some) ] ] ]
+                      | inr ff ↦ grind (h, e, fl, ff, hn, v1_files_of, some) ] ] ] ]
 
 
 -- =======================  THE WALK SIDE, and the one hypothesis it needs more than it looks  =====
@@ -5262,9 +5277,17 @@ all_files-of-v1-body info name ps h hn =
 -- -- and `map` cannot change a length, so a key that was not empty stays not empty. The `nilp` equation comes out
 -- of the `is_dot`/`is_dotdot` tests themselves (specs/Lib.antt:306,
 -- "is_dot c = eqb (length c) 1 && eqb (get_or c zero zero) 0x2e"): a list of length 0 is neither.
-clean_key-non-empty : (k : List ℕ) → key_ok k ≡ true → nilp (clean_key k) ≡ false
+-- THE ROW STOOD FALSE WITHOUT A THIRD HYPOTHESIS -- `grind`'s counterexample, copied verbatim:
+-- `nilp (clean_key k)` = `true`, `k` = `[]`, `eqb (length k) 1` = `false`, `eqb (get_or k 0 0) 46` =
+-- `false`, `is_dot k` = `false`, `eqb (length k) 2` = `false`, `eqb (get_or k 1 0) 46` = `false`.
+-- `key_ok` does not rule that value out -- a vacuous test at `[]`:
+-- (specs/Lib.antt:521, "key_ok c = not (has_byte c zero)").
+-- The hypothesis `not (nilp k) ≡ true` is what excludes the shown value, and
+-- the two callers pay it -- the rows below know it from their pattern, exactly as the merkle crate's
+-- `pow2-log2-of-bit_and` takes its `1 ≤ n` from the caller and leaves its conclusion alone.
+clean_key-non-empty : (k : List ℕ) → key_ok k ≡ true → not (nilp k) ≡ true → nilp (clean_key k) ≡ false
 unfolding clean_key is_dot is_dotdot slash_under key_ok has_byte nilp map get_or
-clean_key-non-empty k hk =
+clean_key-non-empty k hk hkn =
   let dl = Bool-decide (is_dot k) in
   elim dl
     [ inl e ↦ grind (e)
@@ -5272,7 +5295,7 @@ clean_key-non-empty k hk =
         let dd = Bool-decide (is_dotdot k) in
         elim dd
           [ inl e2 ↦ grind (e2)
-          | inr e2 ↦ grind (hk, e, e2, length, map, nilp) ] ]
+          | inr e2 ↦ grind (hk, e, e2, hkn, length, map, nilp) ] ]
 
 -- A leaf's properties, from the predicate that asked for them: `leaf_ok`
 -- (specs/Lib.antt:507, "leaf_ok node = only_empty_row (get_rows node) && props_ok_node node") is `only_empty_row`
@@ -5287,33 +5310,7 @@ leaf_ok-props_ok v h =
     [ inl e ↦ grind (h, e, leaf_ok, props_ok, props_ok_node, props_of, the, dict_of)
     | inr _ ↦ grind (h) ]
 
--- The leaf's row in the table: its path is the prefix, reversed and with empty components dropped, and its length
--- is the properties dictionary's own `length`. Three cuts reach the record `leaf_file` builds, and `length_ok` is
--- what puts a `Some` on the very read that record was built from -- one term, so no inversion between them. The
--- non-emptiness of the path is the `only_empty_row` equation, which is the `nilp (get_rows node) ≡ false` that
--- `only_empty_row`'s clause (specs/Lib.antt:454, "cond (nilp k) (nilp rest) false") can only answer `true` for.
-leaf_file-clean : (node : Value) (prefix : List (List ℕ)) (f : SpecFile) →
-    leaf_file node prefix ≡ Some f → props_ok (the (props_of node)) ≡ true →
-    only_empty_row (get_rows node) ≡ true → all_components_ok prefix ≡ true → not (nilp prefix) ≡ true →
-    components_ok (spec_path f) ≡ true
-unfolding leaf_file props_of first_empty_row the props_ok length_ok root_ok root_shape props_only_two
-  only_empty_row get_rows entries_of get get_nat lookup nonneg nat_of drop_empty reverse spec_path
-  all_components_ok components_ok nilp some
-leaf_file-clean node prefix f h ok oe hp hpen =
-  let d1 = Option-decide (props_of node) in
-  elim d1
-    [ inl e ↦ grind (h, e, ok, leaf_file, props_of, the)
-    | inr props ↦
-        let d2 = Option-decide (get_nat props k_length) in
-        elim d2
-          [ inl e2 ↦ grind (h, props.1, e2, ok, leaf_file, props_of, the)
-          | inr len ↦ grind (h, props.1, len.1, ok, oe, hp, hpen,
-              all_components_ok-reverse prefix,
-              all_components_ok-then-drop_empty-id (reverse prefix)
-                (grind (hp, all_components_ok-reverse prefix)),
-              all_components_ok-drop_empty-reverse prefix hp) ] ]
-
--- The third bridge for the row above: on a list the fold accepts, `drop_empty` deletes nothing, so it is the
+-- The third bridge for the row below: on a list the fold accepts, `drop_empty` deletes nothing, so it is the
 -- identity. Read beside `all_components_ok`'s own refusal (specs/Lib.antt:1171, "cond (nilp c) false"), which is
 -- the only thing that lets a component be deleted -- the two clauses test the same `nilp`.
 all_components_ok-then-drop_empty-id : (cs : List (List ℕ)) → all_components_ok cs ≡ true →
@@ -5325,7 +5322,7 @@ all_components_ok-then-drop_empty-id (c ∷ cs) h =
   let ih : drop_empty cs ≡ cs = all_components_ok-then-drop_empty-id cs hs in
   let dn = Bool-decide (nilp c) in
   elim dn
-    [ inl e ↦ grind (h, e)
+      [ inl e ↦ grind (h, e)
     | inr e ↦ grind (h, e, ih) ]
 
 -- Two bridge facts about the fold `all_components_ok` (specs/Lib.antt:1168-1173, "all_components_ok [] = true"),
@@ -5350,7 +5347,7 @@ unfolding all_components_ok has_byte is_dot is_dotdot nilp
 all_components_ok-reverse [] = refl
 all_components_ok-reverse (c ∷ cs) =
   let ih : all_components_ok (reverse cs) ≡ all_components_ok cs = all_components_ok-reverse cs in
-  grind (ih, reverse-cons cs c, all_components_ok-app cs [ c ], all_components_ok-app (reverse cs) [ c ])
+  grind (ih, reverse-cons {A = List ℕ} c cs, all_components_ok-app cs [ c ], all_components_ok-app (reverse cs) [ c ])
 
 all_components_ok-drop_empty-reverse : (cs : List (List ℕ)) → all_components_ok cs ≡ true →
     all_components_ok (drop_empty (reverse cs)) ≡ true
@@ -5362,8 +5359,74 @@ all_components_ok-drop_empty-reverse (c ∷ cs) h =
     all_components_ok-drop_empty-reverse cs hs in
   let dn = Bool-decide (nilp c) in
   elim dn
-    [ inl e ↦ grind (h, e)
-    | inr e ↦ grind (h, e, ih, reverse-cons cs c, all_components_ok-app (drop_empty (reverse cs)) [ c ]) ]
+      [ inl e ↦ grind (h, e)
+    | inr e ↦
+        -- `reverse` stands on the `unfolding` line above, so the fold is computed and the goal
+        -- holds it in the `reverse_aux` form `reverse-cons` cannot match: the equation goes in a
+        -- typed `let` of its own, with `drop_empty-app1` at the instance, and only then is the
+        -- `and`-step (`all_components_ok-app`) asked. That is `drop_empty-reverse-skip`'s recipe
+        -- (:6549) -- `drop_empty-app1` at the component, then the fold.
+        let s0 : drop_empty (reverse (c ∷ cs)) ≡ drop_empty (reverse cs) ++ [ c ] =
+          grind (reverse-cons {A = List ℕ} c cs, drop_empty-app1 (reverse cs) c, e) in
+        grind (h, e, ih, all_components_ok-app (drop_empty (reverse cs)) [ c ], s0) ]
+
+-- `reverse` of a cons is an append onto a singleton (the `reverse-cons` above), and an append onto a
+-- singleton is never empty -- `++` computes on a constructor head, so both clauses are `refl`.
+nilp-append1 : (l : List (List ℕ)) (c : List ℕ) → nilp (l ++ [ c ]) ≡ false
+nilp-append1 [] c = refl
+nilp-append1 (x ∷ xs) c = refl
+
+nilp-reverse : (cs : List (List ℕ)) → nilp (reverse cs) ≡ nilp cs
+unfolding nilp reverse
+nilp-reverse [] = refl
+nilp-reverse (c ∷ cs) =
+  grind (nilp-reverse cs, reverse-cons {A = List ℕ} c cs, nilp-append1 (reverse cs) c)
+
+-- The two folds agree on every component and differ ONLY in the nil clause -- (specs/Lib.antt:1169,
+-- "all_components_ok [] = true") against (specs/Lib.antt:1180, "components_ok [] = false") -- so a
+-- non-empty list the one accepts the other accepts too; the cons cases are the same term once unfolded.
+components_ok-of-all_components_ok : (cs : List (List ℕ)) →
+    all_components_ok cs ≡ true → not (nilp cs) ≡ true → components_ok cs ≡ true
+unfolding all_components_ok components_ok nilp has_byte is_dot is_dotdot
+components_ok-of-all_components_ok [] h hn = grind (hn, nilp)
+components_ok-of-all_components_ok (c ∷ cs) h hn = grind (h, hn, nilp)
+
+-- The leaf's row in the table: its path is the prefix, reversed and with empty components dropped, and its length
+-- is the properties dictionary's own `length`. Three cuts reach the record `leaf_file` builds, and `length_ok` is
+-- what puts a `Some` on the very read that record was built from -- one term, so no inversion between them. The
+-- non-emptiness of the path is the `only_empty_row` equation, which is the `nilp (get_rows node) ≡ false` that
+-- `only_empty_row`'s clause (specs/Lib.antt:454, "cond (nilp k) (nilp rest) false") can only answer `true` for.
+leaf_file-clean : (node : Value) (prefix : List (List ℕ)) (f : SpecFile) →
+    leaf_file node prefix ≡ Some f → props_ok (the (props_of node)) ≡ true →
+    only_empty_row (get_rows node) ≡ true → all_components_ok prefix ≡ true → not (nilp prefix) ≡ true →
+    components_ok (spec_path f) ≡ true
+unfolding leaf_file props_of first_empty_row the props_ok length_ok root_ok root_shape props_only_two
+  only_empty_row get_rows entries_of get get_nat lookup nonneg nat_of drop_empty reverse spec_path
+  all_components_ok components_ok nilp some
+leaf_file-clean node prefix f h ok oe hp hpen =
+  let d1 = Option-decide (props_of node) in
+  elim d1
+    [ inl e ↦ grind (h, e, ok, leaf_file, props_of, the)
+    | inr props ↦
+        let d2 = Option-decide (get_nat props.0 k_length) in
+        elim d2
+          [ inl e2 ↦ grind (h, props.1, e2, ok, leaf_file, props_of, the)
+          | inr len ↦
+              -- Destruct the record first: `leaf_file` computes once `only_empty_row`, the props read and the
+              -- length read are rewritten by `oe`, `props.1` and `len.1`, and that equation is what tells the
+              -- solver `f` IS the record -- without it `spec_path f` stays free (measured: the model kept
+              -- `f.0 = []` beside the computed `Some`). Then the path is `drop_empty (reverse prefix)`, an
+              -- append-only list the fold accepts, and non-empty because `reverse` preserves emptiness.
+              let q : leaf_file node prefix ≡ Some (drop_empty (reverse prefix), len.0, root_of props.0) =
+                grind (oe, props.1, len.1, leaf_file, props_of, get_nat, some) in
+              let eid : drop_empty (reverse prefix) ≡ reverse prefix =
+                all_components_ok-then-drop_empty-id (reverse prefix)
+                  (grind (hp, all_components_ok-reverse prefix)) in
+              let dn : nilp (drop_empty (reverse prefix)) ≡ false =
+                grind (hpen, eid, nilp-reverse prefix, nilp) in
+              grind (h, q, props.1, len.1, ok, oe, hp, hpen, eid, nilp-reverse prefix,
+                components_ok-of-all_components_ok (drop_empty (reverse prefix))
+                  (all_components_ok-drop_empty-reverse prefix hp) (grind (dn))) ] ]
 
 -- The three-way induction, sum beside acceptance. Each row mirrors one clause of the function whose name it
 -- carries, as `rows_go-some` and `dir_ok-walk-some` above do. `walk`'s hypothesis is its own `cond`, spelled as
@@ -5373,51 +5436,258 @@ all_components_ok-drop_empty-reverse (c ∷ cs) h =
 -- specs/Lib.antt:619-621, "the fuel does not fall, and antt's termination check reads the text of the call").
 -- `all_components_ok prefix` is the invariant: the components already pushed,
 -- each of which `every_child_ok` asked `key_ok` of one level at a time, and which `leaf_file-clean` spends.
+-- Fuel monotonicity of the three acceptance predicates -- `dir_ok` at more fuel accepts a superset,
+-- because its clause (specs/Lib.antt:535, "dir_ok (suc fuel) v = is_dict v && not (nilp (get_rows v)) &&
+-- every_child_ok fuel (get_rows v)") asks its children one fuel shallower and the fold below it asks its
+-- rows at that fuel too, so a lift is one mutual induction in which each call goes to a strict part of
+-- the clause's own fuel patterns. `tree_child_ok`'s leaf arm (specs/Lib.antt:548, "cond (has_empty_key v) (leaf_ok v)")
+-- is the fuel's only other mention and is identical at both ends,
+-- which is why the two refusals (`child_ok_zero` at zero, `false` under a non-dictionary) need no lift.
 mutual
- walk-all_files : (fuel : ℕ) (v : Option Value) (prefix : List (List ℕ)) →
-     elim v [ None ↦ true | Some w ↦ is_dict w && dir_ok fuel w ] ≡ true →
-     all_components_ok prefix ≡ true →
-     sum_go (elim (walk fuel v prefix) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
-     all_files (elim (walk fuel v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+ unfolding dir_ok every_child_ok tree_child_ok child_ok_zero key_ok is_dict nilp get_rows has_empty_key leaf_ok
+ dir_ok-monotone : (small large : ℕ) (v : Value) → small ≤ large →
+     dir_ok small v ≡ true → dir_ok large v ≡ true
+ dir_ok-monotone small zero v hle h = grind (h, hle, dir_ok)
+ dir_ok-monotone zero (suc large) v hle h = grind (h, dir_ok)
+ dir_ok-monotone (suc small) (suc large) v hle h =
+   let d : is_dict v && not (nilp (get_rows v)) && every_child_ok small (get_rows v) ≡ true =
+     grind (h, dir_ok) in
+   let ec : every_child_ok small (get_rows v) ≡ true = grind (d, dir_ok) in
+   let ec' : every_child_ok large (get_rows v) ≡ true =
+     every_child_ok-monotone small large (get_rows v) (omega hle) ec in
+   grind (d, ec', dir_ok)
 
- rows_go-all_files : (fuel : ℕ) (rows : List (List ℕ × Value)) (prefix : List (List ℕ)) →
-     every_row_ok fuel rows ≡ true → all_components_ok prefix ≡ true →
-     sum_go (elim (rows_go fuel rows prefix) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
-     all_files (elim (rows_go fuel rows prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+ every_child_ok-monotone : (small large : ℕ) (rows : List (List ℕ × Value)) → small ≤ large →
+     every_child_ok small rows ≡ true → every_child_ok large rows ≡ true
+ every_child_ok-monotone small zero [] hle h = refl
+ every_child_ok-monotone small zero ((k , v) ∷ rest) hle h = grind (h, hle, every_child_ok)
+ every_child_ok-monotone zero (suc large) [] hle h = refl
+ every_child_ok-monotone zero (suc large) ((k , v) ∷ rest) hle h =
+   let dk = Bool-decide (key_ok k) in
+   elim dk
+     [ inl e ↦
+         let c : child_ok_zero v ≡ true = grind (h, e, every_child_ok) in
+         let t' : tree_child_ok large v ≡ true =
+           tree_child_ok-monotone zero large v (omega hle) (grind (c, tree_child_ok, child_ok_zero)) in
+         let ec' : every_child_ok (suc large) rest ≡ true =
+           every_child_ok-monotone zero (suc large) rest hle (grind (h, e, every_child_ok)) in
+         grind (h, e, t', ec', every_child_ok)
+     | inr e ↦ grind (h, e, every_child_ok) ]
+ every_child_ok-monotone (suc small) (suc large) [] hle h = refl
+ every_child_ok-monotone (suc small) (suc large) ((k , v) ∷ rest) hle h =
+   let dk = Bool-decide (key_ok k) in
+   elim dk
+     [ inl e ↦
+         let t : tree_child_ok small v ≡ true = grind (h, e, every_child_ok) in
+         let t' : tree_child_ok large v ≡ true = tree_child_ok-monotone small large v (omega hle) t in
+         let ec' : every_child_ok (suc large) rest ≡ true =
+           every_child_ok-monotone (suc small) (suc large) rest (omega hle)
+             (grind (h, e, every_child_ok)) in
+         grind (h, e, t', ec', every_child_ok)
+     | inr e ↦ grind (h, e, every_child_ok) ]
 
- walk_child-all_files : (fuel : ℕ) (v : Value) (prefix : List (List ℕ)) →
-     tree_child_ok fuel v ≡ true → all_components_ok prefix ≡ true → not (nilp prefix) ≡ true →
-     sum_go (elim (walk_child fuel v prefix) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
-     all_files (elim (walk_child fuel v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+ tree_child_ok-monotone : (small large : ℕ) (v : Value) → small ≤ large →
+     tree_child_ok small v ≡ true → tree_child_ok large v ≡ true
+ tree_child_ok-monotone zero zero v hle h = h
+ tree_child_ok-monotone (suc small) zero v hle h = elim hle [ ]
+ tree_child_ok-monotone zero (suc large) v hle h =
+   -- `tree_child_ok zero v` is `child_ok_zero v` (specs/Lib.antt:546, "tree_child_ok zero v = child_ok_zero v"),
+   -- which is `false` unless the value has a key -- and then the `suc` clause asks the same leaf arm.
+   grind (h, tree_child_ok, child_ok_zero)
+ tree_child_ok-monotone (suc small) (suc large) v hle h =
+   let dh = Bool-decide (has_empty_key v) in
+   elim dh
+     [ inl e ↦ grind (h, e, tree_child_ok, child_ok_zero)
+     | inr e ↦
+         let dc = Bool-decide (is_dict v) in
+         elim dc
+           [ inl ed ↦
+               let dm : dir_ok small v ≡ true = grind (h, e, ed, tree_child_ok) in
+               grind (h, e, ed, dir_ok-monotone small large v (omega hle) dm, tree_child_ok)
+           | inr ed ↦ grind (h, e, ed, tree_child_ok) ] ]
 
- walk_child_zero-all_files : (v : Value) (prefix : List (List ℕ)) →
-     child_ok_zero v ≡ true → all_components_ok prefix ≡ true → not (nilp prefix) ≡ true →
-     sum_go (elim (walk_child_zero v prefix) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
-     all_files (elim (walk_child_zero v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+-- `dir_ok (suc fuel)` asks its rows of `every_child_ok fuel`, which puts every child under
+-- `tree_child_ok fuel` -- the very test `every_row_ok fuel` makes -- and answers `true` at the empty list
+-- like `every_row_ok` does (specs/Lib.antt:555, "every_row_ok _ [] = true"). One induction on the rows,
+-- with the `key_ok` test cut by `Bool-decide` and the fuel cases apart, since `every_child_ok` matches on it.
+every_child_ok-then-every_row_ok : (fuel : ℕ) (rows : List (List ℕ × Value)) →
+    every_child_ok fuel rows ≡ true → every_row_ok fuel rows ≡ true
+unfolding every_child_ok every_row_ok tree_child_ok child_ok_zero key_ok
+every_child_ok-then-every_row_ok zero [] h = refl
+every_child_ok-then-every_row_ok zero ((k , v) ∷ rest) h =
+  let dk = Bool-decide (key_ok k) in
+  elim dk
+    [ inl e ↦
+        let ih : every_row_ok zero rest ≡ true =
+          every_child_ok-then-every_row_ok zero rest (grind (h, e, every_child_ok)) in
+        grind (h, e, ih, every_child_ok, every_row_ok, tree_child_ok, child_ok_zero)
+    | inr e ↦ grind (h, e, every_child_ok) ]
+every_child_ok-then-every_row_ok (suc fuel) [] h = refl
+every_child_ok-then-every_row_ok (suc fuel) ((k , v) ∷ rest) h =
+  let dk = Bool-decide (key_ok k) in
+  elim dk
+    [ inl e ↦
+        let ih : every_row_ok (suc fuel) rest ≡ true =
+          every_child_ok-then-every_row_ok (suc fuel) rest (grind (h, e, every_child_ok)) in
+        -- `every_child_ok (suc fuel)` puts this row under `tree_child_ok fuel`; `every_row_ok (suc fuel)`
+        -- asks `tree_child_ok (suc fuel)` -- one fuel deeper, which monotonicity grants.
+        grind (h, e, ih, tree_child_ok-monotone fuel (suc fuel) v omega
+          (grind (h, e, every_child_ok)), every_child_ok, every_row_ok, tree_child_ok, child_ok_zero)
+    | inr e ↦ grind (h, e, every_child_ok) ]
+
+-- The walk pushes `clean_key k` under the prefix, and `walk_child(-zero)-all_files` ask
+-- `all_components_ok` of the PUSHED prefix, which `all_components_ok prefix` alone does not give: the
+-- head component is fresh. These five rows are the byte-level facts `clean_key` owes (specs/Lib.antt:612-615,
+-- "cond (is_dot c) (0x5f ∷ []) (cond (is_dotdot c) (0x5f ∷ 0x5f ∷ []) (map slash_under c))"): the separator
+-- cannot appear (`slash_under` maps it to `0x5f`, and the dot rewrites are literals), a NUL survives only
+-- if the key had one (`key_ok` cuts that), and dot and dotdot are rewritten before they can be read --
+-- `is_dot` (specs/Lib.antt:306, "eqb (length c) 1 && eqb (get_or c zero zero) 0x2e") reads length and head,
+-- which `map slash_under` preserves (`length-map`, `get_or-map`, both quoted through
+-- `ap suc` for the successor index), so the map arm answers what the key already answered.
+has_byte-clean_key-slash : (k : List ℕ) → has_byte (clean_key k) 0x2f ≡ false
+unfolding clean_key is_dot is_dotdot has_byte slash_under nilp map
+has_byte-clean_key-slash [] = refl
+has_byte-clean_key-slash (c ∷ k) =
+  let ihs : has_byte (clean_key k) 0x2f ≡ false = has_byte-clean_key-slash k in
+  let lm : length (map slash_under k) ≡ length k = length-map k slash_under in
+  let d : eqb c 0x2f ≡ true ⊎ (eqb c 0x2f ≡ false) = Bool-decide (eqb c 0x2f) in
+  elim d
+    [ inl e ↦ grind (e, ihs, lm, has_byte, clean_key, slash_under, is_dot, is_dotdot, map, nilp,
+        length-map (map slash_under k) slash_under,
+        length-map k slash_under)
+    | inr e ↦ grind (e, ihs, lm, has_byte, clean_key, slash_under, is_dot, is_dotdot, map, nilp,
+        length-map (map slash_under k) slash_under,
+        length-map k slash_under) ]
+
+has_byte-clean_key-nul : (k : List ℕ) → key_ok k ≡ true → has_byte (clean_key k) zero ≡ false
+unfolding clean_key is_dot is_dotdot has_byte key_ok slash_under nilp map
+has_byte-clean_key-nul [] h = refl
+has_byte-clean_key-nul (c ∷ k) h =
+  let ihs : has_byte (clean_key k) zero ≡ false =
+    has_byte-clean_key-nul k (grind (h, key_ok, has_byte)) in
+  let lm : length (map slash_under k) ≡ length k = length-map k slash_under in
+  let g0 : get_or (map slash_under k) zero zero ≡ slash_under (get_or k zero zero) =
+    get_or-map k zero zero slash_under in
+  let d : eqb c 0x2f ≡ true ⊎ (eqb c 0x2f ≡ false) = Bool-decide (eqb c 0x2f) in
+  elim d
+    [ inl e ↦ grind (e, ihs, lm, g0, h, has_byte, clean_key, slash_under, is_dot, is_dotdot, map,
+        nilp, key_ok, length-map (map slash_under k) slash_under)
+    | inr e ↦ grind (e, ihs, lm, g0, h, has_byte, clean_key, slash_under, is_dot, is_dotdot, map,
+        nilp, key_ok, length-map (map slash_under k) slash_under) ]
+
+is_dot-clean_key : (k : List ℕ) → key_ok k ≡ true → is_dot (clean_key k) ≡ false
+unfolding clean_key is_dot is_dotdot has_byte key_ok slash_under nilp map
+is_dot-clean_key [] h = refl
+is_dot-clean_key (c ∷ k) h =
+  let lm : length (map slash_under k) ≡ length k = length-map k slash_under in
+  let g0 : get_or (map slash_under k) zero zero ≡ slash_under (get_or k zero zero) =
+    get_or-map k zero zero slash_under in
+  let d : eqb c 0x2f ≡ true ⊎ (eqb c 0x2f ≡ false) = Bool-decide (eqb c 0x2f) in
+  elim d
+    [ inl e ↦ grind (e, lm, g0, h, is_dot, is_dotdot, has_byte, clean_key, slash_under, map, nilp,
+        key_ok, length-map (map slash_under k) slash_under)
+    | inr e ↦ grind (e, lm, g0, h, is_dot, is_dotdot, has_byte, clean_key, slash_under, map, nilp,
+        key_ok, length-map (map slash_under k) slash_under) ]
+
+is_dotdot-clean_key : (k : List ℕ) → key_ok k ≡ true → is_dotdot (clean_key k) ≡ false
+unfolding clean_key is_dot is_dotdot has_byte key_ok slash_under nilp map
+is_dotdot-clean_key [] h = refl
+is_dotdot-clean_key (c ∷ k) h =
+  let lm : length (map slash_under k) ≡ length k = length-map k slash_under in
+  let g0 : get_or (map slash_under k) zero zero ≡ slash_under (get_or k zero zero) =
+    get_or-map k zero zero slash_under in
+  let g1 : get_or (map slash_under k) 1 zero ≡ slash_under (get_or k 1 zero) =
+    get_or-map k zero 1 slash_under in
+  let d : eqb c 0x2f ≡ true ⊎ (eqb c 0x2f ≡ false) = Bool-decide (eqb c 0x2f) in
+  elim d
+    [ inl e ↦ grind (e, lm, g0, g1, h, is_dot, is_dotdot, has_byte, clean_key, slash_under, map,
+        nilp, key_ok, length-map (map slash_under k) slash_under)
+    | inr e ↦ grind (e, lm, g0, g1, h, is_dot, is_dotdot, has_byte, clean_key, slash_under, map,
+        nilp, key_ok, length-map (map slash_under k) slash_under) ]
+
+all_components_ok-clean_key-cons : (k : List ℕ) (prefix : List (List ℕ)) →
+    key_ok k ≡ true → nilp (clean_key k) ≡ false → all_components_ok prefix ≡ true →
+    all_components_ok (clean_key k ∷ prefix) ≡ true
+unfolding all_components_ok clean_key is_dot is_dotdot has_byte nilp key_ok slash_under
+all_components_ok-clean_key-cons k prefix hk hn hp =
+  grind (hk, hn, hp, has_byte-clean_key-slash k, has_byte-clean_key-nul k hk,
+    is_dot-clean_key k hk, is_dotdot-clean_key k hk, all_components_ok, nilp)
+
+-- `walk_child_zero-all_files` stands OUTSIDE the block, above it: it matches no argument, and
+-- `primer-language` §4.5 keeps in a `mutual` block only functions that call back -- a helper that calls
+-- none goes before it. Nothing here calls the three above, so its place is in front of the block, and the
+-- block holds the three rows that match on `fuel` and call each other through it.
+walk_child_zero-all_files : (v : Value) (prefix : List (List ℕ)) (acc : ℕ) →
+    child_ok_zero v ≡ true → all_components_ok prefix ≡ true → not (nilp prefix) ≡ true →
+    sum_go (elim (walk_child_zero v prefix) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
+    all_files (elim (walk_child_zero v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+unfolding walk rows_go walk_child walk_child_zero rows_go_join tree_ok the dir_ok every_row_ok tree_child_ok
+  child_ok_zero leaf_ok leaf_file get get_rows entries_of is_dict nilp some all_files spec_files
+  spec_path spec_length all_components_ok components_ok key_ok clean_key drop_empty reverse sum_go
+  has_empty_key
+walk_child_zero-all_files v prefix acc ht hp hpen h =
+  let dh = Bool-decide (has_empty_key v) in
+  elim dh
+    [ inl eh ↦
+        let d = Option-decide (leaf_file v prefix) in
+        elim d
+          [ inl e ↦ grind (h, e, ht, eh, walk_child_zero, leaf_file, all_files)
+          | inr p ↦ grind (h, p.1, ht, eh, hp, walk_child_zero, leaf_file, all_files,
+              leaf_file-clean v prefix p.0 (grind (p.1)) (leaf_ok-props_ok v (grind (ht, eh)))
+                (grind (ht, eh)) hp hpen) ]
+    | inr eh ↦ grind (h, eh, ht, walk_child_zero, has_empty_key, child_ok_zero, all_files) ]
+
+mutual
  unfolding walk rows_go walk_child walk_child_zero rows_go_join tree_ok the dir_ok every_row_ok tree_child_ok
    child_ok_zero leaf_ok leaf_file get get_rows entries_of is_dict nilp some all_files spec_files
    spec_path spec_length all_components_ok components_ok key_ok clean_key drop_empty reverse sum_go
    has_empty_key
- walk-all_files zero v prefix ht hp h = grind (h, ht, walk, dir_ok, all_files)
- walk-all_files (suc fuel) v prefix ht hp h =
-   let d = Option-decide Value v in
+ walk-all_files : (fuel : ℕ) (v : Option Value) (prefix : List (List ℕ)) (acc : ℕ) →
+     elim v [ None ↦ true | Some w ↦ is_dict w && dir_ok fuel w ] ≡ true →
+     all_components_ok prefix ≡ true → not (nilp prefix) ≡ true →
+     sum_go (elim (walk fuel v prefix) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
+     all_files (elim (walk fuel v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+ walk-all_files zero v prefix acc ht hp hpen h = grind (h, ht, walk, dir_ok, all_files)
+ walk-all_files (suc fuel) v prefix acc ht hp hpen h =
+   let d = Option-decide v in
    elim d
      [ inl e ↦ grind (h, e, ht, walk, all_files)
      | inr p ↦
          let di = Bool-decide (is_dict p.0) in
          elim di
-           [ inl e ↦ grind (h, p.1, e, ht, walk, is_dict, all_files)
-           | inr _ ↦ grind (h, p.1, ht, walk, is_dict, dir_ok,
-               rows_go-all_files fuel (get_rows p.0) prefix (grind (ht, p.1)) hp
-                 (grind (h, p.1, walk, is_dict, dir_ok))) ] ]
+           [ inl e ↦
+               -- `Bool-decide`'s LEFT branch carries the TRUE equation (ntx_bencode/proofs/Lib.antt,
+               -- "Bool-decide : (c : Bool) → (c ≡ true) ⊎ (c ≡ false)"), so the DICTIONARY arm is this
+               -- one. `ht` is `is_dict p.0 && dir_ok (suc fuel) p.0`, whose second conjunct unfolds to
+               -- `is_dict p.0 && not (nilp (get_rows p.0)) && every_child_ok fuel (get_rows p.0)` --
+               -- and `every_child_ok fuel` is the very fuel `rows_go fuel` recurses through, converted
+               -- by the bridge lemma above. The walk equation is a typed `let` of its own, `only`ed,
+               -- so no two instances of the mutual folds' `Below` elims share one fact set -- the pair
+               -- is what made the solver refuse every hypothesis (tm-dev-FO.log, caret 5498:22).
+               let wq : walk (suc fuel) v prefix ≡ rows_go fuel (get_rows p.0) prefix =
+                 grind only (p.1, e, walk, is_dict) in
+               grind only (wq,
+                 rows_go-all_files fuel (get_rows p.0) prefix acc
+                   (every_child_ok-then-every_row_ok fuel (get_rows p.0)
+                     (grind only (p.1, ht, e, walk, is_dict, dir_ok))) hp hpen
+                   (grind (h, p.1, walk, is_dict, e, dir_ok)))
+           | inr e ↦
+               -- Not a dictionary: the same walk clause answers `None`, the `elim` answers `[]` and
+               -- `all_files []` is `true` (specs/Lib.antt:1194, "all_files [] = true").
+               let w : walk (suc fuel) v prefix ≡ None = grind (e, p.1, walk, is_dict) in
+               grind (w, all_files) ] ]
 
- rows_go-all_files zero [] prefix ht hp h = refl
- rows_go-all_files zero ((k , v) ∷ rest) prefix ht hp h =
+ rows_go-all_files : (fuel : ℕ) (rows : List (List ℕ × Value)) (prefix : List (List ℕ)) (acc : ℕ) →
+     every_row_ok fuel rows ≡ true → all_components_ok prefix ≡ true → not (nilp prefix) ≡ true →
+     sum_go (elim (rows_go fuel rows prefix) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
+     all_files (elim (rows_go fuel rows prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+ rows_go-all_files zero [] prefix acc ht hp hpen h = refl
+ rows_go-all_files zero ((k , v) ∷ rest) prefix acc ht hp hpen h =
    let dn = Bool-decide (nilp (clean_key k)) in
    elim dn
-     [ inl e ↦ grind (h, e, ht, every_row_ok, key_ok, clean_key-non-empty k)
+      [ inl e ↦ grind (h, e)
      | inr e ↦
-         let tl = elim (rows_go zero rest prefix) [ None ↦ [] | Some fs ↦ fs ] in
+         let tl = elim (rows_go zero rest prefix) as (λ x. List SpecFile) [ None ↦ [] | Some fs ↦ fs ] in
          let d1 = Option-decide (walk_child_zero v (clean_key k ∷ prefix)) in
          elim d1
            [ inl e1 ↦ grind (h, e1, ht, e, rows_go, rows_go_join, all_files)
@@ -5426,23 +5696,26 @@ mutual
                elim d2
                  [ inl e2 ↦ grind (h, p.1, e2, ht, e, rows_go, rows_go_join, all_files)
                  | inr q ↦
-                     let ds = Option-decide (sum_go p.0 zero) in
+                     let ds = Option-decide (sum_go p.0 acc) in
                      elim ds
                        [ inl e3 ↦ grind (h, p.1, q.1, e3, ht, e, rows_go, rows_go_join,
                            sum_go-app p.0 tl zero)
                        | inr st ↦
-                           grind (h, p.1, q.1, st, ht, e,
-                             walk_child_zero-all_files v (clean_key k ∷ prefix) (grind (ht, e)) hp
-                               (grind (nilp)) (grind (h, p.1, q.1, e, st, sum_go-app p.0 tl zero)),
-                             rows_go-all_files zero rest prefix (grind (h)) hp
-                               (grind (h, p.1, q.1, e, st, sum_go-app p.0 tl zero))) ] ] ] ]
- rows_go-all_files (suc fuel) [] prefix ht hp h = refl
- rows_go-all_files (suc fuel) ((k , v) ∷ rest) prefix ht hp h =
+                           grind (h, p.1, q.1, st.1, ht, e,
+                             walk_child_zero-all_files v (clean_key k ∷ prefix) acc
+                               (grind (ht, e, every_row_ok, child_ok_zero))
+                               (all_components_ok-clean_key-cons k prefix
+                                 (grind (ht, every_row_ok, key_ok)) (grind (e)) hp)
+                               (grind (e)) (grind (h, p.1, q.1, e, st.1, rows_go, rows_go_join, sum_go-app p.0 tl zero)),
+                             rows_go-all_files zero rest prefix st.0 (grind (ht, every_row_ok)) hp hpen
+                               (grind (h, p.1, q.1, e, st.1, rows_go, rows_go_join, sum_go-app p.0 tl zero))) ] ] ] ]
+ rows_go-all_files (suc fuel) [] prefix acc ht hp hpen h = refl
+ rows_go-all_files (suc fuel) ((k , v) ∷ rest) prefix acc ht hp hpen h =
    let dn = Bool-decide (nilp (clean_key k)) in
    elim dn
-     [ inl e ↦ grind (h, e, ht, every_row_ok, key_ok, clean_key-non-empty k)
+      [ inl e ↦ grind (h, e)
      | inr e ↦
-         let tl = elim (rows_go (suc fuel) rest prefix) [ None ↦ [] | Some fs ↦ fs ] in
+         let tl = elim (rows_go (suc fuel) rest prefix) as (λ x. List SpecFile) [ None ↦ [] | Some fs ↦ fs ] in
          let d1 = Option-decide (walk_child fuel v (clean_key k ∷ prefix)) in
          elim d1
            [ inl e1 ↦ grind (h, e1, ht, e, rows_go, rows_go_join, all_files)
@@ -5456,15 +5729,23 @@ mutual
                        [ inl e3 ↦ grind (h, p.1, q.1, e3, ht, e, rows_go, rows_go_join,
                            sum_go-app p.0 tl acc)
                        | inr st ↦
-                           grind (h, p.1, q.1, st, ht, e,
-                             walk_child-all_files fuel v (clean_key k ∷ prefix) (grind (ht, e)) hp
-                               (grind (nilp)) (grind (h, p.1, q.1, e, st, sum_go-app p.0 tl acc)),
-                             rows_go-all_files (suc fuel) rest prefix (grind (h)) hp
-                               (grind (h, p.1, q.1, e, st, sum_go-app p.0 tl acc))) ] ] ] ]
- walk_child-all_files zero v prefix ht hp hpen h =
+                           grind (h, p.1, q.1, st.1, ht, e,
+                             walk_child-all_files fuel v (clean_key k ∷ prefix) acc
+                               (grind (ht, e, every_row_ok, tree_child_ok))
+                               (all_components_ok-clean_key-cons k prefix
+                                 (grind (ht, every_row_ok, key_ok)) (grind (e)) hp)
+                               (grind (e)) (grind (h, p.1, q.1, e, st.1, rows_go, rows_go_join, sum_go-app p.0 tl acc)),
+                             rows_go-all_files (suc fuel) rest prefix st.0 (grind (ht, every_row_ok)) hp hpen
+                               (grind (h, p.1, q.1, e, st.1, rows_go, rows_go_join, sum_go-app p.0 tl acc))) ] ] ] ]
+
+ walk_child-all_files : (fuel : ℕ) (v : Value) (prefix : List (List ℕ)) (acc : ℕ) →
+     tree_child_ok fuel v ≡ true → all_components_ok prefix ≡ true → not (nilp prefix) ≡ true →
+     sum_go (elim (walk_child fuel v prefix) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
+     all_files (elim (walk_child fuel v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+ walk_child-all_files zero v prefix acc ht hp hpen h =
    grind (h, ht, hp, walk_child, walk_child_zero, child_ok_zero,
-     walk_child_zero-all_files v prefix (grind (ht)) hp hpen)
- walk_child-all_files (suc fuel) v prefix ht hp hpen h =
+     walk_child_zero-all_files v prefix acc (grind (ht)) hp hpen (grind (h, walk_child)))
+ walk_child-all_files (suc fuel) v prefix acc ht hp hpen h =
    let dh = Bool-decide (has_empty_key v) in
    elim dh
      [ inl eh ↦
@@ -5479,19 +5760,8 @@ mutual
          elim di
            [ inl e ↦ grind (h, eh, e, ht, walk_child, has_empty_key, is_dict, tree_child_ok, dir_ok, all_files)
            | inr _ ↦ grind (h, eh, ht, hp, walk_child, has_empty_key, is_dict, tree_child_ok, dir_ok,
-               walk-all_files fuel (Some v) prefix (grind (ht, eh)) hp
+               walk-all_files fuel (Some v) prefix acc (grind (ht, eh)) hp
                  (grind (h, walk_child, is_dict))) ] ]
- walk_child_zero-all_files v prefix ht hp hpen h =
-   let dh = Bool-decide (has_empty_key v) in
-   elim dh
-     [ inl eh ↦
-         let d = Option-decide (leaf_file v prefix) in
-         elim d
-           [ inl e ↦ grind (h, e, ht, eh, walk_child_zero, leaf_file, all_files)
-           | inr p ↦ grind (h, p.1, ht, eh, hp, walk_child_zero, leaf_file, all_files,
-               leaf_file-clean v prefix p.0 (grind (p.1)) (leaf_ok-props_ok v (grind (ht, eh)))
-                 (grind (ht, eh)) hp hpen) ]
-     | inr eh ↦ grind (h, eh, ht, walk_child_zero, has_empty_key, child_ok_zero, all_files) ]
 
 -- The tree, at the fuel `files_of` and `acceptable` both use. `tree_ok` (specs/Lib.antt:563-564,
 -- "tree_ok fuel info = elim (get info k_file_tree)") is what refuses
@@ -5508,8 +5778,8 @@ tree-files-all_files info ok h =
   elim d
     [ inl e ↦ grind (ok, e, tree_ok, tree_files_of, the)
     | inr p ↦ grind (ok, h, p.1,
-        walk-all_files FUEL (Some p.0) [] (grind (ok, p.1, tree_ok)) refl
-          (grind (h, p.1, tree_files_of, tree_ok, walk, sum_files))) ]
+        walk-all_files FUEL (Some p.0) [] zero (grind (ok, p.1, tree_ok)) refl
+          (grind (ok, tree_ok)) (grind (h, p.1, tree_files_of, tree_ok, walk, sum_files))) ]
 
 -- The v2 arm of `files_of`. `v2_body` (specs/Lib.antt:1043-1052, "elim (tree_files_of FUEL info)") puts the
 -- tree's own table in front of
@@ -5544,34 +5814,33 @@ unfolding acceptable files_of name_or name_of piece_length_of meta_version_of is
 all_files-of-acceptable-table info whole ok =
   let di = Bool-decide (is_dict info) in
   elim di
-    [ inl e ↦ grind (ok, e, acceptable, is_dict)
-    | inr eid ↦
+    [ inl ed ↦
         let dm = Option-decide (meta_version_of info) in
         elim dm
-          [ inl e ↦ grind (ok, eid, e, acceptable, meta_version_of)
+          [ inl e ↦ grind (ok, ed, e, acceptable, meta_version_of, cond)
           | inr pm ↦
               let em = pm.1 in
               let mv = pm.0 in
-              let dnm = Option-decide (List ℕ) (name_of info) in
+              let dnm = Option-decide (name_of info) in
               elim dnm
-                [ inl e ↦ grind (ok, eid, em, e, acceptable, name_of)
+                [ inl e ↦ grind (ok, ed, em, e, acceptable, name_of, cond)
                 | inr pn ↦
                     let dpl = Option-decide (piece_length_of info) in
                     elim dpl
-                      [ inl e ↦ grind (ok, eid, em, pn.1, e, acceptable, piece_length_of)
+                      [ inl e ↦ grind (ok, ed, em, pn.1, e, acceptable, piece_length_of, cond)
                       | inr pp ↦
                           let e2 = pn.1 in
                           let e3 = pp.1 in
                           let dv = Bool-decide (eqb mv 2) in
                           elim dv
                             [ inl e4 ↦
-                                grind (ok, eid, em, e2, e3, e4,
-                                  all_files-of-v2-body info whole pn.0 pp.0
-                                    (grind (ok, eid, em, e2, e3, e4)))
+                              let hv2 : v2_body info whole pn.0 pp.0 ≡ true = grind (ok, ed, em, e2, e3, e4, cond) in
+                              grind (ok, ed, em, e2, e3, e4, cond, all_files-of-v2-body info whole pn.0 pp.0 hv2)
                             | inr e4 ↦
-                                grind (ok, eid, em, e2, e3, e4,
-                                  all_files-of-v1-body info pn.0 pp.0
-                                    (grind (ok, eid, em, e2, e3, e4)) (grind (e2))) ] ] ] ] ]
+                              let hn : pn.0 ≡ name_or info = grind (e2) in
+                              let hv1 : v1_body info pp.0 ≡ true = grind (ok, ed, em, e2, e3, e4, cond) in
+                              grind (ok, ed, em, e2, e3, e4, cond, all_files-of-v1-body info pn.0 pp.0 hv1 hn) ] ] ] ]
+    | inr eid ↦ grind (ok, eid, acceptable, is_dict, cond) ]
 
 -- v1 `length` arm, the torrent `mv0-both-acceptable` certifies; the table is the one `mv0-both-table` pins. Its
 -- two arguments are `Bytes` and `Int`, no bencode list, so this is a kernel reduction: bare `refl`.
@@ -5689,7 +5958,7 @@ pub validate-returns-clause-shape {𝓁} : validate-returns-clause-shape-goal {�
 --   Why it cannot stop ntx from running: `validate` fills `name` from the same `dict_bytes` the clause compares (`src/lib.rt:1458, `let name: Vec<u8> = match dict_bytes(info, K_NAME) {``), and the C touches `name` on the accept side only at `src/core/ntx_torrent.c:228, `size_t nlen = name->sn < sizeof(t->name) - 1 ? name->sn : sizeof(t->name) - 1;`, an output-field truncation with no cap anywhere in `src/lib.rt`, so no torrent's accept/reject answer turns on it.
 --   RESIDUE, pinned here so the next reader finds it in code and not only in the table header: the C's hybrid compare truncates the name into `paths[0]` at 767 -- `src/core/ntx_torrent.c:404, `size_t nlen = namebe->sn < sizeof paths[0] - 1 ? namebe->sn : sizeof paths[0] - 1;` -- so a ≥768-byte name sharing its first 767 bytes with the tree path is ACCEPTED by the C and refused by us; that divergence carries the `testdata/torrent.rt:24, `768-byte buffers` label.
 unfolding RattleSpecs.ThisTarget.usize_bits native.List.replicate std.List.zip_with pieces_field name_of name_or bytes_of
-  meta_files all_files all_components_ok file_metas_of files_match components_ok spec_path spec_length
+  meta_files all_files all_components_ok file_metas_of files_match components_ok spec_path spec_length spec_files
   -- The three names below were added for a transfer that is real but was not the wall: `files_of`'s
   -- contract pins its result by `opt_files_eqb (specs.files_of …) result` (`src/lib.rt:1393`), i.e.
   -- `files_meta_eqb` on the two payloads (`specs/Lib.antt:1116-1119`, `:1134-1137`), while the ask is
@@ -6134,7 +6403,35 @@ validate-returns-clause-shape known m eq =
   -- The arithmetic the ask makes is one bound, `leb (spec_length f) U64_MAX`, against a goal that is itself a
   -- bound; `sum_go-elim-le` is the file's existing shape for it and no quotient-remainder identity is wanted
   -- until `ceil_total` or `n_hashes` enter an ask, which they do not here.
+  -- The instrument's antecedent, discharged. `all_files-of-acceptable-table` asks for
+    -- `acceptable info whole ≡ true` -- the SPEC predicate on two `Value`s,
+    -- (specs/Lib.antt:1056, "abbrev pub acceptable : Value → Value → Bool")
+    -- -- and a call record is not that: `acceptable`'s own contract is
+    -- (src/lib.rt:1413, "ensures { result ≡ specs.acceptable info.now whole.now }")
+    -- an equation about a call's result, so citing it in that slot is citing an implication with its antecedent
+    -- undischarged: an elaboration error, which voids the file and takes the instrument row's measurement down
+    -- with it. The equation comes from the code's own guard,
+    -- (src/lib.rt:1561, "if !acceptable(info, whole) {")
+    -- plus `eq` (`result ≡ Some m`), which says that guard did not return.
+  let ok : acceptable known.args.info.now known.args.whole.now ≡ true =
+    grind (eq, known.if-not-acceptable, known.acceptable.ensures.value)
+  in
+  -- The one bridge the ask needs and nothing in the frame supplies it. The contract hands the comparison
+    -- over as an `opt_files_eqb (specs.files_of …) (Some …) ≡ true`, and the clause that turns it into the
+    -- hypothesis the transfer lemma takes is
+    -- (specs/Lib.antt:1136, "opt_files_eqb (Some xs) (Some fm) = files_meta_eqb xs fm")
+    -- `eq` is the other half, and it is the shape of the whole row:
+    -- (src/lib.rt:1556, "(m : types.TorrentMeta) → result ≡ Some m →")
+    -- The callee's record knows its own result; only `eq` says that result is the field of the record the code
+    -- returned, so the projection needs both and neither one alone opens the term.
+  let xfer : files_meta_eqb (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
+           m.files ≡ true =
+    grind only (eq, nn, known.files_of-files.ensures.value)
+  in
   grind (eq, known, nof, kn, nm, gb, kp, nn, tr, known.at-cast-meta, known.in-Some-files_of.field-0, known.if-not-acceptable,
+    all_files-of-acceptable-table known.args.info.now known.args.whole.now ok,
+        all_files-file_metas_of-of-xfer (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
+      m.files xfer (all_files-of-acceptable-table known.args.info.now known.args.whole.now ok),
     known.in-Some.is, known.in-Some-files_of.is, known.in-Some-piece_length.is,
     known.dict_bytes-name.ensures.value, known.dict_bytes.ensures.value,
     known.dict_bytes-2.ensures.value, known.as_slice.ensures.value,
