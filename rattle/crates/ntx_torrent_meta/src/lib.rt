@@ -669,7 +669,15 @@ fn leaf_file(node: &Value, prefix: &[Vec<u8>]) -> Option<FileMeta>
     while i > 0 {
         let c = prefix[i - 1].as_slice();
         if !c.is_empty() {
-            path.push(copy_bytes(c));
+            // Bound, not nested. A call whose value lands in an argument position gets no call record, so
+            // `copy_bytes`'s own `ensures` -- `result ≡ b.now`, the only fact that says the element pushed
+            // *is* the component read -- could not be named from this frame: its fields are `as_slice-c`,
+            // `element-prefix`, `new-path`, `if-not-is_empty-2`, `loop-i`, … with no `copy_bytes` among
+            // them (measured, `tm-dev-DW.log`). This is the plan's Task 9 lesson "a call whose value *is* a
+            // match arm gets no call record -- bind it" one argument further along: an argument position is
+            // the same case. Same value, same push, one more name.
+            let copied = copy_bytes(c);
+            path.push(copied);
         }
         i -= 1;
     }
@@ -1337,12 +1345,23 @@ fn webseeds(whole: &Value) -> Vec<Vec<u8>>
 {
     let mut out: Vec<Vec<u8>> = Vec::new();
     match dict_get(whole, K_URL_LIST) {
-        Some(Value::Bytes(bs)) => out.push(copy_bytes(bs.as_slice())),
+        Some(Value::Bytes(bs)) => {
+            // Bound, not nested -- see `leaf_file`'s loop for the measured reason: a call in argument
+            // position gets no call record at all, and every element of this accumulator is one copy.
+            // `copy_bytes`'s `ensures` (`result ≡ b.now`) is the only fact that says an element *is* the
+            // bytes it came from, and it is nameable only from the call's own record.
+            let copied = copy_bytes(bs.as_slice());
+            out.push(copied);
+        }
         Some(Value::List(xs)) => {
             let mut i = 0;
             while i < xs.len() {
                 match &xs[i] {
-                    Value::Bytes(bs) => out.push(copy_bytes(bs.as_slice())),
+                    Value::Bytes(bs) => {
+                        // Bound for the same reason as the arm above; this is the push the list shape makes.
+                        let copied = copy_bytes(bs.as_slice());
+                        out.push(copied);
+                    }
                     _ => {}
                 }
                 i += 1;
@@ -1523,7 +1542,17 @@ fn hybrid_half(info: &Value, name: &[u8], fs: &[FileMeta], ps: u64) -> bool
 /// in rattle/tools/gen_vectors.py grades row by row.
 #[total]
 pub fn validate(info: &Value, whole: &Value) -> Option<TorrentMeta>
-    ensures some {
+    // `shape`, not `some`, and the difference is the whole of one open row. The generator gives the
+    // two families different obligations: a `some` clause states what the value IS, so its proof is
+    // handed a binder for the value to construct and nothing tying it to the code's return literal
+    // (measured over `b32`..`b65`: `validate-known-18`'s printable fields name every callee record --
+    // `dict_bytes`, `tree_root`, `files_of-files`, `piece_length-ps`, `webseeds`, `at-cast-meta` -- and
+    // there is no `result` among them, while the ask kept `m.files` = `x21 ∷ x22` free). A `shape`
+    // clause states facts about the record that came back, which is what this clause says, and that
+    // family's obligation is given `result ≡ Some m` against the literal -- the shape
+    // `ntx_hash_msg`'s `req_parse_at`/`hashes_write` use for exactly this (`src/lib.rt` there, both
+    // families side by side). Same text, same truth, the family that can be proved.
+    ensures shape {
         (m : types.TorrentMeta) → result ≡ Some m →
           specs.matches info.now whole.now m × specs.valid_meta m
     }
@@ -1543,7 +1572,11 @@ pub fn validate(info: &Value, whole: &Value) -> Option<TorrentMeta>
     let Some(files) = files_of(info, name.as_slice()) else {
         return None;
     };
-    Some(TorrentMeta {
+    // Bound, not inline: a record literal in argument position gets no record of its own -- the
+    // same measured rule that made a cast in argument position invisible (`/tmp/opencode/ntx/b61/`
+    // prints the ask's `m` as a free struct, `m.files` = `x21 ∷ x22`, never identified to the
+    // `files_of` result that `known.files_of-files.ensures.value` pins). As a `let`, the frame owns it.
+    let meta = TorrentMeta {
         name,
         piece_length: ps as u32,
         v1_pieces: dict_bytes(info, K_PIECES),
@@ -1552,7 +1585,8 @@ pub fn validate(info: &Value, whole: &Value) -> Option<TorrentMeta>
         private: private_flag(info),
         announce: dict_bytes(whole, K_ANNOUNCE),
         webseeds: webseeds(whole),
-    })
+    };
+    Some(meta)
 }
 
 /// Σ of the file lengths, or `None` when they would leave u64 -- the check src/core/ntx_store.c:265 makes

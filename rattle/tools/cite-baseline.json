@@ -13,7 +13,7 @@
  "crates/ntx_sha256": 9,
  "crates/ntx_sha3": 18,
  "crates/ntx_sha512": 13,
- "crates/ntx_torrent_meta": 309,
+ "crates/ntx_torrent_meta": 301,
  "crates/spike": 0,
  "crates/spike_bin": 0,
  "testdata": 116

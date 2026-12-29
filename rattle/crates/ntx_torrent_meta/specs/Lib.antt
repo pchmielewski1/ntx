@@ -1159,18 +1159,41 @@ matches info whole m =
     × pieces_field info ≡ m.v1_pieces
     × tree_root_of info ≡ m.v2_file_tree_root
 
+-- The fold, with no emptiness refusal of its own: a walk that has accepted the components it has read says
+-- nothing yet about the ones it has not. Its base is `true` because `false` here is not a refusal, it is a
+-- contradiction: `components_ok` below used to fold into its own `false` base, which made a one-component path
+-- reduce to `clean c && false` and the function constantly false. That is the same mistake this file already
+-- records and fixes for `v1_path_ok` (see the note above `v1_path_ok`, "made the function constantly false"),
+-- and the same repair -- split the fold from the non-emptiness test, which is `all_path_one`/`v1_path_ok`.
+abbrev pub all_components_ok : List (List ℕ) → Bool
+all_components_ok [] = true
+all_components_ok (c ∷ rest) =
+  cond (nilp c) false
+    (not (has_byte c 0x2f) && not (has_byte c zero) && not (is_dot c) && not (is_dotdot c)
+      && all_components_ok rest)
+
+-- Non-empty, and every component clean: `src/core/ntx_torrent.c:347, "if (!fpath || fpath->t != NTX_BE_LIST || fpath->ne == 0) return -1;"`
+-- refuses the empty path list, `ntx_store_path_append` refuses an empty component and one carrying a separator,
+-- and the whole thing is refused at the end if nothing was written (`out[0] == 0`). The emptiness test is this
+-- nil clause and the `nilp c` below, never the fold's base.
 abbrev pub components_ok : List (List ℕ) → Bool
 components_ok [] = false
 components_ok (c ∷ rest) =
   cond (nilp c) false
     (not (has_byte c 0x2f) && not (has_byte c zero) && not (is_dot c) && not (is_dotdot c)
-      && components_ok rest)
+      && all_components_ok rest)
 
+-- Every file: a non-empty path of clean components, and a length that fits `u64`. The base is `true` for the
+-- same reason -- this is a fold -- and the obligation the old `false` base was standing in for (that a torrent
+-- carry at least one file) is stated by `valid_meta` itself, as its own non-emptiness conjunct. Nothing else
+-- reads either name, and neither is read
+-- anywhere in `src/`, so no generated vector moves; the change is visible only from the contract side, which is
+-- also where its old value was falsified (`all_files` of the one-file clean table that `mv0-both-table`
+-- certifies for the acceptable `mv0-both-acceptable` torrent was `false`, by `refl`, on `tm-dev-EY.log`).
 abbrev pub all_files : List SpecFile → Bool
-all_files [] = false
+all_files [] = true
 all_files (f ∷ rest) =
-  cond (nilp (spec_path f)) false
-    (components_ok (spec_path f) && leb (spec_length f) U64_MAX && all_files rest)
+  components_ok (spec_path f) && leb (spec_length f) U64_MAX && all_files rest
 
 abbrev pub opt_none : Option (List ℕ) → Bool
 opt_none None = true

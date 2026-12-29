@@ -213,10 +213,10 @@ big_count = record {
   loop-i-measure = λ now. length now.fs - now.i;
 }
 
--- The `piece layers` walk (src/lib.rt:1011, "while i < rows.len() {") reads the pair-list that the `case` on
--- `dict_get`'s answer took apart at (src/lib.rt:1006, "let Some(Value::Dict(rows)) = dict_get(whole,
+-- The `piece layers` walk (src/lib.rt:1019, "while i < rows.len() {") reads the pair-list that the `case` on
+-- `dict_get`'s answer took apart at (src/lib.rt:1014, "let Some(Value::Dict(rows)) = dict_get(whole,
 -- K_PIECE_LAYERS) else {"), and refuses the whole dictionary the moment a value is not bytes, the guard at
--- (src/lib.rt:1012, "let Value::Bytes(v) = &rows[i].1 else {"). The checker's own name for that list in this
+-- (src/lib.rt:1020, "let Value::Bytes(v) = &rows[i].1 else {"). The checker's own name for that list in this
 -- loop's obligations is `known.in-Dict.field-0`: both rows' model dumps print it, and both print the goal
 -- asking `some (byte_rows (take known.i.result known.in-Dict.field-0)) ≡ true` (j259-FINAL.log, the blocks of
 -- `has_layer_root-loop-i-preserved` and `layers_ok-loop-i-preserved`).
@@ -248,8 +248,8 @@ has_layer_root = record {
   loop-i-measure = λ now. length now.rows - now.i;
 }
 
--- `layers_ok`'s first walk is the same dictionary read, (src/lib.rt:1036, "while i < rows.len() {") with the
--- same bytes guard at (src/lib.rt:1037, "let Value::Bytes(v) = &rows[i].1 else {"), so its some-ness conjunct
+-- `layers_ok`'s first walk is the same dictionary read, (src/lib.rt:1044, "while i < rows.len() {") with the
+-- same bytes guard at (src/lib.rt:1045, "let Value::Bytes(v) = &rows[i].1 else {"), so its some-ness conjunct
 -- moves to the same two terms for the same reason: one goal, verbatim, in both rows (j259-FINAL.log). The
 -- `entries_ok` conjunct and the whole `loop-j` invariant stay as they are -- `layers_ok-loop-j-preserved`
 -- proves today, and an edit there could only lose something.
@@ -278,7 +278,7 @@ paths_eq = record {
 
 -- `rows_eq` (src/lib.rt) walks two tables and stops at the first row whose path or length differs, exactly
 -- as the C's `tt_hybrid_layout_ok` does (src/core/ntx_torrent.c:417), so its invariant is a fold over the
--- prefix in `rows_eqb`: the v1 side has no §pieces root to agree about (specs/Lib.antt:931-938), which is why
+-- prefix in `rows_eqb`: the v1 side has no §pieces root to agree about (specs/Lib.antt:971-972, "row_eqb (p , l , _) (p₁ , l₁ , _) = paths_eqb p p₁ && eqb l l₁"), which is why
 -- the hybrid table comparison is written this way at all. (The root-comparing variant `files_eq`, whose
 -- invariant used `files_eqb2` here, was deleted 2026-12-27: no caller in any crate.)
 abbrev pub rows_eq {𝓁} : rows_eq-given {𝓁, _}
