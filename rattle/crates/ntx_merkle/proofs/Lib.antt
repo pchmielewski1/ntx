@@ -1,4 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
+-- `CS` refused the guard's case split for want of the sum's constructors: "`inl` is applied to
+-- arguments in a pattern, but no constructor `inl` is in scope: add
+-- `from RattleGenerated.Prelude use inl`" (mk-dev-CS.log at crate line 1511). `inr` joins it for the
+-- other arm. Neighbouring crates spell it the same way (rattle/crates/ntx_bits/proofs/Lib.antt:8,
+-- "inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true"), and so does
+-- rattle/crates/ntx_bencode/proofs/Lib.antt:44, "inl, inr, leb, length, ltb, max, min,".
+from RattleGenerated.Prelude use inl, inr
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.ntx_merkle.specs use
@@ -14,7 +21,18 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use
     take_next
 from std.List use zip_with
 from Prim.Native.Nat use bit_and
-from native.Bits use bit_and-div-two-pow, two-pow-pos, two-pow-le-two-pow
+from native.Bits use bit_and-div-two-pow, bit_and-two-pow-sub-one, bit_and-two-pow, two-pow-pos,
+    two-pow-le-two-pow, two-pow-lt-two-pow, test_bit-bit_and, test_bit-two-pow,
+    test_bit_of_lt-two-pow
+-- `CE` refused `bit_and` on the `unfolding` line ("`bit_and` cannot be unfolded here: take it out of
+-- this `unfolding` and use a lemma about it", mk-dev-CE.log at crate line 1213): native, from
+-- `Prim.Native.Nat`, no local declaration to mark. The first thing tried was importing the
+-- toolchain's pointwise bit theory -- `from RattleLemmas.Proofs.Bits.Sets use bit_and-ne-zero_iff,
+-- HasBit-bit_and`, rattle/compiler/lemmas/src/Proofs/Bits/Sets.antt -- and `CF` refused it whole-file
+-- ("module `RattleLemmas`: not found ... no module that a `use` line of it brings"): that tree is not
+-- visible to this build. So the bit theory is written here from the `test_bit` facts `native.Bits`
+-- does expose -- `test_bit-bit_and` ("test_bit (bit_and a b) i ≡ (test_bit a i && test_bit b i)"),
+-- which is `HasBit-bit_and`'s content in the only pointwise vocabulary that reaches us.
 from native.List use
     drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or,
     get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-take, length-append,
@@ -25,8 +43,12 @@ from native.Nat use
     div-add-mod, div-div-eq-div-mul, div-eq_of_lt, div-eq_of_lt-le, div-lt_iff_lt-mul, div-mul_cancel,
     div-one, le_antisymm, le_refl, le_total, le_trans, lt_irrefl, lt_of_le_of_lt, lt_of_not-le, mod-lt,
     max-eq_left, min-eq_left, min-eq_right, min-le_left, min-le_right, mul_comm, mul-div-mul_left,
-    one-le-pow, pow-add, pow-le-pow_left, pow-le-pow_right,
+    mod_self, one-le-pow, pow-add, pow-le-pow_left, pow-le-pow_right,
     pow-lt-pow_left, pow-suc, suc_inj
+-- `bm47/` of `mk-dev-BX.log` asked for this exact line: the kernel's `cond` spelling of `ceil_div`
+-- on this crate's records is `cond (is_le (compare (suc b) 0)) 0 (…)`, and without `is_le` in scope
+-- the two `wq` proofs were refused "`is_le` is not in scope" (`bm48/` of `mk-dev-BY.log`).
+from native.Compare use is_le
 from Prim.Native.Nat use bit_and, compare, eq, suc, zero
 from RattleGenerated.Prelude use
     Bool, List, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, pos, refl, take, true,
@@ -37,6 +59,12 @@ from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.ntx_merkle.specs use hash_of, parent_of
 from native.List use drop-drop, length-replicate, take-nil
 from native.Nat use min_comm
+-- `CG` refused the case split's name -- "`eq_dec` is not in scope" (mk-dev-CG.log at crate line
+-- 1055) -- and the visible decidability is this one: `Dec A` with `yes`/`no`, `ℕ_discrete m n`
+-- deciding equality on naturals, eliminated with `elim … [ yes e ↦ … | no h ↦ … ]` as
+-- rattle/logic/typing/src/Rules/Switches.antt does it.
+from native.Decide use ℕ_discrete, dec_le
+from Rattle.ntx_merkle.crate.contracts use ceil_div-ensures-as-written, next_pow2-ensures-as-written, pow2-ensures-as-written
 from Rattle.ntx_sha256.specs use
     add_words, be_bytes, chunks, compress, iv, k_word, md, pad, round, rounds, w_of, word_bytes
 from Rattle.ntx_sha256.specs use final_bits as sha256_bits
@@ -262,6 +290,31 @@ pub div-pow2-halve : (n e : ℕ) → n / 2 / pow2 e ≡ n / pow2 (suc e)
 div-pow2-halve n e =
   grind only (div-div-eq-div-mul n 2 (pow2 e), pow-suc (2 ^ e), mul_comm 2 (2 ^ e), pow2, with_powers)
 
+-- The two bounds that tie a ceiling quotient to its multiplication, the facts `grind` will not
+-- derive on its own over a free divisor: `bm45/` of `mk-dev-BV.log` leaves
+-- `known.piece_bytes.result * ((known.len-2.result + known.piece_bytes.result - 1) /
+-- known.piece_bytes.result)` uninterpreted in both `np` rows, and the imported list
+-- (`div-add-mod`, `div-mul_cancel`, `mul-div-mul_left`, …) says nothing about a free divisor under
+-- the spec's `cond` spelling (specs/Lib.antt:143, "ceil_div a b = cond (ltb b zero) zero ((a + b - 1) / b)").
+pub ceil_div-mul-ge : (a b : ℕ) → 0 < b → a ≤ b * ceil_div a b
+ceil_div-mul-ge a b h =
+  grind (ceil_div, cond, ltb, div-lt_iff_lt-mul, mod-lt, div-add-mod, h, lengths)
+
+pub ceil_div-mul-lt : (a b : ℕ) → 0 < b → b * ceil_div a b < a + b
+ceil_div-mul-lt a b h =
+  grind (ceil_div, cond, ltb, div-lt_iff_lt-mul, mod-lt, div-add-mod, h, lengths)
+
+-- The exact value of the multiplication the two bounds only bracket. `grind` leaves the wall atom
+-- `known.piece_bytes.result * ((known.len-2.result + known.piece_bytes.result - 1) /
+-- known.piece_bytes.result)` uninterpreted (`bm42/` of `mk-dev-BS.log` through `bm49/` of
+-- `mk-dev-BZ.log`) even with `wq1`/`wq2` cited: two inequalities bracket an atom, they do not say
+-- what it is, and a model that varies the atom between the two bounds satisfies both. This says the
+-- value, the standard quotient-remainder shape (`div-add-mod` and `mod-lt` are the imported facts it
+-- needs; `h` is the divisor's positivity the spec's zero-divisor `cond` demands).
+pub ceil_div-mul-exact : (a b : ℕ) → 0 < a → 0 < b → b * ceil_div a b ≡ a + (b - a % b) % b
+ceil_div-mul-exact a b ha h =
+  grind (ceil_div, cond, ltb, div-add-mod, mod-lt, h, ha, lengths)
+
 pub length-fold_levels : (e : ℕ) (ls : List (List ℕ)) →
     length (fold_levels e ls) ≡ length ls / pow2 e
 unfolding fold_levels
@@ -309,6 +362,20 @@ next_pow2-idem n =
   let k : ℕ = cond (leb n 1) zero (suc (log2 (n - 1))) in
   let e : next_pow2 n ≡ pow2 k = refl in
   grind (e, next_pow2, next_pow2-of-pow2 k, le_refl)
+
+-- The fact the four `verify`/`pad_pow2` rows were missing: `grind` read `length (pad_pow2 leaves)` as a
+-- free number and answered `3` for it (`bm07/verify-returns-clause-sound.txt`), because `bit_and` is an
+-- atom to it and nothing in reach says the padding's length is `2 ^ e`. `next_pow2` *is* `2 ^` of a `cond`
+-- by definition (specs/Lib.antt:195, "next_pow2 n = pow2 (cond (leb n 1) zero (suc (log2 (n - 1))))"), so
+-- the bit test is `bit_and (2 ^ k) (2 ^ k - 1)`, which is `2 ^ k % 2 ^ k` by `bit_and-two-pow-sub-one` and
+-- so `0` for any `k`. The rows below cite this at their own leaves; listed bare it is inert.
+pub is_pow2-next_pow2 : (n : ℕ) → is_pow2 (next_pow2 n) ≡ true
+unfolding is_pow2
+is_pow2-next_pow2 n =
+  let k : ℕ = cond (leb n 1) zero (suc (log2 (n - 1))) in
+  let e : next_pow2 n ≡ pow2 k = refl in
+  grind (e, bit_and-two-pow-sub-one k (pow2 k), pow2-ge-one k, mod_self (pow2 k), pow2, bit_and,
+    lengths, with_powers)
 
 -- Padding a level that is already padded to a power of two adds nothing. `verify`'s loop starts from
 -- `pad_pow2` of a list `pad_pow2` built, and the loop's invariant has to survive that: the ceiling is
@@ -420,6 +487,57 @@ path_at-root_of ls i f h hp hlt =
 -- (src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);") -- can only end at the tree's root. This half of `verify`'s contract
 -- is a promise; the other half, that such a proof exists, is `accepts_the_honest_path` in
 -- `src/tests.rt`, where it stays a test.
+-- A satisfiability pin, the shape the `all_files`/`components_ok` failure in `ntx_torrent_meta`
+-- makes cheap: a conjunctive fold whose `[]` clause is `false` is constantly false, and a contract
+-- conjunct nobody can inhabit blocks its rows for every lemma or tactic in any proof file. `verify`'s
+-- `returns-clause`/`exact` rows ask about the `true` side of this predicate, so the shortest honest
+-- tree is checked once here rather than inferred: one leaf, no turns, its own hash as its root
+-- (`pad_pow2 [ zeros32 ]` is one long, `log2 1 ≡ 0` so the walk is empty and `path_ok_go 0` asks the
+-- proof be empty, and `top_of [ zeros32 ]` is the leaf itself). `verify_ok [] 0 [] zeros32` is the
+-- same shape past the end and is *meant* to be `false`, so it is pinned too -- an always-false
+-- refusal is fine, an always-false accept is the bug. If either line were false the kernel refuses
+-- `refl` and prints the counterexample, which is the answer a citation campaign cannot give.
+pub verify_ok-inhabited : verify_ok [ zeros32 ] zero [] zeros32 ≡ true
+unfolding replicate
+verify_ok-inhabited = refl
+
+pub verify_ok-refusal-shape : verify_ok [] zero [] zeros32 ≡ false
+verify_ok-refusal-shape = refl
+
+
+-- Conjunct pins. `verify_ok-inhabited` above says the top of `verify_ok` has an inhabitant, but a
+-- top-level `refl` on a ground input only witnesses the conjunction on *that* input; a conjunct the
+-- rows actually lean on could still be an `all_files` -- a fold whose `[]` clause is `false`, hence
+-- constantly false -- and no tactic in a proof file can produce an inhabitant of that. So each
+-- predicate the fold and guard rows ask about gets its own ground `refl` on the shortest honest
+-- input, checked by the kernel rather than inferred: `piece_len_ok` and `layer_fits` at the
+-- smallest legal piece (`LEAF`, one block, `cap` exactly `np * 32`), `layer_root_ok` at its smallest
+-- acceptance, and the two bool folds the inclusion reads (`path_ok_go` with the walk and the proof
+-- both run out, `hash_eq` on one hash against itself), plus `tree_of`'s one-hash rule applied. A
+-- false line refuses `refl` with the values that made it fail: that is the answer, not a failure.
+pub piece_len_ok-LEAF-accepts : piece_len_ok LEAF ≡ true
+unfolding piece_len_ok is_pow2 pow2 LEAF
+piece_len_ok-LEAF-accepts = refl
+
+pub layer_fits-LEAF-accepts : layer_fits LEAF LEAF 32 ≡ true
+unfolding layer_fits layer_slots layer_L blocks_per_piece next_pow2 pow2 log2 ceil_div LEAF
+layer_fits-LEAF-accepts = refl
+
+pub layer_root_ok-LEAF-accepts : layer_root_ok 1 LEAF LEAF ≡ true
+unfolding layer_root_ok layer_target layer_slots layer_L blocks_per_piece next_pow2 pow2 log2
+  ceil_div LEAF MAX_LEAVES
+layer_root_ok-LEAF-accepts = refl
+
+pub path_ok_go-runs-out : path_ok_go zero [ zeros32 ] zero [] ≡ true
+path_ok_go-runs-out = refl
+
+pub hash_eq-self : hash_eq zeros32 zeros32 ≡ true
+unfolding replicate
+hash_eq-self = refl
+
+pub tree_of-one-hash : tree_of [ zeros32 ] zeros32
+tree_of-one-hash = single zeros32
+
 pub verify_ok-sound : (leaves : List (List ℕ)) (index : ℕ) (proof : List (List ℕ))
     (root : List ℕ) → verify_ok leaves index proof root ≡ true → tree_of (pad_pow2 leaves) root
 verify_ok-sound leaves index proof root h =
@@ -985,15 +1103,93 @@ unfolding is_pow2
 pow2-log2-of-is_pow2 n h =
   grind (bit-and-n-n-1-nonzero n, is_pow2, pow2, log2-pow2, lengths, h)
 
+-- The other half of the characterisation, pointed the way the rows need it: from the guard's test to
+-- the number *being* `2 ^` of something. Stated on the `bit_and` equation itself, not on `is_pow2`:
+-- `CG`'s model had kept `is_pow2` as an atom beside a piece length that fails the test, so an
+-- hypothesis phrased through the abbreviation is something `grind` may never look inside, while the
+-- equation is the native term the ask names. The proof is `bit-and-n-n-1-nonzero` read
+-- contrapositively -- a set bit below the top survives the `and` with the predecessor -- with one
+-- classical step, whether `pow2 (log2 n)` is `n`, decided by `ℕ_discrete` and split with `elim`; the
+-- `no` branch's contradiction is exactly the lemma's conclusion against the hypothesis, and the
+-- `yes` branch is the goal itself. `h` needs no citation: outside `only`, `grind` reads the
+-- hypotheses in reach, and `CH`'s refusal said so -- "take `only` out -- under `only` the hypotheses
+-- are just those that the goal binds", and this goal binds none of them (mk-dev-CH.log at crate line
+-- 1062, where the same model printed `n` = 0, `2 ^ log2 n` = 1). No evaluation of `bit_and`
+-- anywhere: `bit_and-two-pow` and `two-pow-pos` are offered so the bit story is in reach.
+-- `CI`'s print then said the trouble was the statement, not the tactic: "the hypotheses hold, and the
+-- goal fails, where it asks for `pow2 (log2 n) ≡ n`, at `2 ^ log2 n` = `1`, `n` = `0`, `bit_and n
+-- (n - 1)` = `0`" -- the lemma was false, because truncated subtraction makes the test pass at zero
+-- (`0 - 1 ≡ 0`, so `bit_and 0 0 ≡ 0`) while `pow2 (log2 0) ≡ 1`. Repaired the standing way: a
+-- hypothesis that rules the value out, paid for by the caller, conclusion untouched.
+pub pow2-log2-of-bit_and : (n : ℕ) → 1 ≤ n → bit_and n (n - 1) ≡ 0 → pow2 (log2 n) ≡ n
+pow2-log2-of-bit_and n hn h =
+  elim (ℕ_discrete (pow2 (log2 n)) n) [
+    yes e ↦ e
+  | no differs ↦ grind (bit-and-n-n-1-nonzero n, hn, differs, pow2, log2-pow2, lengths)
+  ]
+
+-- The same fact in the guard's own words, for a caller that has `piece_len_ok` rather than the bit
+-- equation. `unfolding is_pow2` puts the test into this statement at the kernel, so `grind` meets
+-- `bit_and n (n - 1) ≡ 0` rather than the atom `CG`'s model dodged.
+pub is_pow2-pow2 : (n : ℕ) → is_pow2 n ≡ true → pow2 (log2 n) ≡ n
+unfolding is_pow2
+is_pow2-pow2 n h =
+  grind (pow2-log2-of-bit_and n, is_pow2, bit-and-n-n-1-nonzero n, pow2, log2-pow2, lengths, h)
+
+-- The guard's own positivity, in the form the two lemmas above ask for: `piece_len_ok` is the test
+-- plus `LEAF ≤ piece_len` (specs/Lib.antt:266, "piece_len_ok piece_len = is_pow2 piece_len && leb
+-- LEAF piece_len"), and `LEAF ≡ 2 ^ 14`, so a guarded piece length is at least one. Rows hand this
+-- to `pow2-log2-of-bit_and` rather than re-deriving it four times.
+
+-- Two corollaries of `is_pow2-next_pow2` and `pow2-log2-of-is_pow2`, each stated so a row cites *one*
+-- instance instead of handing `grind` an open `∀` to instantiate over every arithmetic term in reach --
+-- which is what pushed the four `np`/`target` rows past its limit of instances of lemmas
+-- (`bm10/` of `mk-dev-AI.log`). Both are the C's own arithmetic: `ntx_next_pow2` answers a power of two
+-- (src/core/ntx_merkle.c:22, "while (p < n) p <<= 1;") and so is `piece_len / LEAF` under the guard.
+pub pow2-log2-next_pow2 : (n : ℕ) → pow2 (log2 (next_pow2 n)) ≡ next_pow2 n
+pow2-log2-next_pow2 n = pow2-log2-of-is_pow2 (next_pow2 n) (is_pow2-next_pow2 n)
+
+-- `piece_len / LEAF` is a power of two when the guard holds (`src/core/ntx_merkle.c:79,
+-- "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;"`), so the `log2`
+-- the spec takes of it -- `layer_L`, specs/Lib.antt:272, "layer_L piece_len = log2 (blocks_per_piece piece_len)" --
+-- is an exponent, not an opaque term. `LEAF ≡ 2 ^ 14` (src/core/ntx_merkle.h:27,
+-- "#define NTX_MERKLE_LEAF 16384u") is what makes the division a `2 ^` of a difference.
+pub is_pow2-div-LEAF : (n : ℕ) → piece_len_ok n ≡ true → is_pow2 (n / LEAF) ≡ true
+unfolding is_pow2 piece_len_ok
+is_pow2-div-LEAF n h =
+  let pe : pow2 (log2 n) ≡ n =
+    pow2-log2-of-is_pow2 n (grind only (piece_len_ok, is_pow2, lengths, h)) in
+  let ge : LEAF ≤ n = grind only (piece_len_ok, is_pow2, lengths, h) in
+  let k : ℕ = log2 n in
+  let ke : 14 ≤ log2 n =
+    grind only (pe, ge, LEAF, two-pow-lt-two-pow (log2 n) 14, two-pow-le-two-pow, pow2,
+      lengths) in
+  let dk : n / LEAF ≡ pow2 (k - 14) =
+    grind (pe, ke, LEAF, pow-add 2 (k - 14) 14, pow2-ge-one 14, mul_comm, div-mul_cancel, pow2,
+      lengths, with_powers) in
+  grind (dk, bit_and-two-pow-sub-one (k - 14) (pow2 (k - 14)), mod_self (pow2 (k - 14)),
+    pow2-ge-one (k - 14), is_pow2, pow2, bit_and, lengths)
+
 -- A power of two that sits between two consecutive doublings of another, times the leaf, *is* the lower
--- one: `[2 ^ (m + 4), 2 ^ (m + 5))` holds exactly one power of two. That single fact is what turns the
+-- one: `[2 ^ (m + 14), 2 ^ (m + 15))` holds exactly one power of two, since `LEAF ≡ 2 ^ 14`
+-- (src/core/ntx_merkle.h:27, "#define NTX_MERKLE_LEAF 16384u"). That single fact is what turns the
 -- `log2` bounds on `piece_len / LEAF` into `pow2 (layer_L piece_len) * LEAF ≡ piece_len`, and no imported
--- lemma says it -- `native.Bits`'s are about masks.
+-- lemma says it -- `native.Bits`'s are about masks. The `2 ^`-side of it is `log2-unique`, which says two
+-- exponents bounding the same number are equal; `grind`'s own model could not even decide `2 ^ e` for a
+-- symbolic `e` (it printed `2 ^ e = 16385` beside `e = 2`, `bm01/pow2-of-between.txt`), so the leaf is
+-- pinned as a local fact rather than left to compute. It stays a local `let` on purpose: with the same
+-- fact as a `pub` lemma, and with `mul_assoc`/`mul_left_comm` imported for its proof, eight rows of the
+-- `pow2 × LEAF` family started stopping at their limits instead of closing (`bm02/`, `bm04/` of
+-- `mk-dev-AB.log`/`mk-dev-AD.log`), so nothing from its proof is left in the file's ambient fact set.
 pub pow2-of-between : (m e : ℕ) → pow2 m * LEAF ≤ pow2 e → pow2 e < pow2 (suc m) * LEAF →
     pow2 m * LEAF ≡ pow2 e
 unfolding pow2
 pow2-of-between m e lo hi =
-  grind (pow-suc, pow-le-pow_right, pow2-ge-one, lo, hi)
+  let leaf : (n : ℕ) → pow2 n * LEAF ≡ pow2 (n + 14) =
+    λ n. grind (pow-add 2 n 14, pow2, LEAF, mul_comm, with_powers) in
+  let d : suc m + 14 ≡ suc (m + 14) = omega in
+  grind (log2-unique (m + 14) e (pow2 e), leaf m, leaf (suc m), d, lo, hi, pow2, LEAF,
+    pow2-ge-one, pow-suc, le_refl, le_trans, lt_of_le_of_lt, with_powers)
 
 pub pow2-layer_L : (piece_len : ℕ) → piece_len_ok piece_len ≡ true →
     pow2 (layer_L piece_len) * LEAF ≡ piece_len
@@ -1016,8 +1212,11 @@ pow2-layer_L piece_len h =
 -- `pow2 (layer_L piece_len) * LEAF ≡ piece_len` -- is not stated here as a lemma. It is the one fact in
 -- this file that would need bit-level induction over `Nat.bit_and`, which none of the lemmas imported
 -- above speak: `grind` left `bit_and piece_len (piece_len - 1)` opaque in its model each time. It is
--- not needed either: the five clauses that first asked for it close from `layer_fits`, `layer_slots`
--- and `layer_target` alone, which is what they were written against.
+-- not needed for those five clauses: they close from `layer_fits`, `layer_slots` and `layer_target`
+-- alone, which is what they were written against. It *is* needed -- as `layer_L-le-32` above, not as
+-- this equation -- by the two `np-cap-clause` rows, whose guard arithmetic compares a code-side
+-- `next_pow2 … / pow2 …` against the spec's `layer_slots`: `pow2`'s contract gives its equation only
+-- under `e ≤ 32` (`mk-dev-DE.log`), and `mk-dev-DI.log` showed no hypothesis bounds `piece_len`.
 -- ---- the two shapes the copy loop and the walk are closed with ---------------------------------
 
 -- Filling one more slot is `take` one further: the `out` loop of `ntx_merkle_file_layer` pushes
@@ -1078,9 +1277,17 @@ pub path_ok_first-snoc : (k : ℕ) → (ls : List (List ℕ)) → (i : ℕ) → 
         && hash_eq (get_or (fold_levels k ls) (mate_of (i / pow2 k)) zeros32) (get_or proof k zeros32))
 unfolding path_ok_first fold_levels
 path_ok_first-snoc zero ls i proof hk = grind (pow2, mate_of, lengths)
-path_ok_first-snoc (suc k) ls i proof hk =
+-- `k < length proof` makes the proof a cons, and the turn being added is the one it carries: with
+-- `proof ≡ q ∷ rest` the walk's first step peels `q` off both sides and the obligation left is this same
+-- row at `k`, at `(halves ls)` and `i / 2`, on `rest` -- where the hypothesis still holds, since
+-- `length rest ≡ k`. Citing it at `proof` instead (as this row did) asks for the turn at `proof[k]` from a
+-- list one entry shorter, which is why `grind` stopped at its comparison limit and printed a model with
+-- `ls ≡ []` beside `2 ^ suc k ≡ 0` (`bm01/path_ok_first-snoc.txt`).
+path_ok_first-snoc (suc k) ls i [] hk = grind (path_ok_first, fold_levels, lengths, hk)
+path_ok_first-snoc (suc k) ls i (q ∷ rest) hk =
   grind (path_ok_first, fold_levels, halves, get_or, get_elem?-eq-get_or, mate_of, hash_eq, pow2,
-    div-pow2-halve i k, lengths, path_ok_first-snoc k (halves ls) (i / 2) proof (omega (lengths, hk)))
+    pow-suc, div-pow2-halve i k, div-pow2-halve i (suc k), lengths, hk,
+    path_ok_first-snoc k (halves ls) (i / 2) rest (omega (lengths, hk)))
 
 -- And a walk that ran out of fuel and of proof together is a passing walk: `path_ok_go`'s last conjunct is
 -- only the length, which the caller's `proof.len() != steps` refusal supplies. This is the fact that turns
@@ -1117,74 +1324,1136 @@ piece_level_root-returns known =
 -- file's piece count, `slots` is `layer_slots` at the same exponent, `cap` bounds `np * 32`.
 pub file_piece_layer-returns-then-np-cap-clause-none {𝓁} :
     file_piece_layer-returns-then-np-cap-clause-none-goal {𝓁}
-unfolding layer_fits layer_slots
+  -- The branch is destructed below, which is what was missing. `CQ`'s probe asked
+  -- `known.after-if-np-slots-2` for a field and was answered with its inventory (mk-dev-CQ.log at
+  -- crate line 1294): "record {branch : Either {𝓁, 0, 0} record {if-np-slots : record {is :
+  -- known.slots.result < known.ceil_div-np.result}} record {if-np-slots : record {is :
+  -- known.ceil_div-np.result ≤ known.slots.result}; if-np-cap : record {is : known.args.cap <
+  -- known.ceil_div-np.result * 32}}}" -- "its fields are `branch`". Nothing in this row ever asked
+  -- that variable which side it is, so `grind` kept it free and both `leb` facts of `layer_fits` and
+  -- the guard's refusal stayed consistent: a model, not a hard goal. A probe of `known.slots`
+  -- (`mk-dev-CQ.log` at crate line 1326) confirmed the call records' value equations are the fields
+  -- `result`, `is`, `range` -- and this row's list already carried `known.slots.is`,
+  -- `known.leaf_blocks.is` and the `ensures.value` of the rest, so the identifications were not the
+  -- gap. The hand-check agrees: with `piece_len_ok` and `layer_fits` both `true` the guard's own
+  -- disjunction is unsatisfiable (`slots < np` against `np ≤ slots`, `cap < np * 32` against
+  -- `np * 32 ≤ cap`), so this arm's `⊥` is real and the two cases below are the whole ask.
+unfolding replicate zip_with RattleSpecs.ThisTarget.usize_bits piece_len_ok is_pow2 blocks_per_piece layer_fits layer_root_ok layer_target layer_slots next_pow2 pad_pow2 pad_to layer_L ceil_div pow2 log2
 file_piece_layer-returns-then-np-cap-clause-none known =
-  grind (known, pow2-layer_L, next_pow2-le_pow2, le-next_pow2, ceil_div, layer_L, lengths,
-    with_powers)
-
+  -- `log2` is the spec's own halving loop (specs/Lib.antt:183,
+  -- "log2_go x (suc f) = cond (leb x 1) zero (suc (log2_go (x / 2) f))"), so on a symbolic argument
+  -- `grind` leaves `log2 t` as an atom: its model answered 32 for `log2 (ceil_div … LEAF - 1)`,
+  -- whose value is 1 (`bm10/` of `mk-dev-AI.log`). Each such term therefore arrives as a closed
+  -- equation bound here, not as an open `∀` for `grind` to instantiate over the row's arithmetic --
+  -- that is what had taken these rows past its limit of instances of lemmas. The guard's `np` is a call, so its contract equation is cited too:
+  let ok : piece_len_ok known.args.piece_len ≡ true =
+    grind (known,
+    known.leaf_blocks.is, piece_len_ok, is_pow2, lengths) in
+  let e : pow2 (layer_L known.args.piece_len) * LEAF ≡ known.args.piece_len =
+    pow2-layer_L known.args.piece_len ok in
+  let qe : pow2 (log2 (known.args.piece_len / LEAF)) ≡ known.args.piece_len / LEAF =
+    pow2-log2-of-is_pow2 (known.args.piece_len / LEAF)
+      (is_pow2-div-LEAF known.args.piece_len ok) in
+  let bz : bit_and known.args.piece_len (known.args.piece_len - 1) ≡ zero =
+    grind (ok, is_pow2, piece_len_ok, lengths) in
+  let nl : pow2 (layer_L known.args.piece_len) ≡ known.args.piece_len / LEAF =
+    grind (qe, pow2, layer_L, blocks_per_piece, LEAF, lengths) in
+  -- The same fact in the spelling the goal uses. The ask names `2 ^ layer_L piece_len`, and a
+  -- hypothesis about `pow2 (layer_L piece_len)` rewrites nothing it cannot match: that is why `nl`
+  -- sat unused through `bm42/` of `mk-dev-BS.log` and `bm44/` of `mk-dev-BU.log` while the very same
+  -- model value was pinned nowhere else.
+  let nl2 : 2 ^ layer_L known.args.piece_len ≡ known.args.piece_len / LEAF =
+    grind (nl, pow2, layer_L, lengths) in
+  -- The piece length's pow2-ness, in the shapes the ask prints. `bm52/` of `mk-dev-CC.log` leaves
+  -- `bit_and known.args.piece_len (known.args.piece_len - 1)`, `2 ^ layer_L known.args.piece_len`
+  -- and `layer_L known.args.piece_len` uninterpreted while its model takes `known.args.piece_len` =
+  -- 81920 -- not a power of two -- although `ok` says `piece_len_ok` is `true` there: the guard is
+  -- reaching the model as an atom, not as the test it abbreviates. `CE`'s model is the proof: it kept
+  -- `known.args.piece_len` = 81920, which fails the test, with an `ib : is_pow2 piece_len ≡ true` in
+  -- play -- an equation about the `is_pow2` atom constrains nothing. The kernel does unfold the
+  -- abbreviation in a `let`'s *stated type* (how `is_pow2-div-LEAF` was built), so `ba` states the
+  -- guard's real content directly, `bit_and piece_len (piece_len - 1) ≡ 0`, an equation about the
+  -- native function the model cannot reinterpret; `pib` then reads the piece length's `2 ^`-form off
+  -- `pow2-log2-of-bit_and`, the crate's contrapositive of `bit-and-n-n-1-nonzero` stated on the
+  -- `bit_and` equation itself (not on `is_pow2`, which `CG`'s model had kept an atom), so the ask's
+  -- own spelling is what gets pinned.
+  let ba : bit_and known.args.piece_len (known.args.piece_len - 1) ≡ 0 =
+    grind (ok, piece_len_ok, is_pow2, lengths) in
+  let pn1 : 1 ≤ known.args.piece_len =
+    grind (ok, piece_len_ok, LEAF, pow2, lengths) in
+  let pib : pow2 (log2 known.args.piece_len) ≡ known.args.piece_len =
+    pow2-log2-of-bit_and known.args.piece_len pn1 ba in
+  -- `layer_L`'s own abbreviation, stated where `grind` will read it: the asks name
+  -- `layer_L known.args.piece_len` and `2 ^ layer_L known.args.piece_len` among the terms they did
+  -- not look into (`bm58/` of `mk-dev-CJ.log`, `bm60/` of `mk-dev-CL.log`), and the equation above
+  -- speaks of `log2 known.args.piece_len`, a different term -- `layer_L` is the exponent of the
+  -- *block* count (specs/Lib.antt:272, "layer_L piece_len = log2 (blocks_per_piece piece_len)" with
+  -- :226, "blocks_per_piece piece_len = piece_len / LEAF"), so nothing yet identifies it with
+  -- `log2 (piece_len / LEAF)`. This is that closed equation, one per unlooked-into term.
+  let ll : layer_L known.args.piece_len ≡ log2 (known.args.piece_len / LEAF) =
+    grind (layer_L, blocks_per_piece, lengths) in
+  -- `piece_bytes.result` is a cast the model left possibly zero: the division in the row's wall term
+  -- (`bm45/` of `mk-dev-BV.log`) is taken against it, and `ceil_div`'s spec spells return `0` for a
+  -- zero divisor (specs/Lib.antt:143, "ceil_div a b = cond (ltb b zero) zero ((a + b - 1) / b)"),
+  -- so every bound needs its positivity. The two instances cited below are the wall's own operands.
+  let bz0 : 0 < known.piece_bytes.result =
+    grind (known.piece_bytes.is, ok, piece_len_ok, is_pow2, lengths) in
+  -- The wall as first build (BX) taught the shapes do not match: the ascription
+  -- "`known.piece_bytes.result * ((known.len-2.result + known.piece_bytes.result - 1) /
+  -- known.piece_bytes.result) ≥ known.len-2.result`" (expected) was refused against
+  -- "`known.len-2.result ≤ known.piece_bytes.result * ceil_div known.len-2.result
+  -- known.piece_bytes.result`" (found), "the two types differ only where one has `((known.len-2.result
+  -- + known.piece_bytes.result - 1) / known.piece_bytes.result)`" and the other
+  -- "`cond (is_le (compare (suc known.piece_bytes.result) 0)) 0 ((known.len-2.result +
+  -- known.piece_bytes.result - 1) / known.piece_bytes.result)`" (`bm47/` of `mk-dev-BX.log`). The
+  -- kernel does not unfold an `abbrev` in a `let`'s *hypothesis* type the way it does in an equation
+  -- type -- so the bridge runs the other way: a `let` naming the wall's exact printed `/`-form, with
+  -- the bound proved into it by `grind`, which unfolds what it is given (`ceil_div`, `cond`, `ltb`,
+  -- and `is_le`, the `compare` spelling this record's `cond` prints -- line 34, "from native.Compare
+  -- use is_le", the line bm47/'s paste advice asked for. The row's unfolding line already opens `ceil_div`, so
+  -- the goal holds this same form, and `wq1`/`wq2` speak of it directly.
+  let wq1 : known.piece_bytes.result
+      * ((known.len-2.result + known.piece_bytes.result - 1) / known.piece_bytes.result)
+      ≥ known.len-2.result =
+    grind (ceil_div-mul-ge known.len-2.result known.piece_bytes.result bz0,
+      ceil_div, cond, ltb, is_le, compare, suc, lengths) in
+  let wq2 : known.piece_bytes.result
+      * ((known.len-2.result + known.piece_bytes.result - 1) / known.piece_bytes.result)
+      < known.len-2.result + known.piece_bytes.result =
+    grind (ceil_div-mul-lt known.len-2.result known.piece_bytes.result bz0,
+      ceil_div, cond, ltb, is_le, compare, suc, lengths) in
+  -- And the same statement as a value, not a bracket: `bm49/` of `mk-dev-BZ.log` kept the atom in
+  -- the did-not-look-into list with `wq1`/`wq2` cited, so the row now hands `grind` the equation that
+  -- computes it (`ceil_div-mul-exact`, the quotient-remainder shape). `bm50/` of `mk-dev-CA.log`
+  -- closed both `np` rows on the strength of this fact -- the wall left the did-not-look-into list --
+  -- while its lemma's own proof sat at a distance limit; that print's `a ≡ 0, b ≡ 2` counterexample
+  -- showed the statement wants `0 < a`, since at `a ≡ 0` the spec's `cond` answers `0` where the
+  -- formula says `b`. `bz1` is that positivity: `len-2` is the file's byte length minus two stored
+  -- hashes under the branch's `layer_fits`, so not zero.
+  let bz1 : 0 < known.len-2.result =
+    grind (known.len-2.ensures.value, known.piece_bytes.is, ok, piece_len_ok, is_pow2,
+      LEAF, lengths) in
+  let wq3 : known.piece_bytes.result
+      * ((known.len-2.result + known.piece_bytes.result - 1) / known.piece_bytes.result)
+      ≡ known.len-2.result
+      + (known.piece_bytes.result - known.len-2.result % known.piece_bytes.result)
+      % known.piece_bytes.result =
+    grind (ceil_div-mul-exact known.len-2.result known.piece_bytes.result bz1 bz0,
+      ceil_div, cond, ltb, is_le, compare, suc, lengths) in
+  let c : ℕ = ceil_div (length known.args.data.now) LEAF in
+  let lp : pow2 (log2 c) ≤ c × c < pow2 (suc (log2 c)) =
+    log2-bounds c (grind (known, ceil_div, LEAF, lengths)) in
+  let nb : pow2 (log2 (next_pow2 c)) ≡ next_pow2 c = pow2-log2-next_pow2 c in
+  -- `layer_fits` is the spec's own accept test (specs/Lib.antt:292,
+  -- "      leb np (layer_slots (ceil_div len LEAF) e) && leb (np * 32) cap") for the C's
+  -- src/core/ntx_merkle.c:166, "if (np > p || np * 32 > cap) {", and the code's `slots` is
+  -- `next_pow2 (ceil_div data.len() LEAF) / pow2 e` (src/lib.rt:623,
+  --  "    let slots = next_pow2(ceil_div(data.len(), LEAF)) / pow2(e);"): the two agree once
+  -- `layer_slots`/`next_pow2` are unfolded and `nb` says `next_pow2 c` *is* a `2 ^`. Nothing else in
+  -- `only` taken out on the checker's own advice -- under it "the hypotheses are just those that the
+  -- goal binds" and the model then answered `ceil_div-np.result` = 1 beside `len-2.result` = 49153 at
+  -- `piece_len` = 32768, i.e. it never read the record's own call equations (`bm15/` of
+  -- `mk-dev-AP.log`). The curated list is what keeps the open `∀` away from its instance limit.
+  -- instances of lemmas" (`bm14/` of `mk-dev-AN.log`), where the model put `ceil_div-np.result` at 1
+  -- beside a consistent `piece_len` = 540672 and `len-2.result` = 114689.
+  -- `known.wide_words.address_space` is in the list for the reason the `none` row's note gives: the
+  -- model leaves `np`'s divisor, the `piece_len as usize` cast, unforced, and that bound is what
+  -- makes a `u32`-to-`usize` cast the number it is cast from (`bm33/` of `mk-dev-BJ.log`).
+  -- `pow2 (layer_L piece_len)` and `next_pow2 (ceil_div …)` were atoms: `layer_L` and
+  -- `blocks_per_piece` are on the `unfolding` line and `qe` closes `pow2 (log2 (piece_len / LEAF))`,
+  -- so what remains is the level these two calls built -- the padding's and the leaves' -- which
+  -- this branch's record does carry (`pad_pow2-lev`, `block_leaves_of-leaves`).
+  -- The BD probe printed this branch's record: `before`, `drop-lev`, `after-if-np-slots-2`,
+  -- `at-nonzero_div-slots`, `slots`, `at-next_pow2-requires`, `next_pow2`, `pow2`, `at-cast-np`,
+  -- `ceil_div-np`, `len-3`, `ceil_div`, `len-2`, `loop-i-test`, `loop-i`, `pad_pow2-lev`,
+  -- `block_leaves_of-leaves`, `at-cast-e`, `log2-e`, `if-len-eq0`, `len`, `piece_len_ok`,
+  -- `this-call`, `args`, `requires`, `target`, `target-width`, `wide_words`, `ranges` (`bm27/` of
+  -- `mk-dev-BD.log`). The guard, its `slots` and the calls that built them are named now; what is
+  -- left free is `np`'s divisor, the `piece_len as usize` cast the code now binds of its own (src/lib.rt:621,
+  -- "let piece_bytes = piece_len as usize;"), which :622 hands to `ceil_div` as the divisor.
+  -- `2 ^ layer_L piece_len` is not the free value either -- `nl` closes `pow2 (layer_L piece_len)`,
+  -- and the refusing model is the same one (`piece_len` = 32768, `known.len-2.result` = 49153,
+  -- `ceil_div-np.result` = 1, `bm33/` of `mk-dev-BJ.log`), which is why the target's own
+  -- address-space bound is in the list now: `known.wide_words.address_space`, the way
+  -- `file_piece_layer-loop-i-preserved` cites it, is what forces a `u32`-to-`usize` cast to be the
+  -- number it is cast from, and that cast is `np`'s divisor.
+  -- It did not move the model (`bm34/` of `mk-dev-BK.log`), which is the answer: under device 6 a
+  -- call in argument position gets no call record at all, so `piece_len as usize` here is neither a
+  -- record nor an atom grind can pin -- `known.wide_words.address_space` stays because the bound is
+  -- true and the row needs it now that the cast is a local the record can name (src/lib.rt:621,
+  -- "let piece_bytes = piece_len as usize;").
+  -- `np`'s record printed its own shape when `.is` was asked of it: "`record {result : ℕ; ensures :
+  -- record {value : ceil_div-ensures-as-written {𝓁} record {} known.this-call known.len-2.result
+  -- known.piece_bytes.result result}; range : result < address_space known.target}`" and "its fields
+  -- are `result`, `ensures`, `range`" (`bm39/` of `mk-dev-BP.log`). So the equation was always in
+  -- reach but *named*, and `grind` does not open a named proposition: `ceil_div-ensures-as-written`
+  -- is on this row's `unfolding` line now (imported from `Rattle.ntx_merkle.crate.contracts`, the
+  -- name the refusal's "(to paste this, add: …)" gave), and `range`, the bound on the quotient, is
+  -- cited beside `ensures.value` because it is what forbids `np` = 1 at `len-2` = 49153.
+  -- The checker's own second choice was "take it out of this `unfolding` and use a lemma about it",
+  -- so the equation arrives as a lemma of its own, ascribed rather than unfolded: `grind` will not
+  -- open the named proposition, but a `let` ascription is checked by the kernel, which unfolds an
+  -- `abbrev` regardless of what the strategy will do with it.
+  -- `sym`, because the record's own orientation is the other way: the refusal showed the two types
+  -- as "`Path ℕ (cond (is_le (compare (suc known.piece_bytes.result) 0)) 0 ((known.len-2.result +
+  -- known.piece_bytes.result - 1) / known.piece_bytes.result)) known.ceil_div-np.result`" (expected)
+  -- "and `Path ℕ known.ceil_div-np.result (cond …)`" (found), `bm41/` of `mk-dev-BR.log` -- the
+  -- kernel unfolds `ceil_div` on the left of my ascription but not inside the named proposition.
+  let np_eq : ceil_div known.len-2.result known.piece_bytes.result ≡ known.ceil_div-np.result =
+    sym known.ceil_div-np.ensures.value in
+  -- `grind` left the division's own shape alone: "It did not look into
+  -- `known.piece_bytes.result * ((known.len-2.result + known.piece_bytes.result - 1) /
+  -- known.piece_bytes.result)`, `bit_and known.args.piece_len (known.args.piece_len - 1)`,
+  -- `2 ^ layer_L known.args.piece_len`" (`bm42/` of `mk-dev-BS.log`), and `/` on a free divisor is
+  -- uninterpreted there (`(49153 + 32768 - 1) / 32768` answered 1). So the imported division facts go
+  -- in at the checker's advice ("or the instance that you need, `grind (h a)`"). The probe answered --
+  -- `known.piece_bytes.probe-9` was asked in this pair's `none` row, and the print is the same for
+  -- both:
+  -- "`record {result : ℕ; is : Equal {𝓁} ℕ result known.args.piece_len; range : result <
+  -- address_space known.target}` has no field `probe-9` — its fields are `result`, `is`, `range`"
+  -- (`bm43/` of `mk-dev-BT.log`). So the link the model was free of -- `piece_bytes.result` against
+  -- `known.args.piece_len` -- is this record's `is`, and `range` is its bound; both are cited and the
+  -- `at-cast-*` frame records are not, since asking one of those printed only frame fields
+  -- (`bm39/` of `mk-dev-BP.log`) and an inert citation is a citation without a witness. The six
+  -- division lemmas went out for the same reason: the checker called `div-mul_cancel` and
+  -- `mul-div-mul_left` "not used so far: list it with the arguments that you mean" (`bm43/`), which
+  -- is a refusal, not a pass; they come back only as instances the goal names.
+  -- The two quantities the guard's clause is *about*, identified once for both cases. `CW` cited
+  -- every link and still got a model with `known.slots.result` free beside the spec's
+  -- `2 ^ layer_L known.args.piece_len` (`bm70/` of `mk-dev-CW.log`), so what was missing is not the
+  -- links but a single equation to rewrite by -- the shape the ask itself prints, which is how the
+  -- division wall fell (`wq3` above). If either statement were wrong the kernel prints the values
+  -- that break it, which is information the row's own ask cannot give.
+  -- `DD`'s falsum probe (`let cf` below) refused with a model, so the five statements it cites are
+  -- consistent and a closure leaning on them is honest: `known.args.piece_len / 16384` = `3`,
+  -- `known.next_pow2.result` = `5`, `known.log2-e.result` = `33`, `2 ^ layer_L known.args.piece_len` =
+  -- `3`, `known.ceil_div-np.result` = `1`, `length known.args.data.now` = `16385`
+  -- (`bm75/file_piece_layer-returns-then-np-cap-clause-none-1.txt` of `mk-dev-DD.log`). That model is
+  -- also the 97 terms `CW` truncated: `next_pow2` answering `5` and `log2-e.result` answering `33`
+  -- beside `piece_len / 16384` = `3` are values no interpreted `next_pow2`/`log2` could give, so the
+  -- contract propositions -- not the lemmas about numbers -- are what `grind` is holding as atoms.
+  let lb-form : known.leaf_blocks.result ≡ known.args.piece_len / LEAF = known.leaf_blocks.is in
+  let le-form : known.log2-e.result ≡ log2 known.leaf_blocks.result = known.log2-e.ensures.value in
+  let lenb : length known.args.data.now ≤ MAX_FILE = grind (known.requires, MAX_FILE, lengths) in
+  let len1 : 1 ≤ length known.args.data.now =
+    grind (known.if-len-eq0.is, known.len.ensures.value, lengths) in
+  let npr : known.next_pow2.result
+    ≡ next_pow2 (ceil_div (length known.args.data.now) LEAF) =
+    grind (known.next_pow2.ensures.value, known.ceil_div.ensures.value,
+      known.len-2.ensures.value, known.piece_bytes.is, next_pow2, ceil_div, lengths) in
+  let npz : known.ceil_div-np.result ≡ ceil_div (length known.args.data.now) known.args.piece_len =
+    grind (np_eq, known.piece_bytes.is, known.len-2.ensures.value, ceil_div, lengths) in
+  let npn : 1 ≤ ceil_div (length known.args.data.now) known.args.piece_len =
+    grind (len1, ok, piece_len_ok, is_pow2, LEAF, pow2, ceil_div, div-lt_iff_lt-mul, div-add-mod,
+      lengths) in
+  -- What the two arms actually need is not `slots ≡ layer_slots …` but the one direction the guard is
+  -- contradicted by, and it has to be an implication: stated as an equation it is FALSE under the
+  -- contract. `mk-dev-DN.log`'s inventory of `known` (the answer to the bad-field probe, crate line
+  -- 21) is `before`, `drop-lev`, `after-if-np-slots-2`, `at-nonzero_div-slots`, `slots`,
+  -- `at-next_pow2-requires`, `next_pow2`, `pow2`, `at-cast-piece_bytes`, `piece_bytes`, `len-2`,
+  -- `ceil_div-np`, `len-3`, `ceil_div`, `loop-i-test`, `ranges-loop-i`, `at-loop-i-init`, `loop-i`,
+  -- `at-pad_pow2-lev-requires`, `pad_pow2-lev`, `at-block_leaves_of-leaves-requires`,
+  -- `block_leaves_of-leaves`, `at-cast-leaf_blocks`, `leaf_blocks`, `log2-e`, `if-len-eq0`, `len`,
+  -- `if-not-piece_len_ok`, `piece_len_ok`, `this-call`, `args`, `requires`, `target`, `target-width`,
+  -- `wide_words`, `ranges` -- no field carries an accept-side `layer_fits … ≡ true`, and none can:
+  -- this arm reached the guard's reject side. `ok` is therefore a *control-flow* fact, read from
+  -- `if-not-piece_len_ok` (the run passed the first `if`), which is also why `fitb` sat at its step
+  -- limit and `cf` then printed no block: a failed `let` makes its whole row fail, and `gate_stats`
+  -- matches poison on declaration names, of which a failed `let` produces none.
+  --
+  -- So no hypothesis bounds `layer_L piece_len`, and `pow2`'s contract is silent above 32
+  -- (`mk-dev-DE.log`): with `pow2.result` free above `1 ≤ pow2.result` (`known.pow2.range`'s sibling),
+  -- `pow2.result = 2 ^ 60` against `pow2 (layer_L piece_len) = 2 ^ 33` gives `slots = 0`, `np = 1` and
+  -- `layer_fits ≡ true` -- a model, so the equation is not derivable. It *is* derivable below 32, and
+  -- above 32 the accept side is impossible on spec terms alone (`log2-le_of_lt-pow2` refutes
+  -- `piece_len / LEAF < pow2 33`, so `pow2 (layer_L piece_len) > next_pow2 (ceil_div len LEAF)` and
+  -- `layer_slots` is `0` against `1 ≤ np`). Hence the split, and hence `layer_L-le-32`, whose premise
+  -- this arm cannot supply, is not the instrument.
+  let ba32 : known.log2-e.result ≤ 32 =
+    grind (le-form, lb-form, known.at-cast-leaf_blocks, log2-le_of_lt-pow2, ok, piece_len_ok,
+      is_pow2, div-add-mod, LEAF, pow2, log2, lengths) in
+  let sl : layer_fits (length known.args.data.now) known.args.piece_len known.args.cap ≡ true →
+      known.ceil_div-np.result ≤ known.slots.result =
+    elim (dec_le known.log2-e.result 32) [
+      yes le32 ↦
+        let pwr : known.pow2.result ≡ pow2 known.log2-e.result =
+          grind (known.pow2.ensures.value, le32, pow2) in
+        let pw : known.pow2.result ≡ known.args.piece_len / LEAF =
+          grind (pwr, lb-form, le-form, qe, nl, nl2, ll, layer_L, blocks_per_piece, pow2, lengths) in
+        grind (known.slots.is, pw, npr, npz, ll, nl2, layer_fits, layer_slots, pow2, next_pow2,
+          lengths)
+    | no h ↦
+        grind (h, ba32, le-form, lb-form, nl2, ll, npz, npn, npr, known.slots.is, layer_fits,
+          layer_slots, log2-le_of_lt-pow2, div-eq_of_lt, le-next_pow2, next_pow2-le_pow2, pow2-mono, lt-pow2-self,
+          pow2-ge-one, pow2, log2, next_pow2, ceil_div, LEAF, MAX_FILE, lengths)
+    ] in
+  -- Consistency of the six statements the arms rest on was measured, not assumed: the probe
+  -- `let cf : ⊥ = grind (ba32, lb-form, le-form, npr, npz, npn)` refused with an assignment rather
+  -- than closing, so they are satisfiable together and no closure above is bought by a false helper
+  -- ("the goal fails, where it asks for `⊥`, at `known.log2-e.result` = `2`, `known.leaf_blocks.result`
+  -- = `3`, `known.args.piece_len` = `49152`", `mk-dev-DP.log` at crate line 1592, whose 99 further
+  -- terms include `known.next_pow2.result` = `5` and `log2 known.leaf_blocks.result` = `2` -- values no
+  -- interpreted `log2` would give, which is the honest reading: `log2` and `next_pow2` are loops `grind`
+  -- cannot run, so only lemmas about them speak). It is deleted rather than kept: it costs a block, and
+  -- `tools/gate_stats.py` now prints "failed local `let`s" with their location, which is the instrument
+  -- of record for a binding whose failure would otherwise be invisible to `poison`.
+  elim known.after-if-np-slots-2.branch [
+    inl left ↦
+      grind (left.if-np-slots.is,
+        sl, npz,
+    np_eq,
+    known.ceil_div-np.range,
+    known.ceil_div-np.ensures.value,
+    ok,
+    e,
+    qe,
+    lp,
+    nb,
+    le-next_pow2 c,
+    next_pow2-le_pow2 c (pow2 (log2 c)),
+    pow2-ge-one (log2 c),
+    pow2-ge-one 14,
+    ceil_div,
+    layer_L,
+    layer_fits,
+    layer_slots,
+    blocks_per_piece,
+    next_pow2,
+    pow2,
+    LEAF,
+    lengths,
+    bz,
+    nl,
+    nl2,
+    pib,
+    ll,
+    ba,
+    piece_len_ok,
+    is_pow2,
+    -- The wall's own bounds, over the `/`-form the ask prints; their lemmas' instances are inside
+    -- their proofs (`wq1`/`wq2` above), so the row cites the facts, not the instances.
+    wq1,
+    wq2,
+    wq3,
+    known.wide_words.address_space,
+    known.slots.is,
+    known.ceil_div.range,
+    known.ceil_div.ensures.value,
+    known.len-3.ensures.value,
+    known.next_pow2.ensures.value,
+    known.pow2.ensures.value,
+    known.log2-e.ensures.value,
+    known.leaf_blocks.is,
+    known.block_leaves_of-leaves.ensures.value,
+    known.pad_pow2-lev.ensures.value,
+    known.piece_bytes.is, known.piece_bytes.range,
+    known.len-2.ensures.value)
+  | inr right ↦
+      grind (right.if-np-slots.is, right.if-np-cap.is,
+        sl, npz,
+    np_eq,
+    known.ceil_div-np.range,
+    known.ceil_div-np.ensures.value,
+    ok,
+    e,
+    qe,
+    lp,
+    nb,
+    le-next_pow2 c,
+    next_pow2-le_pow2 c (pow2 (log2 c)),
+    pow2-ge-one (log2 c),
+    pow2-ge-one 14,
+    ceil_div,
+    layer_L,
+    layer_fits,
+    layer_slots,
+    blocks_per_piece,
+    next_pow2,
+    pow2,
+    LEAF,
+    lengths,
+    bz,
+    nl,
+    nl2,
+    pib,
+    ll,
+    ba,
+    piece_len_ok,
+    is_pow2,
+    -- The wall's own bounds, over the `/`-form the ask prints; their lemmas' instances are inside
+    -- their proofs (`wq1`/`wq2` above), so the row cites the facts, not the instances.
+    wq1,
+    wq2,
+    wq3,
+    known.wide_words.address_space,
+    known.slots.is,
+    known.ceil_div.range,
+    known.ceil_div.ensures.value,
+    known.len-3.ensures.value,
+    known.log2-e.ensures.value,
+    known.leaf_blocks.is,
+    known.block_leaves_of-leaves.ensures.value,
+    known.pad_pow2-lev.ensures.value,
+    known.piece_bytes.is, known.piece_bytes.range,
+    known.len-2.ensures.value)
+  ]
 pub file_piece_layer-returns-then-np-cap-clause-fits {𝓁} :
     file_piece_layer-returns-then-np-cap-clause-fits-goal {𝓁}
-unfolding layer_fits layer_slots
+  -- The branch is destructed below, which is what was missing. `CQ`'s probe asked
+  -- `known.after-if-np-slots-2` for a field and was answered with its inventory (mk-dev-CQ.log at
+  -- crate line 1294): "record {branch : Either {𝓁, 0, 0} record {if-np-slots : record {is :
+  -- known.slots.result < known.ceil_div-np.result}} record {if-np-slots : record {is :
+  -- known.ceil_div-np.result ≤ known.slots.result}; if-np-cap : record {is : known.args.cap <
+  -- known.ceil_div-np.result * 32}}}" -- "its fields are `branch`". Nothing in this row ever asked
+  -- that variable which side it is, so `grind` kept it free and both `leb` facts of `layer_fits` and
+  -- the guard's refusal stayed consistent: a model, not a hard goal. A probe of `known.slots`
+  -- (`mk-dev-CQ.log` at crate line 1326) confirmed the call records' value equations are the fields
+  -- `result`, `is`, `range` -- and this row's list already carried `known.slots.is`,
+  -- `known.leaf_blocks.is` and the `ensures.value` of the rest, so the identifications were not the
+  -- gap. The hand-check agrees: with `piece_len_ok` and `layer_fits` both `true` the guard's own
+  -- disjunction is unsatisfiable (`slots < np` against `np ≤ slots`, `cap < np * 32` against
+  -- `np * 32 ≤ cap`), so this arm's `⊥` is real and the two cases below are the whole ask.
+unfolding replicate zip_with RattleSpecs.ThisTarget.usize_bits piece_len_ok is_pow2 blocks_per_piece layer_fits layer_root_ok layer_target layer_slots next_pow2 pad_pow2 pad_to layer_L ceil_div pow2 log2
 file_piece_layer-returns-then-np-cap-clause-fits known =
-  grind (known, pow2-layer_L, next_pow2-le_pow2, le-next_pow2, ceil_div, layer_L, lengths,
-    with_powers)
-
+  -- `log2` is the spec's own halving loop (specs/Lib.antt:183,
+  -- "log2_go x (suc f) = cond (leb x 1) zero (suc (log2_go (x / 2) f))"), so on a symbolic argument
+  -- `grind` leaves `log2 t` as an atom: its model answered 32 for `log2 (ceil_div … LEAF - 1)`,
+  -- whose value is 1 (`bm10/` of `mk-dev-AI.log`). Each such term therefore arrives as a closed
+  -- equation bound here, not as an open `∀` for `grind` to instantiate over the row's arithmetic --
+  -- that is what had taken these rows past its limit of instances of lemmas. The guard's `np` is a call, so its contract equation is cited too:
+  let ok : piece_len_ok known.args.piece_len ≡ true =
+    grind (known,
+    known.leaf_blocks.is, piece_len_ok, is_pow2, lengths) in
+  let e : pow2 (layer_L known.args.piece_len) * LEAF ≡ known.args.piece_len =
+    pow2-layer_L known.args.piece_len ok in
+  let qe : pow2 (log2 (known.args.piece_len / LEAF)) ≡ known.args.piece_len / LEAF =
+    pow2-log2-of-is_pow2 (known.args.piece_len / LEAF)
+      (is_pow2-div-LEAF known.args.piece_len ok) in
+  let bz : bit_and known.args.piece_len (known.args.piece_len - 1) ≡ zero =
+    grind (ok, is_pow2, piece_len_ok, lengths) in
+  let nl : pow2 (layer_L known.args.piece_len) ≡ known.args.piece_len / LEAF =
+    grind (qe, pow2, layer_L, blocks_per_piece, LEAF, lengths) in
+  -- The same fact in the spelling the goal uses. The ask names `2 ^ layer_L piece_len`, and a
+  -- hypothesis about `pow2 (layer_L piece_len)` rewrites nothing it cannot match: that is why `nl`
+  -- sat unused through `bm42/` of `mk-dev-BS.log` and `bm44/` of `mk-dev-BU.log` while the very same
+  -- model value was pinned nowhere else.
+  let nl2 : 2 ^ layer_L known.args.piece_len ≡ known.args.piece_len / LEAF =
+    grind (nl, pow2, layer_L, lengths) in
+  -- The piece length's pow2-ness, in the shapes the ask prints. `bm52/` of `mk-dev-CC.log` leaves
+  -- `bit_and known.args.piece_len (known.args.piece_len - 1)`, `2 ^ layer_L known.args.piece_len`
+  -- and `layer_L known.args.piece_len` uninterpreted while its model takes `known.args.piece_len` =
+  -- 81920 -- not a power of two -- although `ok` says `piece_len_ok` is `true` there: the guard is
+  -- reaching the model as an atom, not as the test it abbreviates. `CE`'s model is the proof: it kept
+  -- `known.args.piece_len` = 81920, which fails the test, with an `ib : is_pow2 piece_len ≡ true` in
+  -- play -- an equation about the `is_pow2` atom constrains nothing. The kernel does unfold the
+  -- abbreviation in a `let`'s *stated type* (how `is_pow2-div-LEAF` was built), so `ba` states the
+  -- guard's real content directly, `bit_and piece_len (piece_len - 1) ≡ 0`, an equation about the
+  -- native function the model cannot reinterpret; `pib` then reads the piece length's `2 ^`-form off
+  -- `pow2-log2-of-bit_and`, the crate's contrapositive of `bit-and-n-n-1-nonzero` stated on the
+  -- `bit_and` equation itself (not on `is_pow2`, which `CG`'s model had kept an atom), so the ask's
+  -- own spelling is what gets pinned.
+  let ba : bit_and known.args.piece_len (known.args.piece_len - 1) ≡ 0 =
+    grind (ok, piece_len_ok, is_pow2, lengths) in
+  let pn1 : 1 ≤ known.args.piece_len =
+    grind (ok, piece_len_ok, LEAF, pow2, lengths) in
+  let pib : pow2 (log2 known.args.piece_len) ≡ known.args.piece_len =
+    pow2-log2-of-bit_and known.args.piece_len pn1 ba in
+  -- `layer_L`'s own abbreviation, stated where `grind` will read it: the asks name
+  -- `layer_L known.args.piece_len` and `2 ^ layer_L known.args.piece_len` among the terms they did
+  -- not look into (`bm58/` of `mk-dev-CJ.log`, `bm60/` of `mk-dev-CL.log`), and the equation above
+  -- speaks of `log2 known.args.piece_len`, a different term -- `layer_L` is the exponent of the
+  -- *block* count (specs/Lib.antt:272, "layer_L piece_len = log2 (blocks_per_piece piece_len)" with
+  -- :226, "blocks_per_piece piece_len = piece_len / LEAF"), so nothing yet identifies it with
+  -- `log2 (piece_len / LEAF)`. This is that closed equation, one per unlooked-into term.
+  let ll : layer_L known.args.piece_len ≡ log2 (known.args.piece_len / LEAF) =
+    grind (layer_L, blocks_per_piece, lengths) in
+  -- `piece_bytes.result` is a cast the model left possibly zero: the division in the row's wall term
+  -- (`bm45/` of `mk-dev-BV.log`) is taken against it, and `ceil_div`'s spec spells return `0` for a
+  -- zero divisor (specs/Lib.antt:143, "ceil_div a b = cond (ltb b zero) zero ((a + b - 1) / b)"),
+  -- so every bound needs its positivity. The two instances cited below are the wall's own operands.
+  let bz0 : 0 < known.piece_bytes.result =
+    grind (known.piece_bytes.is, ok, piece_len_ok, is_pow2, lengths) in
+  -- The wall as first build (BX) taught the shapes do not match: the ascription
+  -- "`known.piece_bytes.result * ((known.len-2.result + known.piece_bytes.result - 1) /
+  -- known.piece_bytes.result) ≥ known.len-2.result`" (expected) was refused against
+  -- "`known.len-2.result ≤ known.piece_bytes.result * ceil_div known.len-2.result
+  -- known.piece_bytes.result`" (found), "the two types differ only where one has `((known.len-2.result
+  -- + known.piece_bytes.result - 1) / known.piece_bytes.result)`" and the other
+  -- "`cond (is_le (compare (suc known.piece_bytes.result) 0)) 0 ((known.len-2.result +
+  -- known.piece_bytes.result - 1) / known.piece_bytes.result)`" (`bm47/` of `mk-dev-BX.log`). The
+  -- kernel does not unfold an `abbrev` in a `let`'s *hypothesis* type the way it does in an equation
+  -- type -- so the bridge runs the other way: a `let` naming the wall's exact printed `/`-form, with
+  -- the bound proved into it by `grind`, which unfolds what it is given (`ceil_div`, `cond`, `ltb`,
+  -- and `is_le`, the `compare` spelling this record's `cond` prints -- line 34, "from native.Compare
+  -- use is_le", the line bm47/'s paste advice asked for. The row's unfolding line already opens `ceil_div`, so
+  -- the goal holds this same form, and `wq1`/`wq2` speak of it directly.
+  let wq1 : known.piece_bytes.result
+      * ((known.len-2.result + known.piece_bytes.result - 1) / known.piece_bytes.result)
+      ≥ known.len-2.result =
+    grind (ceil_div-mul-ge known.len-2.result known.piece_bytes.result bz0,
+      ceil_div, cond, ltb, is_le, compare, suc, lengths) in
+  let wq2 : known.piece_bytes.result
+      * ((known.len-2.result + known.piece_bytes.result - 1) / known.piece_bytes.result)
+      < known.len-2.result + known.piece_bytes.result =
+    grind (ceil_div-mul-lt known.len-2.result known.piece_bytes.result bz0,
+      ceil_div, cond, ltb, is_le, compare, suc, lengths) in
+  -- And the same statement as a value, not a bracket: `bm49/` of `mk-dev-BZ.log` kept the atom in
+  -- the did-not-look-into list with `wq1`/`wq2` cited, so the row now hands `grind` the equation that
+  -- computes it (`ceil_div-mul-exact`, the quotient-remainder shape). `bm50/` of `mk-dev-CA.log`
+  -- closed both `np` rows on the strength of this fact -- the wall left the did-not-look-into list --
+  -- while its lemma's own proof sat at a distance limit; that print's `a ≡ 0, b ≡ 2` counterexample
+  -- showed the statement wants `0 < a`, since at `a ≡ 0` the spec's `cond` answers `0` where the
+  -- formula says `b`. `bz1` is that positivity: `len-2` is the file's byte length minus two stored
+  -- hashes under the branch's `layer_fits`, so not zero.
+  let bz1 : 0 < known.len-2.result =
+    grind (known.len-2.ensures.value, known.piece_bytes.is, ok, piece_len_ok, is_pow2,
+      LEAF, lengths) in
+  let wq3 : known.piece_bytes.result
+      * ((known.len-2.result + known.piece_bytes.result - 1) / known.piece_bytes.result)
+      ≡ known.len-2.result
+      + (known.piece_bytes.result - known.len-2.result % known.piece_bytes.result)
+      % known.piece_bytes.result =
+    grind (ceil_div-mul-exact known.len-2.result known.piece_bytes.result bz1 bz0,
+      ceil_div, cond, ltb, is_le, compare, suc, lengths) in
+  let c : ℕ = ceil_div (length known.args.data.now) LEAF in
+  let lp : pow2 (log2 c) ≤ c × c < pow2 (suc (log2 c)) =
+    log2-bounds c (grind (known, ceil_div, LEAF, lengths)) in
+  let nb : pow2 (log2 (next_pow2 c)) ≡ next_pow2 c = pow2-log2-next_pow2 c in
+  -- `layer_fits` is the spec's own accept test (specs/Lib.antt:292,
+  -- "      leb np (layer_slots (ceil_div len LEAF) e) && leb (np * 32) cap") for the C's
+  -- src/core/ntx_merkle.c:166, "if (np > p || np * 32 > cap) {", and the code's `slots` is
+  -- `next_pow2 (ceil_div data.len() LEAF) / pow2 e` (src/lib.rt:623,
+  --  "    let slots = next_pow2(ceil_div(data.len(), LEAF)) / pow2(e);"): the two agree once
+  -- `layer_slots`/`next_pow2` are unfolded and `nb` says `next_pow2 c` *is* a `2 ^`. Nothing else in
+  -- `only` taken out on the checker's own advice -- under it "the hypotheses are just those that the
+  -- goal binds" and the model then answered `ceil_div-np.result` = 1 beside `len-2.result` = 49153 at
+  -- `piece_len` = 32768, i.e. it never read the record's own call equations (`bm15/` of
+  -- `mk-dev-AP.log`). The curated list is what keeps the open `∀` away from its instance limit.
+  -- instances of lemmas" (`bm14/` of `mk-dev-AN.log`), where the model put `ceil_div-np.result` at 1
+  -- beside a consistent `piece_len` = 540672 and `len-2.result` = 114689.
+  -- `known.wide_words.address_space` is in the list for the reason the `none` row's note gives: the
+  -- model leaves `np`'s divisor, the `piece_len as usize` cast, unforced, and that bound is what
+  -- makes a `u32`-to-`usize` cast the number it is cast from (`bm33/` of `mk-dev-BJ.log`).
+  -- `np`'s record printed its own shape when `.is` was asked of it: "`record {result : ℕ; ensures :
+  -- record {value : ceil_div-ensures-as-written {𝓁} record {} known.this-call known.len-2.result
+  -- known.piece_bytes.result result}; range : result < address_space known.target}`" and "its fields
+  -- are `result`, `ensures`, `range`" (`bm39/` of `mk-dev-BP.log`). So the equation was always in
+  -- reach but *named*, and `grind` does not open a named proposition: `ceil_div-ensures-as-written`
+  -- is on this row's `unfolding` line now (imported from `Rattle.ntx_merkle.crate.contracts`, the
+  -- name the refusal's "(to paste this, add: …)" gave), and `range`, the bound on the quotient, is
+  -- cited beside `ensures.value` because it is what forbids `np` = 1 at `len-2` = 49153.
+  -- The checker's own second choice was "take it out of this `unfolding` and use a lemma about it",
+  -- so the equation arrives as a lemma of its own, ascribed rather than unfolded: `grind` will not
+  -- open the named proposition, but a `let` ascription is checked by the kernel, which unfolds an
+  -- `abbrev` regardless of what the strategy will do with it.
+  -- `sym`, because the record's own orientation is the other way: the refusal showed the two types
+  -- as "`Path ℕ (cond (is_le (compare (suc known.piece_bytes.result) 0)) 0 ((known.len-2.result +
+  -- known.piece_bytes.result - 1) / known.piece_bytes.result)) known.ceil_div-np.result`" (expected)
+  -- "and `Path ℕ known.ceil_div-np.result (cond …)`" (found), `bm41/` of `mk-dev-BR.log` -- the
+  -- kernel unfolds `ceil_div` on the left of my ascription but not inside the named proposition.
+  let np_eq : ceil_div known.len-2.result known.piece_bytes.result ≡ known.ceil_div-np.result =
+    sym known.ceil_div-np.ensures.value in
+  -- `grind` left the division's own shape alone: "It did not look into
+  -- `known.piece_bytes.result * ((known.len-2.result + known.piece_bytes.result - 1) /
+  -- known.piece_bytes.result)`, `bit_and known.args.piece_len (known.args.piece_len - 1)`,
+  -- `2 ^ layer_L known.args.piece_len`" (`bm42/` of `mk-dev-BS.log`), and `/` on a free divisor is
+  -- uninterpreted there (`(49153 + 32768 - 1) / 32768` answered 1). So the imported division facts go
+  -- in at the checker's advice ("or the instance that you need, `grind (h a)`"). The probe answered --
+  -- `known.piece_bytes.probe-9` was asked in this pair's `none` row, and the print is the same for
+  -- both:
+  -- "`record {result : ℕ; is : Equal {𝓁} ℕ result known.args.piece_len; range : result <
+  -- address_space known.target}` has no field `probe-9` — its fields are `result`, `is`, `range`"
+  -- (`bm43/` of `mk-dev-BT.log`). So the link the model was free of -- `piece_bytes.result` against
+  -- `known.args.piece_len` -- is this record's `is`, and `range` is its bound; both are cited and the
+  -- `at-cast-*` frame records are not, since asking one of those printed only frame fields
+  -- (`bm39/` of `mk-dev-BP.log`) and an inert citation is a citation without a witness. The six
+  -- division lemmas went out for the same reason: the checker called `div-mul_cancel` and
+  -- `mul-div-mul_left` "not used so far: list it with the arguments that you mean" (`bm43/`), which
+  -- is a refusal, not a pass; they come back only as instances the goal names.
+  let lb-form : known.leaf_blocks.result ≡ known.args.piece_len / LEAF = known.leaf_blocks.is in
+  let le-form : known.log2-e.result ≡ log2 known.leaf_blocks.result = known.log2-e.ensures.value in
+  let ba32 : known.log2-e.result ≤ 32 =
+    grind (le-form, lb-form, known.at-cast-leaf_blocks, log2-le_of_lt-pow2, ok, piece_len_ok,
+      is_pow2, div-add-mod, LEAF, pow2, log2, lengths) in
+  let pwr : known.pow2.result ≡ pow2 known.log2-e.result =
+    grind (known.pow2.ensures.value, ba32, pow2) in
+  let pw : known.pow2.result ≡ known.args.piece_len / LEAF =
+    grind (pwr, lb-form, le-form, qe, nl, nl2, ll, layer_L, blocks_per_piece, pow2, lengths) in
+  let npr : known.next_pow2.result
+    ≡ next_pow2 (ceil_div (length known.args.data.now) LEAF) =
+    grind (known.next_pow2.ensures.value, known.ceil_div.ensures.value,
+      known.len-2.ensures.value, known.piece_bytes.is, next_pow2, ceil_div, lengths) in
+  let sl : known.slots.result
+    ≡ layer_slots (ceil_div (length known.args.data.now) LEAF) (layer_L known.args.piece_len) =
+    grind (known.slots.is, pw, npr, ll, nl2, layer_slots, pow2, next_pow2, lengths) in
+  grind (known,
+    np_eq,
+    ba32,
+    pw,
+    npr,
+    sl,
+    known.ceil_div-np.range,
+    known.ceil_div-np.ensures.value,
+    ok,
+    e,
+    qe,
+    lp,
+    nb,
+    le-next_pow2 c,
+    next_pow2-le_pow2 c (pow2 (log2 c)),
+    pow2-ge-one (log2 c),
+    pow2-ge-one 14,
+    ceil_div,
+    layer_L,
+    layer_fits,
+    layer_slots,
+    blocks_per_piece,
+    next_pow2,
+    pow2,
+    LEAF,
+    lengths,
+    bz,
+    nl,
+    nl2,
+    pib,
+    ll,
+    ba,
+    piece_len_ok,
+    is_pow2,
+    -- The wall's own bounds, over the `/`-form the ask prints; their lemmas' instances are inside
+    -- their proofs (`wq1`/`wq2` above), so the row cites the facts, not the instances.
+    wq1,
+    wq2,
+    wq3,
+    known.wide_words.address_space,
+    known.slots.is,
+    known.ceil_div.range,
+    known.ceil_div.ensures.value,
+    known.len-3.ensures.value,
+    known.next_pow2.ensures.value,
+    known.pow2.ensures.value,
+    known.log2-e.ensures.value,
+    known.leaf_blocks.is,
+    known.block_leaves_of-leaves.ensures.value,
+    known.pad_pow2-lev.ensures.value,
+    known.piece_bytes.is, known.piece_bytes.range,
+    known.len-2.ensures.value)
 -- The `out` loop pushes `at(lev, k)`, which is `get_or lev k zeros32` -- the `np` hashes the C copies
 -- at src/core/ntx_merkle.c:170, "memcpy(out, lev, np * 32);" and counts at
 -- src/core/ntx_merkle.c:171, "*outn = np * 32;").
 pub file_piece_layer-loop-k-preserved {𝓁} : file_piece_layer-loop-k-preserved-goal {𝓁}
-unfolding pad_pow2 pad_to next_pow2 replicate
-file_piece_layer-loop-k-preserved known = grind (known, known.loop-k.invariant) steps 12800000
-
+unfolding RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 block_leaves piece_level replicate zip_with
+-- Arity probe, answered by the checker and falsified: the obligation is NOT a Π over the
+-- invariant's state -- binding `now` was refused, "this pattern needs a function (or path) type to
+-- bind, but the signature at this point is `known.borrow-push.new ≡ take known.k.result
+-- known.loop-i.lev`" (`bm48/` of `mk-dev-BY.log`), i.e. the generated goal is already the
+-- instantiated proposition and the loop state reaches it only through this record's fields. Head
+-- back to one argument; the invariant's `now`-named conjuncts (proofs/Invariants.antt:214, "loop-k =
+-- λ now. now.out ≡ take now.k now.lev × now.k ≤ now.np × now.k ≤ length now.lev") stay unstatable
+-- as locals, which is what that refusal means.
+file_piece_layer-loop-k-preserved known =
+  -- `at` is a call and this row had never been given its contract: the byte the push adds *is*
+  -- `get_or lev k zeros32` (src/lib.rt:139, "ensures { result ≡ get_or xs.now i specs.zeros32 }") and the
+  -- level's length is the padding's `next_pow2` (src/lib.rt:423, "ensures { result ≡ specs.pad_pow2 level }"),
+  -- which is what puts a slot under `k` at all -- `grind`'s model answered `take 1 [] = []` beside
+  -- `borrow-push.new = at.result ∷ []` (`bm11/` of `mk-dev-AK.log`): the level was free to be empty.
+  -- `take-suc` at the instance is the push's own equation.
+  -- The push's one new byte is `at`'s contract, and the step is `take-suc` at the instance: the
+  -- bound it asks for, `k - 1 < length lev`, is what the padding's length gives (`length-pad_pow2`
+  -- at the level, `next_pow2` being its own power of two), so the instance and those two facts go in
+  -- the same call -- as a `let` of its own this instance stopped at the 4000000-step limit, searching
+  -- for a bound nothing else in its reach mentioned (`bm15/` of `mk-dev-AP.log`).
+  let lt : known.k.result - 1 < length known.loop-i.lev =
+    grind (known, known.loop-k.invariant, known.loop-k-test.is,
+      length-pad_pow2 known.loop-i.lev, is_pow2-next_pow2 (length known.loop-i.lev),
+      le-next_pow2 (length known.loop-i.lev), pow2-ge-one (log2 (length known.loop-i.lev)),
+      lengths, with_powers) in
+  -- The invariant is three conjuncts (proofs/Invariants.antt:214,
+  -- "loop-k = λ now. now.out ≡ take now.k now.lev × now.k ≤ now.np × now.k ≤ length now.lev") and
+  -- `grind` took its step limit carrying all three at once (`bm33/` of `mk-dev-BJ.log`), so the list
+  -- one -- the pushed buffer is `take` of one more slot -- comes off as a lemma of its own with only
+  -- the push, `at`'s contract and the padding's length in reach. `known.borrow-push`'s one field is
+  -- `new` (`bm32/` of `mk-dev-BI.log` printed it), which is the buffer after the push.
+  let step : known.borrow-push.new ≡ take known.k.result known.loop-i.lev =
+    grind (known.loop-k.invariant, known.loop-k-test.is, known.at.ensures.value,
+      known.borrow-push, lt, take-suc-get_or known.loop-i.lev (known.k.result - 1) lt,
+      take-suc known.loop-i.lev (known.k.result - 1) zeros32,
+      length-pad_pow2 known.loop-i.lev, lengths, with_lists) in
+  grind (known,
+    step,
+    known.at.ensures.value,
+    known.pad_pow2-lev.ensures.value,
+    take-suc-get_or known.loop-i.lev (known.k.result - 1) lt,
+    take-suc known.loop-i.lev (known.k.result - 1) zeros32,
+    length-pad_pow2 known.loop-i.lev,
+    is_pow2-next_pow2 (length known.loop-i.lev),
+    take_of_length-le,
+    lengths,
+    with_lists,
+    known.slots.is,
+    known.ceil_div.range,
+    known.ceil_div.ensures.value,
+    known.len-3.ensures.value,
+    known.log2-e.ensures.value,
+    known.leaf_blocks.is,
+    known.block_leaves_of-leaves.ensures.value,
+    known.borrow-push)
 -- What it hands back is `take np` of the folded level: `file_piece_layer`'s `take` of `piece_level` at
 -- the piece's own exponent.
 pub file_piece_layer-returns-clause-some {𝓁} : file_piece_layer-returns-clause-some-goal {𝓁}
-unfolding file_piece_layer piece_level pad_pow2 pad_to next_pow2 replicate zip_with
-file_piece_layer-returns-clause-some known =
-  grind (known, known.loop-i.invariant, known.loop-k.invariant) steps 12800000
-
+unfolding RattleSpecs.ThisTarget.usize_bits piece_len_ok is_pow2 blocks_per_piece pad_pow2 pad_to next_pow2 layer_fits layer_root_ok layer_target layer_slots block_leaves piece_level replicate zip_with
+-- Head binds the clause's own two binders -- `ntx_magnet`'s spelling for the same family,
+-- rattle/crates/ntx_magnet/proofs/Lib.antt:1496, "parse-returns-clause-some known m eq =".
+-- A head that omits them leaves `grind` to introduce them in its own order and never write the
+-- equation `result ≡ Some l` into the model, which is why no citation moved this row's ask; its
+-- sibling pair closed the moment its head took its own binders (`bm46/` of `mk-dev-BW.log`). The
+-- equation binder is named `heq` here, not `eq`: `eq` is a constructor in this file's scope (the
+-- import line, "from Prim.Native.Nat use bit_and, compare, eq, suc, zero"),
+-- and the checker refused the head (mk-dev-BW.log, crate line 1538), "write a variable or `_` here;
+-- `eq` is a
+-- constructor, so a variable wants another name" (mk-dev-BW.log). Same lesson as the `sym`
+-- rows: the print says what the name already means here, and is cheaper than guessing.
+file_piece_layer-returns-clause-some known l heq =
+  -- `grind` reached its step limit reading every hypothesis in reach of this record
+  -- (`bm11/file_piece_layer-returns-clause-some.txt` of `mk-dev-AK.log`), so the row names what it uses:
+  -- the guard off the branch, the two loop exits, the padding/fold call records, and the `2 ^` facts in
+  -- instance form. Each `log2` is closed by a bound rather than left to `grind`: `log2` is the spec's own
+  -- halving loop (specs/Lib.antt:183, "log2_go x (suc f) = cond (leb x 1) zero (suc (log2_go (x / 2) f))"),
+  -- opaque on a symbolic argument.
+  let ok : piece_len_ok known.args.piece_len ≡ true =
+    grind (known, piece_len_ok, is_pow2, lengths) in
+  let e : pow2 (layer_L known.args.piece_len) * LEAF ≡ known.args.piece_len =
+    pow2-layer_L known.args.piece_len ok in
+  let qe : pow2 (log2 (known.args.piece_len / LEAF)) ≡ known.args.piece_len / LEAF =
+    pow2-log2-of-is_pow2 (known.args.piece_len / LEAF)
+      (is_pow2-div-LEAF known.args.piece_len ok) in
+  grind (known, heq, ok, e, qe, known.loop-i.invariant, known.loop-k.invariant,
+    bit-and-n-n-1-nonzero known.args.piece_len, pow2-ge-one (layer_L known.args.piece_len),
+    length-pad_pow2 known.loop-i.lev, is_pow2-next_pow2 (length known.loop-i.lev),
+    lengths, with_powers)
 -- The three refusals of `ntx_merkle_verify_piece_layer` and its comparison, clause by clause against
 -- `specs.verify_piece_ok` (:106's `memcmp` being the last of them).
 pub verify_piece_layer-returns-then-target-ceil_div-clause-exact {𝓁} :
     verify_piece_layer-returns-then-target-ceil_div-clause-exact-goal {𝓁}
-unfolding verify_piece_ok piece_root_of piece_level block_leaves pad_pow2 pad_to next_pow2 is_pow2 layer_L blocks_per_piece pow2 replicate zip_with
+unfolding RattleSpecs.ThisTarget.usize_bits layer_L blocks_per_piece pow2 log2 next_pow2 pad_pow2 pad_to
 verify_piece_layer-returns-then-target-ceil_div-clause-exact known =
-  grind only (known, verify_piece_ok, piece_root_of, piece_level, block_leaves, pad_pow2, pad_to,
-    next_pow2, is_pow2, piece_len_ok, layer_L, blocks_per_piece, pow2, pow2-layer_L,
-    pow2-log2-of-is_pow2, bit-and-n-n-1-nonzero, log2-pow2, log2-of-bounds, log2-bounds, bit_and,
-    ceil_div, LEAF, lengths) steps 12800000
-
+  -- The guard, read off the branch (`bm11/` of `mk-dev-AK.log` left `bit_and piece_len (piece_len - 1)`
+  -- unexamined: its model answered `is_pow2 piece_len` = true at `piece_len` = 16385). `is_pow2` is the
+  -- mask test (specs/Lib.antt:263, "is_pow2 x = not (eqb x zero) && eqb (bit_and x (x - 1)) zero") and `bit_and`
+  -- is an atom to `grind`, while `log2` is the spec's halving loop (specs/Lib.antt:183,
+  -- "log2_go x (suc f) = cond (leb x 1) zero (suc (log2_go (x / 2) f))"), opaque on a symbolic argument.
+  -- So the fact has to arrive already at this length: `ok`, `pe`, `ge`, `e`, `qe` each close one term,
+  -- and `pe` is what refuses the 16385 model -- `pow2 (log2 16385)` evaluates to 16384.
+  let ok : piece_len_ok known.args.piece_len ≡ true =
+    grind (known, piece_len_ok, is_pow2, lengths) in
+  let ip : is_pow2 known.args.piece_len ≡ true = grind (ok, piece_len_ok, is_pow2, lengths) in
+  let pe : pow2 (log2 known.args.piece_len) ≡ known.args.piece_len =
+    pow2-log2-of-is_pow2 known.args.piece_len ip in
+  let ge : LEAF ≤ known.args.piece_len = grind (ok, piece_len_ok, is_pow2, lengths) in
+  let e : pow2 (layer_L known.args.piece_len) * LEAF ≡ known.args.piece_len = pow2-layer_L known.args.piece_len ok in
+  let qe : pow2 (log2 (known.args.piece_len / LEAF)) ≡ known.args.piece_len / LEAF =
+    pow2-log2-of-is_pow2 (known.args.piece_len / LEAF) (is_pow2-div-LEAF known.args.piece_len ok) in
+  grind (known, ok, ip, pe, ge, e, qe, verify_piece_ok, piece_root_of, piece_level, block_leaves,
+    pad_pow2, pad_to, next_pow2, is_pow2, piece_len_ok, layer_L, blocks_per_piece, pow2, pow-suc,
+    log2-pow2, log2-bounds (length known.args.layer.now), bit_and, ceil_div, LEAF, lengths,
+    next_pow2-le_pow2 (ceil_div (length known.args.piece_data.now) LEAF),
+    le-next_pow2 (ceil_div (length known.args.piece_data.now) LEAF), with_powers)
 pub verify_piece_layer-returns-clause-exact {𝓁} : verify_piece_layer-returns-clause-exact-goal {𝓁}
-unfolding verify_piece_ok piece_root_of piece_level block_leaves pad_pow2 pad_to next_pow2 is_pow2 layer_L blocks_per_piece pow2 replicate zip_with
+unfolding RattleSpecs.ThisTarget.usize_bits layer_L blocks_per_piece pow2 log2 next_pow2 pad_pow2 pad_to verify_piece_ok piece_root_of piece_level block_leaves piece_len_ok is_pow2 replicate zip_with
 verify_piece_layer-returns-clause-exact known =
-  grind only (known, verify_piece_ok, piece_root_of, piece_level, block_leaves, pad_pow2, pad_to,
-    next_pow2, is_pow2, piece_len_ok, layer_L, blocks_per_piece, pow2, log2-pow2,
-    log2-of-bounds, ceil_div, LEAF, get_or-take, hash_eq-of-get_or, lengths)
-
+  -- The guard, read off the branch (`bm11/` of `mk-dev-AK.log` left `bit_and piece_len (piece_len - 1)`
+  -- unexamined: its model answered `is_pow2 piece_len` = true at `piece_len` = 16385). `is_pow2` is the
+  -- mask test (specs/Lib.antt:263, "is_pow2 x = not (eqb x zero) && eqb (bit_and x (x - 1)) zero") and `bit_and`
+  -- is an atom to `grind`, while `log2` is the spec's halving loop (specs/Lib.antt:183,
+  -- "log2_go x (suc f) = cond (leb x 1) zero (suc (log2_go (x / 2) f))"), opaque on a symbolic argument.
+  -- So the fact has to arrive already at this length: `ok`, `pe`, `ge`, `e`, `qe` each close one term,
+  -- and `pe` is what refuses the 16385 model -- `pow2 (log2 16385)` evaluates to 16384.
+  let ok : piece_len_ok known.args.piece_len ≡ true =
+    grind (known, piece_len_ok, is_pow2, lengths) in
+  let ip : is_pow2 known.args.piece_len ≡ true = grind (ok, piece_len_ok, is_pow2, lengths) in
+  let pe : pow2 (log2 known.args.piece_len) ≡ known.args.piece_len =
+    pow2-log2-of-is_pow2 known.args.piece_len ip in
+  let ge : LEAF ≤ known.args.piece_len = grind (ok, piece_len_ok, is_pow2, lengths) in
+  let e : pow2 (layer_L known.args.piece_len) * LEAF ≡ known.args.piece_len = pow2-layer_L known.args.piece_len ok in
+  let qe : pow2 (log2 (known.args.piece_len / LEAF)) ≡ known.args.piece_len / LEAF =
+    pow2-log2-of-is_pow2 (known.args.piece_len / LEAF) (is_pow2-div-LEAF known.args.piece_len ok) in
+  -- The spec's own names are on the `unfolding` line, not in the list: `grind` stopped at its own limit of
+  -- instances of lemmas with them listed here (`bm15/` of `mk-dev-AP.log`). What is left are the six facts
+  -- about this piece length and the two `next_pow2` instances the `target` test reads.
+  -- The answer is `hash_eq(root.as_slice(), stored.as_slice())` over src/lib.rt:667,
+  -- "let root = piece_level_root(piece_data, e);" and :668, "let stored = at(layer, piece_index);", so the
+  -- one contract this row had never been given is `hash_eq`'s own -- cited here at no arguments because
+  -- it is the *call* record `known.hash_eq`, whose `ensures` is the equation between the answer and the
+  -- spec's `hash_eq` of the two slices. `piece_level_root`'s contract is not a field of this record
+  -- variant, which the refusal prints. A comment also may not sit inside a `grind` list, which is what
+  -- the AT round had left behind.
+  -- One bad field in one row, so the print is this frame's alone: this row stops at "its own limit
+  -- of splits in one case, past which no list or tree is split" (`bm44/` of `mk-dev-BU.log`) and
+  -- never prints the goal, so the field list is the only way to learn which of the branch's records
+  -- can be cited at all.
+  grind (known, ok, ip, pe, ge, e, qe, log2-pow2, log2-bounds (length known.args.layer.now),
+    lengths, known.hash_eq.ensures.value)
 -- `root_from_layer`'s `file_len == 0` arm is not an obligation: the clause that named it now says the
 -- guard comes first (`ensures empty` in `src/lib.rt`, matching src/core/ntx_merkle.c:115, "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;" before src/core/ntx_merkle.c:117, "if (file_len == 0) {"), and
 -- the checker asks for nothing under it.
 pub root_from_layer-returns-then-target-eq0-clause-none {𝓁} :
     root_from_layer-returns-then-target-eq0-clause-none-goal {𝓁}
-unfolding layer_root_ok layer_target layer_slots
-root_from_layer-returns-then-target-eq0-clause-none known =
-  grind (known, pow2-layer_L, next_pow2-le_pow2, le-next_pow2, ceil_div, layer_L, lengths,
-    with_powers)
-
+unfolding replicate zip_with RattleSpecs.ThisTarget.usize_bits piece_len_ok is_pow2 blocks_per_piece layer_fits layer_root_ok layer_target layer_slots next_pow2 pad_pow2 pad_to layer_L ceil_div pow2 log2
+-- Arity probe, answered: the head took `tgt` and elaborated, while the `loop-*-preserved` rows'
+-- same probe was refused ("this pattern needs a function (or path) type to bind", `bm48/` of
+-- `mk-dev-BY.log`) -- so this obligation IS a Π over a value, the clause's `target` (the name is in
+-- the row's name for that reason), and a `known =` head had left `grind` to introduce it itself.
+-- The binder is cited in the grind below; a binder no tactic reads is an inert citation and the
+-- refusal would say so.
+root_from_layer-returns-then-target-eq0-clause-none known tgt =
+  -- `log2` is the spec's own halving loop (specs/Lib.antt:183,
+  -- "log2_go x (suc f) = cond (leb x 1) zero (suc (log2_go (x / 2) f))"), so on a symbolic argument
+  -- `grind` leaves `log2 t` as an atom: its model answered 32 for `log2 (ceil_div … LEAF - 1)`,
+  -- whose value is 1 (`bm10/` of `mk-dev-AI.log`). Each such term therefore arrives as a closed
+  -- equation bound here, not as an open `∀` for `grind` to instantiate over the row's arithmetic --
+  -- that is what had taken these rows past its limit of instances of lemmas. And so is the `n_leaf` the target counts from:
+  let ok : piece_len_ok known.args.piece_len ≡ true =
+    grind (known, piece_len_ok, is_pow2, lengths) in
+  let e : pow2 (layer_L known.args.piece_len) * LEAF ≡ known.args.piece_len =
+    pow2-layer_L known.args.piece_len ok in
+  let qe : pow2 (log2 (known.args.piece_len / LEAF)) ≡ known.args.piece_len / LEAF =
+    pow2-log2-of-is_pow2 (known.args.piece_len / LEAF)
+      (is_pow2-div-LEAF known.args.piece_len ok) in
+  let bz : bit_and known.args.piece_len (known.args.piece_len - 1) ≡ zero =
+    grind (ok, is_pow2, piece_len_ok, lengths) in
+  let nl : pow2 (layer_L known.args.piece_len) ≡ known.args.piece_len / LEAF =
+    grind (qe, pow2, layer_L, blocks_per_piece, LEAF, lengths) in
+  -- The same fact in the spelling the goal uses. The ask names `2 ^ layer_L piece_len`, and a
+  -- hypothesis about `pow2 (layer_L piece_len)` rewrites nothing it cannot match: that is why `nl`
+  -- sat unused through `bm42/` of `mk-dev-BS.log` and `bm44/` of `mk-dev-BU.log` while the very same
+  -- model value was pinned nowhere else.
+  let nl2 : 2 ^ layer_L known.args.piece_len ≡ known.args.piece_len / LEAF =
+    grind (nl, pow2, layer_L, lengths) in
+  -- The piece length's pow2-ness, in the shapes the ask prints. `bm52/` of `mk-dev-CC.log` leaves
+  -- `bit_and known.args.piece_len (known.args.piece_len - 1)`, `2 ^ layer_L known.args.piece_len`
+  -- and `layer_L known.args.piece_len` uninterpreted while its model takes `known.args.piece_len` =
+  -- 81920 -- not a power of two -- although `ok` says `piece_len_ok` is `true` there: the guard is
+  -- reaching the model as an atom, not as the test it abbreviates. `CE`'s model is the proof: it kept
+  -- `known.args.piece_len` = 81920, which fails the test, with an `ib : is_pow2 piece_len ≡ true` in
+  -- play -- an equation about the `is_pow2` atom constrains nothing. The kernel does unfold the
+  -- abbreviation in a `let`'s *stated type* (how `is_pow2-div-LEAF` was built), so `ba` states the
+  -- guard's real content directly, `bit_and piece_len (piece_len - 1) ≡ 0`, an equation about the
+  -- native function the model cannot reinterpret; `pib` then reads the piece length's `2 ^`-form off
+  -- `pow2-log2-of-bit_and`, the crate's contrapositive of `bit-and-n-n-1-nonzero` stated on the
+  -- `bit_and` equation itself (not on `is_pow2`, which `CG`'s model had kept an atom), so the ask's
+  -- own spelling is what gets pinned.
+  let ba : bit_and known.args.piece_len (known.args.piece_len - 1) ≡ 0 =
+    grind (ok, piece_len_ok, is_pow2, lengths) in
+  let pn1 : 1 ≤ known.args.piece_len =
+    grind (ok, piece_len_ok, LEAF, pow2, lengths) in
+  let pib : pow2 (log2 known.args.piece_len) ≡ known.args.piece_len =
+    pow2-log2-of-bit_and known.args.piece_len pn1 ba in
+  -- `layer_L`'s own abbreviation, stated where `grind` will read it: the asks name
+  -- `layer_L known.args.piece_len` and `2 ^ layer_L known.args.piece_len` among the terms they did
+  -- not look into (`bm58/` of `mk-dev-CJ.log`, `bm60/` of `mk-dev-CL.log`), and the equation above
+  -- speaks of `log2 known.args.piece_len`, a different term -- `layer_L` is the exponent of the
+  -- *block* count (specs/Lib.antt:272, "layer_L piece_len = log2 (blocks_per_piece piece_len)" with
+  -- :226, "blocks_per_piece piece_len = piece_len / LEAF"), so nothing yet identifies it with
+  -- `log2 (piece_len / LEAF)`. This is that closed equation, one per unlooked-into term.
+  let ll : layer_L known.args.piece_len ≡ log2 (known.args.piece_len / LEAF) =
+    grind (layer_L, blocks_per_piece, lengths) in
+  let c : ℕ = ceil_div known.args.file_len LEAF in
+  let lp : pow2 (log2 c) ≤ c × c < pow2 (suc (log2 c)) =
+    log2-bounds c (grind (known, ceil_div, LEAF, lengths)) in
+  let nb : pow2 (log2 (next_pow2 c)) ≡ next_pow2 c = pow2-log2-next_pow2 c in
+  -- `layer_root_ok` is the spec's own accept test for the C's
+  -- src/core/ntx_merkle.c:127, "if (n_have > target || n_have > n_pieces) return -1;" plus this crate's
+  -- `target == 0` refusal, and the code's `target` is `next_pow2 n_leaf / pow2 e` (src/lib.rt:764,
+  --  "    let target = next_pow2(n_leaf) / pow2(e);") while
+  -- the spec's is `layer_slots (ceil_div file_len LEAF) (layer_L piece_len)`
+  -- (specs/Lib.antt:282, "layer_target piece_len file_len = layer_slots (ceil_div file_len LEAF)
+  --  (layer_L piece_len)"): unfolded with `nb`, which says `next_pow2 c` *is* a `2 ^`, they are
+  -- `only` taken out on the checker's own advice, as for the two `np` rows above (`bm15/` of
+  -- `mk-dev-AP.log`); the curated list is what keeps the open `∀` away from its instance limit.
+  -- the row past its limit of instances of lemmas (`bm14/` of `mk-dev-AN.log`).
+  -- `known.wide_words.address_space` is here for the reason the `none` row's note gives: `n_leaf` is
+  -- the `file_len as usize` cast the code now binds (src/lib.rt:759, "let file_bytes = file_len as usize;")
+  -- and the model left it unforced, so the bound that makes a cast its own number was missing.
+  -- This branch's record, from its probe: `before`, `after-if-target-n_have-2`,
+  -- `at-cast-n_pieces`, `ceil_div-n_pieces`, `at-nonzero_div-target`, `target-2`, `len-n_have`,
+  -- `next_pow2`, `pow2`, `if-n_leaf`, `at-cast-n_leaf`, `ceil_div-n_leaf`, `at-cast-e`, `log2-e`,
+  -- `if-file_len-eq0`, `if-not-piece_len_ok`, `piece_len_ok`, `this-call`, `args`, `requires`,
+  -- `target`, `target-width`, `wide_words`, `ranges`. The `target` the clause reads is a division
+  -- call of its own (`target-2`), and its divisor is the `pow2` of the `log2` behind `e`.
+  -- `n_leaf`, the number that divisor is taken against, is a `file_len as usize` cast the code now
+  -- binds before the division (src/lib.rt:759, "let file_bytes = file_len as usize;"), and :760,
+  -- "let n_leaf = ceil_div(file_bytes, LEAF);" takes it as dividend: `grind`'s model left it unforced
+  -- (`known.args.file_len + 16384 - 1` = 65536, `(known.args.file_len + 16384 - 1) / 16384` = 4 with
+  -- `piece_len` = 32768, `bm33/` of `mk-dev-BJ.log`), so the target's own address-space bound,
+  -- `known.wide_words.address_space`, is in the list: it is what makes a cast the number it is cast
+  -- from, and `2 ^ layer_L piece_len` is closed separately by `nl`.
+  -- It did not move that model either (`bm34/` of `mk-dev-BK.log`), which was device 6's answer: the
+  -- call sat in argument position, where a call gets no record at all. The three casts are locals now
+  -- (src/lib.rt:757, "let leaf_blocks = (piece_len / LEAF as u32) as usize;"), so each has a record
+  -- this row can name, and the row cites it under the name the refusal prints, not one guessed here.
+  -- `n_leaf`'s record printed its own shape when `.is` was asked of it: "`record {result : ℕ;
+  -- ensures : record {value : ceil_div-ensures-as-written {𝓁} record {} known.this-call
+  -- known.file_bytes.result 16384 result}; range : result < address_space known.target}`" and "its
+  -- fields are `result`, `ensures`, `range`" (`bm39/` of `mk-dev-BP.log`). The equation was in reach
+  -- but *named*, and `grind` does not open a named proposition, so `ceil_div-ensures-as-written` is
+  -- on this row's `unfolding` line (imported from `Rattle.ntx_merkle.crate.contracts`, the name the
+  -- refusal's "(to paste this, add: …)" asked for) and `range` is cited beside `ensures.value`.
+  -- The checker's own second choice was "take it out of this `unfolding` and use a lemma about it",
+  -- so the equation arrives as a lemma of its own, ascribed rather than unfolded: `grind` will not
+  -- open the named proposition, but a `let` ascription is checked by the kernel, which unfolds an
+  -- `abbrev` regardless of what the strategy will do with it.
+  -- `sym` for the same reason as the `np` rows: this record's orientation is the other way, the
+  -- refusal printing "the two types first differ where one has `((known.file_bytes.result + 16384 - 1)
+  -- / 16384)` (expected) and the other has `known.ceil_div-n_leaf.result` (found)" (`bm41/` of
+  -- `mk-dev-BR.log`), and the divisor is the literal `16384` there, which is what `LEAF` unfolds to.
+  let nl_eq : ceil_div known.file_bytes.result LEAF ≡ known.ceil_div-n_leaf.result =
+    sym known.ceil_div-n_leaf.ensures.value in
+  -- `grind` left the division's shape alone here too: "It did not look into
+  -- `bit_and known.args.piece_len (known.args.piece_len - 1)`, `2 ^ layer_L known.args.piece_len`,
+  -- `layer_L known.args.piece_len`" (`bm42/` of `mk-dev-BS.log`) with
+  -- "`(known.file_bytes.result + 16384 - 1) / 16384` = `4`, `known.ceil_div-n_leaf.result` = `4`",
+  -- so `nl_eq` did tie the record to the quotient and what is left is `/` itself, uninterpreted over
+  -- free operands. The imported division facts go in at the advice "or the instance that you need,
+  -- `grind (h a)`"; `2 ^ layer_L piece_len` and `layer_L piece_len` are closed for this row by `nl`
+  -- and `e` above, both still cited. The division lemmas that advice seemed to ask for came back as
+  -- refusals -- "`mul-div-mul_left` was not used so far: list it with the arguments that you mean"
+  -- (`bm43/` of `mk-dev-BT.log`) -- so they are out, and what the row cites instead is the two
+  -- locals' own records, whose shape the probe measured in the sibling pair: fields `result`, `is`,
+  -- `range`, with `is` the `Equal {𝓁} ℕ` between the cast value and the argument it was cast from.
+  let lb-form : known.leaf_blocks.result ≡ known.args.piece_len / LEAF = known.leaf_blocks.is in
+  let le-form : known.log2-e.result ≡ log2 known.leaf_blocks.result = known.log2-e.ensures.value in
+  let ba32 : known.log2-e.result ≤ 32 =
+    grind (le-form, lb-form, known.requires, ok, piece_len_ok, is_pow2, log2-le_of_lt-pow2,
+      log2-bounds, pow2-ge-one, div-add-mod, LEAF, pow2, log2, lengths) in
+  let pwr : known.pow2.result ≡ pow2 known.log2-e.result =
+    grind (known.pow2.ensures.value, ba32, pow2) in
+  let pw : known.pow2.result ≡ known.args.piece_len / LEAF =
+    grind (pwr, lb-form, le-form, qe, nl, nl2, ll, layer_L, blocks_per_piece, pow2, lengths) in
+  grind (known,
+    tgt,
+    lb-form,
+    le-form,
+    ba32,
+    pwr,
+    pw,
+    nl_eq,
+    known.ceil_div-n_leaf.range,
+    known.ceil_div-n_leaf.ensures.value,
+    ok,
+    e,
+    qe,
+    lp,
+    nb,
+    le-next_pow2 c,
+    next_pow2-le_pow2 c (pow2 (log2 c)),
+    pow2-ge-one (log2 c),
+    pow2-ge-one 14,
+    ceil_div,
+    layer_L,
+    layer_root_ok,
+    layer_target,
+    layer_slots,
+    blocks_per_piece,
+    next_pow2,
+    pow2,
+    LEAF,
+    lengths,
+    known.next_pow2.ensures.value,
+    known.pow2.ensures.value,
+    bz,
+    nl,
+    nl2,
+    pib,
+    ll,
+    ba,
+    piece_len_ok,
+    is_pow2,
+    known.wide_words.address_space,
+    known.target-2.is,
+    known.ceil_div-n_pieces.range,
+    known.ceil_div-n_pieces.ensures.value,
+    known.len-n_have.ensures.value,
+    known.log2-e.ensures.value,
+    known.leaf_blocks.is,
+    known.file_bytes.is, known.file_bytes.range)
 pub root_from_layer-returns-then-target-eq0-clause-fits {𝓁} :
     root_from_layer-returns-then-target-eq0-clause-fits-goal {𝓁}
-unfolding layer_root_ok layer_target layer_slots
-root_from_layer-returns-then-target-eq0-clause-fits known =
-  grind (known, pow2-layer_L, next_pow2-le_pow2, le-next_pow2, ceil_div, layer_L, lengths,
-    with_powers)
-
+unfolding replicate zip_with RattleSpecs.ThisTarget.usize_bits piece_len_ok is_pow2 blocks_per_piece layer_fits layer_root_ok layer_target layer_slots next_pow2 pad_pow2 pad_to layer_L ceil_div pow2 log2
+-- Arity probe, same as its sibling `none` row's note above; binder `tgt`, no constructor clash.
+root_from_layer-returns-then-target-eq0-clause-fits known tgt =
+  -- `log2` is the spec's own halving loop (specs/Lib.antt:183,
+  -- "log2_go x (suc f) = cond (leb x 1) zero (suc (log2_go (x / 2) f))"), so on a symbolic argument
+  -- `grind` leaves `log2 t` as an atom: its model answered 32 for `log2 (ceil_div … LEAF - 1)`,
+  -- whose value is 1 (`bm10/` of `mk-dev-AI.log`). Each such term therefore arrives as a closed
+  -- equation bound here, not as an open `∀` for `grind` to instantiate over the row's arithmetic --
+  -- that is what had taken these rows past its limit of instances of lemmas. And so is the `n_leaf` the target counts from:
+  let ok : piece_len_ok known.args.piece_len ≡ true =
+    grind (known, piece_len_ok, is_pow2, lengths) in
+  let e : pow2 (layer_L known.args.piece_len) * LEAF ≡ known.args.piece_len =
+    pow2-layer_L known.args.piece_len ok in
+  let qe : pow2 (log2 (known.args.piece_len / LEAF)) ≡ known.args.piece_len / LEAF =
+    pow2-log2-of-is_pow2 (known.args.piece_len / LEAF)
+      (is_pow2-div-LEAF known.args.piece_len ok) in
+  let bz : bit_and known.args.piece_len (known.args.piece_len - 1) ≡ zero =
+    grind (ok, is_pow2, piece_len_ok, lengths) in
+  let nl : pow2 (layer_L known.args.piece_len) ≡ known.args.piece_len / LEAF =
+    grind (qe, pow2, layer_L, blocks_per_piece, LEAF, lengths) in
+  -- The same fact in the spelling the goal uses. The ask names `2 ^ layer_L piece_len`, and a
+  -- hypothesis about `pow2 (layer_L piece_len)` rewrites nothing it cannot match: that is why `nl`
+  -- sat unused through `bm42/` of `mk-dev-BS.log` and `bm44/` of `mk-dev-BU.log` while the very same
+  -- model value was pinned nowhere else.
+  let nl2 : 2 ^ layer_L known.args.piece_len ≡ known.args.piece_len / LEAF =
+    grind (nl, pow2, layer_L, lengths) in
+  -- The piece length's pow2-ness, in the shapes the ask prints. `bm52/` of `mk-dev-CC.log` leaves
+  -- `bit_and known.args.piece_len (known.args.piece_len - 1)`, `2 ^ layer_L known.args.piece_len`
+  -- and `layer_L known.args.piece_len` uninterpreted while its model takes `known.args.piece_len` =
+  -- 81920 -- not a power of two -- although `ok` says `piece_len_ok` is `true` there: the guard is
+  -- reaching the model as an atom, not as the test it abbreviates. `CE`'s model is the proof: it kept
+  -- `known.args.piece_len` = 81920, which fails the test, with an `ib : is_pow2 piece_len ≡ true` in
+  -- play -- an equation about the `is_pow2` atom constrains nothing. The kernel does unfold the
+  -- abbreviation in a `let`'s *stated type* (how `is_pow2-div-LEAF` was built), so `ba` states the
+  -- guard's real content directly, `bit_and piece_len (piece_len - 1) ≡ 0`, an equation about the
+  -- native function the model cannot reinterpret; `pib` then reads the piece length's `2 ^`-form off
+  -- `pow2-log2-of-bit_and`, the crate's contrapositive of `bit-and-n-n-1-nonzero` stated on the
+  -- `bit_and` equation itself (not on `is_pow2`, which `CG`'s model had kept an atom), so the ask's
+  -- own spelling is what gets pinned.
+  let ba : bit_and known.args.piece_len (known.args.piece_len - 1) ≡ 0 =
+    grind (ok, piece_len_ok, is_pow2, lengths) in
+  let pn1 : 1 ≤ known.args.piece_len =
+    grind (ok, piece_len_ok, LEAF, pow2, lengths) in
+  let pib : pow2 (log2 known.args.piece_len) ≡ known.args.piece_len =
+    pow2-log2-of-bit_and known.args.piece_len pn1 ba in
+  -- `layer_L`'s own abbreviation, stated where `grind` will read it: the asks name
+  -- `layer_L known.args.piece_len` and `2 ^ layer_L known.args.piece_len` among the terms they did
+  -- not look into (`bm58/` of `mk-dev-CJ.log`, `bm60/` of `mk-dev-CL.log`), and the equation above
+  -- speaks of `log2 known.args.piece_len`, a different term -- `layer_L` is the exponent of the
+  -- *block* count (specs/Lib.antt:272, "layer_L piece_len = log2 (blocks_per_piece piece_len)" with
+  -- :226, "blocks_per_piece piece_len = piece_len / LEAF"), so nothing yet identifies it with
+  -- `log2 (piece_len / LEAF)`. This is that closed equation, one per unlooked-into term.
+  let ll : layer_L known.args.piece_len ≡ log2 (known.args.piece_len / LEAF) =
+    grind (layer_L, blocks_per_piece, lengths) in
+  let c : ℕ = ceil_div known.args.file_len LEAF in
+  let lp : pow2 (log2 c) ≤ c × c < pow2 (suc (log2 c)) =
+    log2-bounds c (grind (known, ceil_div, LEAF, lengths)) in
+  let nb : pow2 (log2 (next_pow2 c)) ≡ next_pow2 c = pow2-log2-next_pow2 c in
+  -- `layer_root_ok` is the spec's own accept test for the C's
+  -- src/core/ntx_merkle.c:127, "if (n_have > target || n_have > n_pieces) return -1;" plus this crate's
+  -- `target == 0` refusal, and the code's `target` is `next_pow2 n_leaf / pow2 e` (src/lib.rt:764,
+  --  "    let target = next_pow2(n_leaf) / pow2(e);") while
+  -- the spec's is `layer_slots (ceil_div file_len LEAF) (layer_L piece_len)`
+  -- (specs/Lib.antt:282, "layer_target piece_len file_len = layer_slots (ceil_div file_len LEAF)
+  --  (layer_L piece_len)"): unfolded with `nb`, which says `next_pow2 c` *is* a `2 ^`, they are
+  -- `only` taken out on the checker's own advice, as for the two `np` rows above (`bm15/` of
+  -- `mk-dev-AP.log`); the curated list is what keeps the open `∀` away from its instance limit.
+  -- the row past its limit of instances of lemmas (`bm14/` of `mk-dev-AN.log`).
+  -- `known.wide_words.address_space` is here for the reason the `none` row's note gives: `n_leaf` is
+  -- the `file_len as usize` cast the code now binds (src/lib.rt:759, "let file_bytes = file_len as usize;")
+  -- and the model left it unforced, so the bound that makes a cast its own number was missing.
+  -- `n_leaf`'s record printed its own shape when `.is` was asked of it: "`record {result : ℕ;
+  -- ensures : record {value : ceil_div-ensures-as-written {𝓁} record {} known.this-call
+  -- known.file_bytes.result 16384 result}; range : result < address_space known.target}`" and "its
+  -- fields are `result`, `ensures`, `range`" (`bm39/` of `mk-dev-BP.log`). The equation was in reach
+  -- but *named*, and `grind` does not open a named proposition, so `ceil_div-ensures-as-written` is
+  -- on this row's `unfolding` line (imported from `Rattle.ntx_merkle.crate.contracts`, the name the
+  -- refusal's "(to paste this, add: …)" asked for) and `range` is cited beside `ensures.value`.
+  -- The checker's own second choice was "take it out of this `unfolding` and use a lemma about it",
+  -- so the equation arrives as a lemma of its own, ascribed rather than unfolded: `grind` will not
+  -- open the named proposition, but a `let` ascription is checked by the kernel, which unfolds an
+  -- `abbrev` regardless of what the strategy will do with it.
+  -- `sym` for the same reason as the `np` rows: this record's orientation is the other way, the
+  -- refusal printing "the two types first differ where one has `((known.file_bytes.result + 16384 - 1)
+  -- / 16384)` (expected) and the other has `known.ceil_div-n_leaf.result` (found)" (`bm41/` of
+  -- `mk-dev-BR.log`), and the divisor is the literal `16384` there, which is what `LEAF` unfolds to.
+  let nl_eq : ceil_div known.file_bytes.result LEAF ≡ known.ceil_div-n_leaf.result =
+    sym known.ceil_div-n_leaf.ensures.value in
+  -- `grind` left the division's shape alone here too: "It did not look into
+  -- `bit_and known.args.piece_len (known.args.piece_len - 1)`, `2 ^ layer_L known.args.piece_len`,
+  -- `layer_L known.args.piece_len`" (`bm42/` of `mk-dev-BS.log`) with
+  -- "`(known.file_bytes.result + 16384 - 1) / 16384` = `4`, `known.ceil_div-n_leaf.result` = `4`",
+  -- so `nl_eq` did tie the record to the quotient and what is left is `/` itself, uninterpreted over
+  -- free operands. The imported division facts go in at the advice "or the instance that you need,
+  -- `grind (h a)`"; `2 ^ layer_L piece_len` and `layer_L piece_len` are closed for this row by `nl`
+  -- and `e` above, both still cited. The division lemmas that advice seemed to ask for came back as
+  -- refusals -- "`mul-div-mul_left` was not used so far: list it with the arguments that you mean"
+  -- (`bm43/` of `mk-dev-BT.log`) -- so they are out, and what the row cites instead is the two
+  -- locals' own records, whose shape the probe measured in the sibling pair: fields `result`, `is`,
+  -- `range`, with `is` the `Equal {𝓁} ℕ` between the cast value and the argument it was cast from.
+  let lb-form : known.leaf_blocks.result ≡ known.args.piece_len / LEAF = known.leaf_blocks.is in
+  let le-form : known.log2-e.result ≡ log2 known.leaf_blocks.result = known.log2-e.ensures.value in
+  let ba32 : known.log2-e.result ≤ 32 =
+    grind (le-form, lb-form, known.requires, ok, piece_len_ok, is_pow2, log2-le_of_lt-pow2,
+      log2-bounds, pow2-ge-one, div-add-mod, LEAF, pow2, log2, lengths) in
+  let pwr : known.pow2.result ≡ pow2 known.log2-e.result =
+    grind (known.pow2.ensures.value, ba32, pow2) in
+  let pw : known.pow2.result ≡ known.args.piece_len / LEAF =
+    grind (pwr, lb-form, le-form, qe, nl, nl2, ll, layer_L, blocks_per_piece, pow2, lengths) in
+  grind (known,
+    tgt,
+    lb-form,
+    le-form,
+    ba32,
+    pwr,
+    pw,
+    nl_eq,
+    known.ceil_div-n_leaf.range,
+    known.ceil_div-n_leaf.ensures.value,
+    ok,
+    e,
+    qe,
+    lp,
+    nb,
+    le-next_pow2 c,
+    next_pow2-le_pow2 c (pow2 (log2 c)),
+    pow2-ge-one (log2 c),
+    pow2-ge-one 14,
+    ceil_div,
+    layer_L,
+    layer_root_ok,
+    layer_target,
+    layer_slots,
+    blocks_per_piece,
+    next_pow2,
+    pow2,
+    LEAF,
+    lengths,
+    known.next_pow2.ensures.value,
+    known.pow2.ensures.value,
+    bz,
+    nl,
+    nl2,
+    pib,
+    ll,
+    ba,
+    piece_len_ok,
+    is_pow2,
+    known.wide_words.address_space,
+    known.target-2.is,
+    known.ceil_div-n_pieces.range,
+    known.ceil_div-n_pieces.ensures.value,
+    known.len-n_have.ensures.value,
+    known.log2-e.ensures.value,
+    known.leaf_blocks.is,
+    known.file_bytes.is, known.file_bytes.range)
 -- The accepted arm: the filled level, the fold's answer, `to_arr` of a 32-byte hash.
 pub root_from_layer-returns-clause-some {𝓁} : root_from_layer-returns-clause-some-goal {𝓁}
 unfolding root_from_layer layer_target layer_slots layer_L
-root_from_layer-returns-clause-some known =
-  grind (known, take32-of-length, root_of-length, layer_level-items, zero_node-length,
+-- Head binds the clause's own binders -- `ntx_magnet` spells its identical family so,
+-- rattle/crates/ntx_magnet/proofs/Lib.antt:1496, "parse-returns-clause-some known m eq =". A `known =`
+-- head makes `grind` introduce them itself and leave `result ≡ Some r` out of the model; that is
+-- the shape of an ask no citation moves, and this row was one through `bm45/` of `mk-dev-BV.log`.
+-- Binding them -- `r` and the equation `h`, `h` cited in the grind -- is what closed it: the row's
+-- block is absent from `bm46/` of `mk-dev-BW.log`, where it stood in every log since the file's
+-- first verdict. (merkle cannot reuse magnet's binder name: `eq` here is the imported constructor
+-- from `Prim.Native.Nat`, and the sibling row's `eq` head was refused (mk-dev-BW.log, crate line
+-- 1538), "write a variable or `_` here; `eq` is a constructor, so a variable wants another
+-- name".) That closing build bundled three other rows' changes -- `nl2`'s spelling restatement,
+-- `bz0`, the division-fact cites -- none of which printed any movement anywhere, so the closure
+-- attributes to the head's binders and the `h` cite alone, the only change to this row's statement;
+-- it is recorded here so a later reader does not mistake the bundled build for a clean experiment.
+root_from_layer-returns-clause-some known r h =
+  grind (known, h, take32-of-length, root_of-length, layer_level-items, zero_node-length,
     pow2-layer_L, pow2-log2-of-is_pow2, is_pow2, piece_len_ok, pow2, pow-suc, log2-of-bounds,
-    log2-bounds, LEAF, lengths, with_powers) steps 12800000
+    log2-bounds, LEAF, lengths, with_powers)
 
 -- The walk's turns at the loop's start: fuel 0 is `path_ok_first`'s first clause, `true`, whatever the
 -- level, the index or the proof is -- the loop has compared nothing yet, so it has nothing to know.
@@ -1204,39 +2473,282 @@ verify-loop-j-init known =
 -- sibling that level really holds -- the discipline src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);")
 -- imposes on the C's own buffer, here imposed on a caller's proof.
 pub verify-loop-j-preserved {𝓁} : verify-loop-j-preserved-goal {𝓁}
-unfolding pad_pow2 pad_to next_pow2 replicate zip_with
+unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 fold_levels halves replicate zip_with
+-- Arity probe, falsified as its sibling's: `known now` refused with "this pattern needs a function
+-- (or path) type to bind" (`bm48/` of `mk-dev-BY.log`), so `verify`'s `loop-j` obligation is already
+-- instantiated and its state reaches the goal through the record's fields alone.
 verify-loop-j-preserved known =
-  grind only (known, path_ok_first, path_ok_first-snoc, path_ok_go, fold_levels, halves,
-    halves-of-get_or, halves-fold_levels, get_or, get_elem?-eq-get_or, div-pow2-halve, div-pow2-suc,
-    pow-suc, pow2, mate_of, take-suc, take-suc-get_or, get_or-append, hash_eq, hash_eq-of-get_or,
-    lengths) steps 12800000
-
+  -- The padding's length was free in `grind`'s model (`length known.pad_pow2-padded.result` = 3,
+  -- `bm07/verify-returns-clause-sound.txt`): the row cited `length-pad_pow2` and `tree_of-root_go`
+  -- bare, which are `∀` and therefore inert. Here the family is cited at the row's own leaves and
+  -- at the level the loop folds, with the runtime call's contract equation
+  -- (`known.pad_pow2-padded.ensures.value`, src/lib.rt:423,
+  -- "ensures { result ≡ specs.pad_pow2 level }"), which no row of this family had cited either.
+  -- The goal is `fold_level-padded.result ≡ fold_levels j (pad_pow2 padded.result)`: the fold
+  -- call's contract (it is `halves`), the loop's invariant, and `halves-fold_levels` at the
+  -- loop's own counter -- `grind` had looked at none of them (`bm17/` of `mk-dev-AR.log`).
+  -- `verify`'s record names the two `drop`s and the `at` that read the level on the way to the
+  -- fold, and the `next_pow2`/`log2`/`len` calls that fixed `steps` (`bm27/` of `mk-dev-BD.log`).
+  grind (known,
+    known.pad_pow2-padded.ensures.value,
+    length-pad_pow2 known.args.leaves.now,
+    length-pad_pow2 known.pad_pow2-padded.result,
+    -- the padding's *size* is what is missing, not its shape: `pad_pow2 ls` is the spec's own
+    -- (specs/Lib.antt:209, "pad_pow2 ls = pad_to") of `pad_to` at the next power of two
+    -- (specs/Lib.antt:201, "pad_to n ls = ls ++ replicate"), so the goal's
+    -- `length (pad_pow2 leaves)` is `length leaves + (next_pow2 (length leaves) - length leaves)`
+    -- and `grind` had no fact about `next_pow2` of a symbolic length in reach. These are its three,
+    -- at the instance the spec asks for (`bm36/` of `mk-dev-BM.log`), plus the target's `ℕ` rules.
+    le-next_pow2 (length known.args.leaves.now),
+    pow2-ge-one (log2 (length known.args.leaves.now)),
+    with_powers,
+    -- `pad_pow2` is on this row's `unfolding` line, so the goal shows the padding as
+    -- `leaves ++ replicate (next_pow2 (length leaves) - length leaves) zeros32` and the three
+    -- terms grind left alone -- `length known.args.leaves.now`, `pad_pow2 known.args.leaves.now`,
+    -- `replicate {0}` -- are that append's parts (`bm31/` of `mk-dev-BH.log`). The length facts are
+    -- cited at those instances, and `zeros32` is the spec's own zero leaf (specs/Lib.antt:56,
+    -- "zeros32 = replicate 32 0"), so its length is `length-replicate {A = ℕ} 32 0`.
+    -- The branch's own guards were being skipped: the refusing model put
+    -- "`pad_pow2 known.args.leaves.now` = `x3 ∷ x4`, `known.args.proof.now` = `x7 ∷ x8`,
+    -- `known.args.index` = `1`" (`bm35/` of `mk-dev-BL.log`), and the records that say otherwise are
+    -- this branch's `if-n` / `if-n-eq0` / `if-len-index` / `len-n` -- the names the checker prints for
+    -- `verify-known-35`'s fields. They go in bare, whole records: an `if_*` record carries its
+    -- equation as `is`, the way `known.loop-j-test.is` does, and guessing a projection costs a build.
+    length-pad_to (next_pow2 (length known.args.leaves.now)) known.args.leaves.now,
+    length-append known.args.leaves.now
+      (replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32),
+    length-replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32,
+    length-replicate {A = ℕ} 32 0,
+    is_pow2-next_pow2 (length known.args.leaves.now),
+    pow2-log2-of-is_pow2 (length (pad_pow2 known.args.leaves.now)),
+    pow2-ge-one (log2 (length (pad_pow2 known.args.leaves.now))),
+    pad_pow2-idem known.args.leaves.now,
+    pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+    tree_of-root_go (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
+    tree_of-root_of (pad_pow2 known.args.leaves.now),
+    fold_levels-zero known.pad_pow2-padded.result,
+    halves-fold_levels known.j.result (pad_pow2 known.pad_pow2-padded.result),
+    get_or-fold_levels-head known.j.result (pad_pow2 known.pad_pow2-padded.result),
+    known.loop-j.invariant,
+    known.fold_level-padded.ensures.value,
+    fold_levels-zero (pad_pow2 known.pad_pow2-padded.result),
+    known.next_pow2.ensures.value,
+    known.log2-steps.ensures.value,
+    known.len.ensures.value,
+    known.len-2.ensures.value,
+    known.len-n.ensures.value,
+    known.at-mate.ensures.value)
 pub verify-returns-then-not-hash_eq-clause-exact {𝓁} :
     verify-returns-then-not-hash_eq-clause-exact-goal {𝓁}
-unfolding verify_ok path_at pad_pow2 pad_to next_pow2 replicate zip_with
+unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 replicate zip_with
 verify-returns-then-not-hash_eq-clause-exact known =
-  grind only (known, verify_ok, path_at, path_ok_first, path_ok_first-snoc, path_ok_go-of-first,
-    path_ok_go-nth, path_ok_go-suc, path_at-root_of, path_at_go-top_of, get_or-fold_levels-head,
-    halves-of-get_or, halves-fold_levels, fold_levels, halves, get_or, get_elem?-eq-get_or,
-    hash_eq-of-get_or, hash_eq-false-of-length, hash_eq-true, top_of, div-pow2-halve, div-pow2-suc,
-    mate_of, pow2, pow-suc, log2-pow2, length-pad_pow2, log2-of-bounds, lengths) steps 12800000
-
+  -- The padding's length was free in `grind`'s model (`length known.pad_pow2-padded.result` = 3,
+  -- `bm07/verify-returns-clause-sound.txt`): the row cited `length-pad_pow2` and `tree_of-root_go`
+  -- bare, which are `∀` and therefore inert. Here the family is cited at the row's own leaves and
+  -- at the level the loop folds, with the runtime call's contract equation
+  -- (`known.pad_pow2-padded.ensures.value`, src/lib.rt:423,
+  -- "ensures { result ≡ specs.pad_pow2 level }"), which no row of this family had cited either.
+  -- The fold from the padding to the level the loop ends on was not in reach: the model put
+  -- `known.loop-i.level` at [] beside `length (pad_pow2 …)` = 1 (`bm17/` of `mk-dev-AR.log`).
+  -- The loop's own invariant, and `fold_levels` at the two exponents the row reads.
+  grind (known,
+    known.pad_pow2-padded.ensures.value,
+    length-pad_pow2 known.args.leaves.now,
+    length-pad_pow2 known.pad_pow2-padded.result,
+    -- the padding's *size* is what is missing, not its shape: `pad_pow2 ls` is the spec's own
+    -- (specs/Lib.antt:209, "pad_pow2 ls = pad_to") of `pad_to` at the next power of two
+    -- (specs/Lib.antt:201, "pad_to n ls = ls ++ replicate"), so the goal's
+    -- `length (pad_pow2 leaves)` is `length leaves + (next_pow2 (length leaves) - length leaves)`
+    -- and `grind` had no fact about `next_pow2` of a symbolic length in reach. These are its three,
+    -- at the instance the spec asks for (`bm36/` of `mk-dev-BM.log`), plus the target's `ℕ` rules.
+    le-next_pow2 (length known.args.leaves.now),
+    pow2-ge-one (log2 (length known.args.leaves.now)),
+    with_powers,
+    -- `pad_pow2` is on this row's `unfolding` line, so the goal shows the padding as
+    -- `leaves ++ replicate (next_pow2 (length leaves) - length leaves) zeros32` and the three
+    -- terms grind left alone -- `length known.args.leaves.now`, `pad_pow2 known.args.leaves.now`,
+    -- `replicate {0}` -- are that append's parts (`bm31/` of `mk-dev-BH.log`). The length facts are
+    -- cited at those instances, and `zeros32` is the spec's own zero leaf (specs/Lib.antt:56,
+    -- "zeros32 = replicate 32 0"), so its length is `length-replicate {A = ℕ} 32 0`.
+    -- The branch's own guards were being skipped: the refusing model put
+    -- "`pad_pow2 known.args.leaves.now` = `x3 ∷ x4`, `known.args.proof.now` = `x7 ∷ x8`,
+    -- `known.args.index` = `1`" (`bm35/` of `mk-dev-BL.log`), and the records that say otherwise are
+    -- this branch's `if-n` / `if-n-eq0` / `if-len-index` / `len-n` -- the names the checker prints for
+    -- `verify-known-35`'s fields. They go in bare, whole records: an `if_*` record carries its
+    -- equation as `is`, the way `known.loop-j-test.is` does, and guessing a projection costs a build.
+    length-pad_to (next_pow2 (length known.args.leaves.now)) known.args.leaves.now,
+    length-append known.args.leaves.now
+      (replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32),
+    length-replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32,
+    length-replicate {A = ℕ} 32 0,
+    is_pow2-next_pow2 (length known.args.leaves.now),
+    pow2-log2-of-is_pow2 (length (pad_pow2 known.args.leaves.now)),
+    pow2-ge-one (log2 (length (pad_pow2 known.args.leaves.now))),
+    pad_pow2-idem known.args.leaves.now,
+    pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+    tree_of-root_go (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
+    tree_of-root_of (pad_pow2 known.args.leaves.now),
+    fold_levels-zero known.pad_pow2-padded.result,
+    known.loop-j.invariant,
+    fold_levels-zero (pad_pow2 known.args.leaves.now),
+    halves-fold_levels (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
+    known.loop-j-test.is,
+    next_pow2-le_pow2 (length known.args.leaves.now) (pow2 (log2 (length known.args.leaves.now))),
+    pow2-log2-of-is_pow2 (length known.args.leaves.now),
+    known.hash_eq.ensures.value,
+    known.next_pow2.ensures.value,
+    known.log2-steps.ensures.value,
+    known.len.ensures.value,
+    known.if-n, known.if-n-eq0, known.if-len-index, known.len-n,
+    known.len-2.ensures.value)
 pub verify-returns-clause-exact {𝓁} : verify-returns-clause-exact-goal {𝓁}
-unfolding verify_ok path_at pad_pow2 pad_to next_pow2 replicate zip_with
+unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 hash_eq path_at replicate zip_with
 verify-returns-clause-exact known =
-  grind only (known, verify_ok, path_at, path_ok_first, path_ok_first-snoc, path_ok_go-of-first,
-    path_ok_go-nth, path_ok_go-suc, path_at-root_of, path_at_go-top_of, get_or-fold_levels-head,
-    halves-of-get_or, halves-fold_levels, fold_levels, halves, get_or, get_elem?-eq-get_or,
-    hash_eq-of-get_or, hash_eq-false-of-length, hash_eq-true, top_of, div-pow2-halve, div-pow2-suc,
-    mate_of, pow2, pow-suc, log2-pow2, length-pad_pow2, log2-of-bounds, lengths) steps 12800000
-
+  -- The padding's length was free in `grind`'s model (`length known.pad_pow2-padded.result` = 3,
+  -- `bm07/verify-returns-clause-sound.txt`): the row cited `length-pad_pow2` and `tree_of-root_go`
+  -- bare, which are `∀` and therefore inert. Here the family is cited at the row's own leaves and
+  -- at the level the loop folds, with the runtime call's contract equation
+  -- (`known.pad_pow2-padded.ensures.value`, src/lib.rt:423,
+  -- "ensures { result ≡ specs.pad_pow2 level }"), which no row of this family had cited either.
+  -- The fold from the padding to the level the loop ends on was not in reach: the model put
+  -- `known.loop-i.level` at [] beside `length (pad_pow2 …)` = 1 (`bm17/` of `mk-dev-AR.log`).
+  -- The loop's own invariant, and `fold_levels` at the two exponents the row reads.
+  -- This branch has a `hash_eq-2` of its own (`bm27/`), the comparison the answer ends on, over
+  -- the `at-top` read of the level's last row. The `drop_*` fields are not citations: the checker
+  -- types `known.drop-padded` as the slice-borrow family `(index : ℕ) → (x : …) → HasAt … → …`,
+  -- so `.ensures` does not project from it (`bm29/` of `mk-dev-BF.log`).
+  grind (known,
+    known.pad_pow2-padded.ensures.value,
+    length-pad_pow2 known.args.leaves.now,
+    length-pad_pow2 known.pad_pow2-padded.result,
+    -- the padding's *size* is what is missing, not its shape: `pad_pow2 ls` is the spec's own
+    -- (specs/Lib.antt:209, "pad_pow2 ls = pad_to") of `pad_to` at the next power of two
+    -- (specs/Lib.antt:201, "pad_to n ls = ls ++ replicate"), so the goal's
+    -- `length (pad_pow2 leaves)` is `length leaves + (next_pow2 (length leaves) - length leaves)`
+    -- and `grind` had no fact about `next_pow2` of a symbolic length in reach. These are its three,
+    -- at the instance the spec asks for (`bm36/` of `mk-dev-BM.log`), plus the target's `ℕ` rules.
+    le-next_pow2 (length known.args.leaves.now),
+    pow2-ge-one (log2 (length known.args.leaves.now)),
+    with_powers,
+    -- `pad_pow2` is on this row's `unfolding` line, so the goal shows the padding as
+    -- `leaves ++ replicate (next_pow2 (length leaves) - length leaves) zeros32` and the three
+    -- terms grind left alone -- `length known.args.leaves.now`, `pad_pow2 known.args.leaves.now`,
+    -- `replicate {0}` -- are that append's parts (`bm31/` of `mk-dev-BH.log`). The length facts are
+    -- cited at those instances, and `zeros32` is the spec's own zero leaf (specs/Lib.antt:56,
+    -- "zeros32 = replicate 32 0"), so its length is `length-replicate {A = ℕ} 32 0`.
+    -- The branch's own guards were being skipped: the refusing model put
+    -- "`pad_pow2 known.args.leaves.now` = `x3 ∷ x4`, `known.args.proof.now` = `x7 ∷ x8`,
+    -- `known.args.index` = `1`" (`bm35/` of `mk-dev-BL.log`), and the records that say otherwise are
+    -- this branch's `if-n` / `if-n-eq0` / `if-len-index` / `len-n` -- the names the checker prints for
+    -- `verify-known-35`'s fields. They go in bare, whole records: an `if_*` record carries its
+    -- equation as `is`, the way `known.loop-j-test.is` does, and guessing a projection costs a build.
+    length-pad_to (next_pow2 (length known.args.leaves.now)) known.args.leaves.now,
+    length-append known.args.leaves.now
+      (replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32),
+    length-replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32,
+    length-replicate {A = ℕ} 32 0,
+    is_pow2-next_pow2 (length known.args.leaves.now),
+    pow2-log2-of-is_pow2 (length (pad_pow2 known.args.leaves.now)),
+    pow2-ge-one (log2 (length (pad_pow2 known.args.leaves.now))),
+    pad_pow2-idem known.args.leaves.now,
+    pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+    tree_of-root_go (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
+    tree_of-root_of (pad_pow2 known.args.leaves.now),
+    fold_levels-zero known.pad_pow2-padded.result,
+    known.loop-j.invariant,
+    fold_levels-zero (pad_pow2 known.args.leaves.now),
+    halves-fold_levels (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
+    known.loop-j-test.is,
+    next_pow2-le_pow2 (length known.args.leaves.now) (pow2 (log2 (length known.args.leaves.now))),
+    pow2-log2-of-is_pow2 (length known.args.leaves.now),
+    known.hash_eq-2.ensures.value,
+    known.next_pow2.ensures.value,
+    known.log2-steps.ensures.value,
+    known.len.ensures.value,
+    known.if-n, known.if-n-eq0, known.if-len-index, known.len-n,
+    known.len-2.ensures.value,
+    known.len-n.ensures.value,
+    known.at-top.ensures.value,
+    known.hash_eq-2.ensures.value)
 -- The soundness half: an accepted proof means `root` is the root of the caller's own leaves --
 -- `verify_ok-sound`, once the loop's last slot is known to be the level's root.
 pub verify-returns-clause-sound {𝓁} : verify-returns-clause-sound-goal {𝓁}
-unfolding verify_ok path_ok_first pad_pow2 pad_to next_pow2 replicate zip_with
+unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 verify_ok path_ok_go path_at replicate zip_with
 verify-returns-clause-sound known =
-  grind only (known, verify_ok, verify_ok-sound, pad_pow2, pad_to, next_pow2, replicate, zip_with,
-    path_ok_first, path_ok_go-of-first, path_ok_go-nth, get_or-fold_levels-head, halves-of-get_or,
-    halves-fold_levels, fold_levels, halves, get_or, get_elem?-eq-get_or, hash_eq-of-get_or,
-    hash_eq-true, tree_of-root_of, tree_of-root_go, root_of, top_of, root_go, div-pow2-halve,
-    div-pow2-suc, pow2, pow-suc, log2-pow2, length-pad_pow2, lengths) steps 12800000
+  -- The padding's length was free in `grind`'s model (`length known.pad_pow2-padded.result` = 3,
+  -- `bm07/verify-returns-clause-sound.txt`): the row cited `length-pad_pow2` and `tree_of-root_go`
+  -- bare, which are `∀` and therefore inert. Here the family is cited at the row's own leaves and
+  -- at the level the loop folds, with the runtime call's contract equation
+  -- (`known.pad_pow2-padded.ensures.value`, src/lib.rt:423,
+  -- "ensures { result ≡ specs.pad_pow2 level }"), which no row of this family had cited either.
+  -- The fold from the padding to the level the loop ends on was not in reach: the model put
+  -- `known.loop-i.level` at [] beside `length (pad_pow2 …)` = 1 (`bm17/` of `mk-dev-AR.log`).
+  -- The loop's own invariant, and `fold_levels` at the two exponents the row reads.
+  -- The branch's guards are the clauses of `verify_ok` (specs/Lib.antt:404-406,
+  -- "cond (ltb index (length leaves) && eqb (length proof) steps) (path_ok_go steps ls index proof &&
+  -- hash_eq (path_at ls index) root) false"), so the first step names that conjunction and the second
+  -- is the crate's own soundness lemma (`pub verify_ok-sound`, :438) at the row's own four arguments.
+  -- `tree_of` is not unfolded any more: the lemma gives the tree, and splitting it here is what left
+  -- the call past its limit of splits (`bm23/` of `mk-dev-AY.log`).
+  --
+  -- The AZ round joined the old list onto one line and lost a parenthesis on the way, which the
+  -- checker reads as `expected `in`, found `,`` (`bm25/` of `mk-dev-BB.log`) and stops checking the
+  -- file at that point: the eleven blocks that had gone quiet were unseen, not proved. The list is
+  -- one item per line now for that reason.
+  λ h.
+    -- `h` is the branch's answer, `known.hash_eq-2.result ≡ true`: the last clause of
+    -- `verify_ok` is that very comparison, so the conjunction is the guards (all in `known`), the
+    -- two loop facts, and `hash_eq`'s call contract at the answer.
+    let vo : verify_ok known.args.leaves.now known.args.index known.args.proof.now
+        known.args.root.now ≡ true =
+      grind (known,
+        known.pad_pow2-padded.ensures.value,
+        length-pad_pow2 known.args.leaves.now,
+        length-pad_pow2 known.pad_pow2-padded.result,
+    -- the padding's *size* is what is missing, not its shape: `pad_pow2 ls` is the spec's own
+    -- (specs/Lib.antt:209, "pad_pow2 ls = pad_to") of `pad_to` at the next power of two
+    -- (specs/Lib.antt:201, "pad_to n ls = ls ++ replicate"), so the goal's
+    -- `length (pad_pow2 leaves)` is `length leaves + (next_pow2 (length leaves) - length leaves)`
+    -- and `grind` had no fact about `next_pow2` of a symbolic length in reach. These are its three,
+    -- at the instance the spec asks for (`bm36/` of `mk-dev-BM.log`), plus the target's `ℕ` rules.
+    le-next_pow2 (length known.args.leaves.now),
+    pow2-ge-one (log2 (length known.args.leaves.now)),
+    with_powers,
+    -- `pad_pow2` is on this row's `unfolding` line, so the goal shows the padding as
+    -- `leaves ++ replicate (next_pow2 (length leaves) - length leaves) zeros32` and the three
+    -- terms grind left alone -- `length known.args.leaves.now`, `pad_pow2 known.args.leaves.now`,
+    -- `replicate {0}` -- are that append's parts (`bm31/` of `mk-dev-BH.log`). The length facts are
+    -- cited at those instances, and `zeros32` is the spec's own zero leaf (specs/Lib.antt:56,
+    -- "zeros32 = replicate 32 0"), so its length is `length-replicate {A = ℕ} 32 0`.
+    -- The branch's own guards were being skipped: the refusing model put
+    -- "`pad_pow2 known.args.leaves.now` = `x3 ∷ x4`, `known.args.proof.now` = `x7 ∷ x8`,
+    -- `known.args.index` = `1`" (`bm35/` of `mk-dev-BL.log`), and the records that say otherwise are
+    -- this branch's `if-n` / `if-n-eq0` / `if-len-index` / `len-n` -- the names the checker prints for
+    -- `verify-known-35`'s fields. They go in bare, whole records: an `if_*` record carries its
+    -- equation as `is`, the way `known.loop-j-test.is` does, and guessing a projection costs a build.
+    length-pad_to (next_pow2 (length known.args.leaves.now)) known.args.leaves.now,
+    length-append known.args.leaves.now
+      (replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32),
+    length-replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32,
+    length-replicate {A = ℕ} 32 0,
+        is_pow2-next_pow2 (length known.args.leaves.now),
+        pow2-log2-of-is_pow2 (length (pad_pow2 known.args.leaves.now)),
+        pow2-ge-one (log2 (length (pad_pow2 known.args.leaves.now))),
+        pad_pow2-idem known.args.leaves.now,
+        pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+        known.loop-j.invariant,
+        known.loop-j-test.is,
+        fold_levels-zero (pad_pow2 known.args.leaves.now),
+        halves-fold_levels (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
+        h,
+        known.hash_eq-2.ensures.value,
+        known.next_pow2.ensures.value,
+        known.log2-steps.ensures.value,
+        known.len.ensures.value,
+    known.if-n, known.if-n-eq0, known.if-len-index, known.len-n,
+        known.len-2.ensures.value,
+        known.len-n.ensures.value,
+        known.at-top.ensures.value,
+        known.as_slice-5, known.deref-2) in
+    verify_ok-sound known.args.leaves.now known.args.index known.args.proof.now
+      known.args.root.now vo

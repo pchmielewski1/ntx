@@ -603,7 +603,11 @@ pub fn file_piece_layer(data: &[u8], piece_len: u32, cap: usize) -> Option<Vec<V
     if data.len() == 0 {
         return Some(Vec::new());
     }
-    let e = log2((piece_len / LEAF as u32) as usize);
+    // Bound, not inline: a cast in argument position gets no call record, and this one is `e`, the
+    // exponent every `pow2 e` ask in this file's arithmetic rows dies on (`2 ^ layer_L piece_len`
+    // never computed, /tmp/opencode/ntx/bm34/). Its value was invisible to every record.
+    let leaf_blocks = (piece_len / LEAF as u32) as usize;
+    let e = log2(leaf_blocks);
     let leaves = block_leaves_of(data);
     let mut lev = pad_pow2(leaves);
     let mut i: usize = 0;
@@ -611,7 +615,11 @@ pub fn file_piece_layer(data: &[u8], piece_len: u32, cap: usize) -> Option<Vec<V
         lev = fold_level(lev.as_slice());
         i += 1;
     }
-    let np = ceil_div(data.len(), piece_len as usize);
+    // Bound, not inline: a cast in argument position gets no call record (the measured device --
+        // `tm-dev-*` refusals named `ceil_div-np.result` = 1 beside `len-2.result` = 49153,
+        // impossible if the divisor were forced), so this value was invisible to every record.
+    let piece_bytes = piece_len as usize;
+    let np = ceil_div(data.len(), piece_bytes);
     let slots = next_pow2(ceil_div(data.len(), LEAF)) / pow2(e);
     if np > slots || np * 32 > cap {
         return None;
@@ -649,7 +657,9 @@ pub fn verify_piece_layer(
     if layer.len() <= piece_index {
         return false;
     }
-    let e = log2((piece_len / LEAF as u32) as usize);
+    // Bound: `e` is the exponent `target = pow2 e` asks about, and an unbound cast carries no record.
+    let leaf_blocks = (piece_len / LEAF as u32) as usize;
+    let e = log2(leaf_blocks);
     let target = pow2(e);
     if target < ceil_div(piece_data.len(), LEAF) {
         return false;
@@ -740,14 +750,21 @@ pub fn root_from_layer(layer: &[Vec<u8>], piece_len: u32, file_len: u64) -> Opti
         let z = zeros();
         return Some(to_arr(&z));
     }
-    let e = log2((piece_len / LEAF as u32) as usize);
-    let n_leaf = ceil_div(file_len as usize, LEAF);
+    // Bound: the casts in these three lines are the divisors and exponents the four refusing
+    // arithmetic rows ask about (`bit_and piece_len (piece_len - 1)`, `2 ^ layer_L piece_len`,
+    // /tmp/opencode/ntx/bm34/); a cast in argument position gets no call record, so each becomes a
+    // local and the model can no longer price it freely.
+    let leaf_blocks = (piece_len / LEAF as u32) as usize;
+    let e = log2(leaf_blocks);
+    let file_bytes = file_len as usize;
+    let n_leaf = ceil_div(file_bytes, LEAF);
     if MAX_LEAVES < n_leaf {
         return None;
     }
     let target = next_pow2(n_leaf) / pow2(e);
     let n_have = layer.len();
-    let n_pieces = ceil_div(file_len as usize, piece_len as usize);
+    let piece_bytes = piece_len as usize;
+    let n_pieces = ceil_div(file_bytes, piece_bytes);
     if target < n_have || n_pieces < n_have || target == 0 {
         return None;
     }

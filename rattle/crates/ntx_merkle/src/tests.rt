@@ -630,7 +630,7 @@ fn the_piece_len_guard_is_the_same_at_all_three() {
 //
 // Two of this crate's `requires` are its own, not the C's: `root_of_leaves` asks
 // `requires { specs.hashes32 level }` (src/lib.rt:437, "    requires { specs.hashes32 level }") and `root_from_layer` asks
-// `requires { specs.hashes32 layer.now }` (src/lib.rt:712, "    requires { specs.hashes32 layer.now }"). A requirement that is never
+// `requires { specs.hashes32 layer.now }` (src/lib.rt:722, "    requires { specs.hashes32 layer.now }"). A requirement that is never
 // exercised is decoration, so each was falsified: the requirement deleted from `src/lib.rt` and these
 // tests run, which is how it was measured that the code answers a torn level and a torn layer at all.
 //
