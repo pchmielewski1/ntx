@@ -24,7 +24,11 @@ edits. Poison reads the citation lists out of --crate's proof files, so a poison
 for a log produced from the bytes now in the tree.
   gate_stats.py --diff OLD NEW         compare blocks as a multiset of (kind, unopened terms)
   gate_stats.py --crate DIR            directory whose proofs/** files the citations are read from
-Exit code: 1 if any parse abort, unresolved-name error, or poison citation is found.
+Exit code: 1 if the log cannot be certified -- a parse abort, an unresolved-name error, a type error, a
+silence kind (a refusal that is not an open obligation, so the block count is not a work measure), a checker
+counterexample, a failed local `let`, a citation of a declaration that did not prove, or blocks that carry a
+refusal while ZERO declarations were named. The header used to promise only the first three, which let a
+reader trust a log the tool had already refused; the disjunction is written out so it cannot drift again.
 """
 import argparse
 import collections
@@ -90,6 +94,26 @@ TYPE_KINDS = (
 def matches_known_kind(block):
     k = kind_of(block)
     return any(re.match(pat, k) for pat in OBLIGATION_KINDS)
+
+
+# A counterexample, which is a different verdict from an open row and must never be read as one. Measured on
+# `mk-dev-CI.log`, where `ntx_merkle`'s `pow2-log2-of-bit_and` printed `the hypotheses hold, and the goal
+# fails, where it asks for `pow2 (log2 n) ≡ n`, at `2 ^ log2 n` = `1`, `n` = `0`, `bit_and n (n - 1)` = `0``:
+# truncated subtraction lets the test pass at zero (`0 - 1 ≡ 0`) while `pow2 (log2 0) ≡ 1`, so the *statement*
+# was false. `grind` could not have proved it and no citation list would; the repair is a hypothesis that rules
+# the value out, paid for by the caller, with the conclusion untouched. An obligation is a proof not yet found;
+# a falsified statement is a proof that cannot be found, and a build whose rows rest on one is not closer to
+# done than a build with fewer rows. Named rather than left UNRECOGNIZED for that reason -- and this is not an
+# addition to OBLIGATION_KINDS, which stays the sole source of "this row is work".
+FALSIFIED_KINDS = (
+    r"^the hypotheses hold, and the goal fails",
+    r"^change the statement, or bring in a hypothesis that rules out the values shown",
+)
+
+
+def is_falsified(block):
+    k = kind_of(block)
+    return any(re.match(pat, k) for pat in FALSIFIED_KINDS)
 
 
 def is_type_error(block):
@@ -250,10 +274,16 @@ def failed_names(blocks, root="."):
     to whatever `pub` sat above. The log's own line is immune to edits and needs no file at all -- except when
     the printed line is a bare tactic, where `_decl_at`'s column-0 walk is the only name available.
 
-    Returns `(failing declarations, code-side summaries, names it could not attribute)`. The third is reported,
-    never swallowed: an uncounted failing declaration is how a poisoned proof hid once already.
+    Returns `(failing declarations, code-side summaries, names it could not attribute, failed local bindings)`.
+    The third is reported, never swallowed: an uncounted failing declaration is how a poisoned proof hid once
+    already. The fourth is a `let` inside a tactic, and it is kept OUT of the poison input on purpose: `let`
+    names are local and get reused, so on `tm-dev-FE.log` a new row's `let hs` made two ancient, unrelated
+    bindings at `proofs/Lib.antt:3527` and `:3801` look like citations of a failing declaration -- a false
+    poison, and poison fails the gate, so a clean build would have been refused. They are printed instead,
+    because device 17 of `docs/superpowers/plans/2026-12-28-task9-close-24-errors.md` says a failed `let` can
+    still strand the row that leans on it; the reading of that is procedural, not automated.
     """
-    names, summaries, mute = {}, {}, {}
+    names, summaries, mute, lets = {}, {}, {}, {}
     printed = re.compile(r"^\s*(\d+)\s*\|\s(.*)$")
     for b in blocks:
         target, where = None, "?"
@@ -280,13 +310,49 @@ def failed_names(blocks, root="."):
                 # keyword before the name, so no visibility form (`pub`, `pub(crate)`, `pub(super)`) can
                 # move a row between them; it used to be a prefix test, and `pub(crate) fn` matched none of
                 # the listed forms and landed in `names` under the name `pub`.
+                if head == "let":
+                    # a local binding inside a tactic: counted, never an input to `poison` (see the docstring)
+                    lname = re.split(r"[\s(:=⦃{]|→", _strip_keywords(text), 1)[0]
+                    lets.setdefault(lname or where, where)
+                    break
                 bucket = summaries if _leading_kind(text) in CODE_KINDS else names
                 name = re.split(r"[\s(:=⦃{]|→", _strip_keywords(text), 1)[0]
                 if (name and not name.endswith("-goal") and name not in ("where",)
                         and name not in TACTICS and name not in RESERVED):
                     bucket.setdefault(name, where)
                 break
-    return names, summaries, mute
+    return names, summaries, mute, lets
+
+
+def logical_lines(lines):
+    """Yield `(first_line_number, text)`, one per statement, joining the physical lines a statement spans.
+
+    Measured on `mk-dev-CA.log`: `citations` used to scan line by line, and `grind\\s*\\(([^)]*)\\)` cannot see
+    past the line holding the opening paren. A citation list written across three lines -- which is how every
+    long list in these files is written, because they do not fit in 100 columns -- therefore disclosed only
+    its first few names. A row whose bridging `let` cited a false lemma on a continuation line read as
+    `poison: none`, which is the exact failure this tool exists to catch. A citation list is one statement and
+    has to be read as one. Comment-only lines drop out; a trailing `--` comment is stripped before joining, so
+    a `--` inside a string cannot end a statement early (there are no string literals containing `--` in these
+    proof files; the first one that appears will make this wrong and the self-test below says so).
+    """
+    depth = 0
+    buf = []
+    start = 0
+    for n, line in enumerate(lines, 1):
+        s = line.split("--")[0].rstrip()
+        if depth == 0 and not s.strip():
+            continue
+        if depth == 0:
+            start = n
+        buf.append(s)
+        depth += s.count("(") - s.count(")") + s.count("[") - s.count("]") + s.count("{") - s.count("}")
+        if depth <= 0:
+            depth = 0
+            yield start, " ".join(buf)
+            buf = []
+    if buf:
+        yield start, " ".join(buf)
 
 
 def citations(root):
@@ -294,11 +360,10 @@ def citations(root):
     `elim z`, `rw [z]`. Comment lines are skipped: a mention in prose is not a citation."""
     out = collections.defaultdict(set)
     for p in sorted(pathlib.Path(root).rglob("*.antt")):
-        for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
-            s = line.strip()
-            if s.startswith("--") or not s:
+        for n, body in logical_lines(p.read_text(encoding="utf-8", errors="replace").split("\n")):
+            body = body.strip()
+            if not body:
                 continue
-            body = s.split("--")[0]
             for m in re.finditer(r"grind(?:\s+only)?\s*\(([^)]*)\)", body):
                 for part in m.group(1).split(","):
                     part = part.strip().split(".")[0].strip()
@@ -347,10 +412,12 @@ def report(log, root):
     unres = [b[0] for b in bl if UNRESOLVED.search(b[0])]
     tyerr = [b[0] for b in bl if not is_obligation(b)
              and not PARSE.search(b[0]) and not UNRESOLVED.search(b[0]) and is_type_error(b)]
+    false_ = [b[0] for b in bl if is_falsified(b)]
     elab = [b[0] for b in bl if not is_obligation(b)
-            and not PARSE.search(b[0]) and not UNRESOLVED.search(b[0]) and not is_type_error(b)]
+            and not PARSE.search(b[0]) and not UNRESOLVED.search(b[0]) and not is_type_error(b)
+            and not is_falsified(b)]
     found = re.findall(r"found (\d+) error", text)
-    failed, summaries, mute = failed_names(bl, root)
+    failed, summaries, mute, lets = failed_names(bl, root)
     cited = citations(root)
     poison = {n: (where, cited[n]) for n, where in failed.items() if n in cited}
     print(f"== {log}")
@@ -366,6 +433,14 @@ def report(log, root):
         for e in tyerr[:5]:
             print(f"     type: {e[:150]}")
     print(f"   rows that are open obligations: {sum(1 for b in bl if is_obligation(b))} of {len(bl)} blocks")
+    if false_:
+        print(f"   FALSIFIED {len(false_)}: the checker produced a counterexample -- the hypotheses hold and the "
+              "goal fails. This is NOT an open row: no citation, `unfolding` name or `only` list can prove a "
+              "false statement, and a row resting on one is not progress. Add the hypothesis that rules the "
+              "shown value out, paid for by the caller, and leave the conclusion alone. Then read "
+              "`proof declarations that failed` before anything below it.")
+        for f in collections.Counter(false_).most_common(6):
+            print(f"     {f[0]}")
     if elab:
         print(f"   UNRECOGNIZED KIND {len(elab)}: the checker refused in a phrasing this tool has never seen"
               f" (not a parse or scope failure -- those are counted separately above), so this build's block"
@@ -379,7 +454,14 @@ def report(log, root):
     for u in unres[:5]:
         print(f"     unresolved: {u[:150]}")
     print(f"   proof declarations that failed: {len(failed)}   code-side summaries: {len(summaries)}"
-          f"   unattributed: {len(mute)}")
+          f"   unattributed: {len(mute)}   failed local `let`s: {len(lets)}")
+    if lets:
+        print("   LOCAL BINDINGS FAILED: a `let` inside a tactic is not a declaration, so it is deliberately"
+              " absent from `poison` -- its name is local and gets reused, and counting it made an unrelated"
+              " ancient binding look like a citation of a failing declaration (`let hs`, tm-dev-FE.log). Read"
+              " the rows that cite these by hand: a row whose support is a failed `let` reached no obligation.")
+        for where in sorted(set(lets.values()))[:6]:
+            print(f"     - {where}")
     if mute:
         print("   UNATTRIBUTED: a caret sat on a bare tactic and the file at that line no longer says what the"
               " log printed there, so the declaration could not be named -- `poison` cannot see these. Rebuild"
@@ -392,7 +474,11 @@ def report(log, root):
             print(f"     {n}  failed at {where}  cited by {', '.join(sorted(sites)[:4])}")
     else:
         print("   poison: none (no proof cites a failing declaration)")
-    bad = bool(parse) or bool(unres) or bool(poison) or bool(elab) or bool(tyerr) or (bool(mute) and not failed and bool(bl))
+    # `false_` belongs in this disjunction for the reason it got its own bucket: a counterexample is the one
+    # verdict a build cannot be shipped on, and pulling falsified blocks out of `elab` above must not have
+    # quietly made such a log passable.
+    bad = (bool(parse) or bool(unres) or bool(poison) or bool(elab) or bool(tyerr) or bool(false_)
+           or bool(lets) or (bool(mute) and not failed and bool(bl)))
     if mute and not failed and bl:
         print(f"   ATTRIBUTION BROKEN: {len(mute)} blocks carry a refusal but ZERO declarations were named"
               f" as failing, which is not a crate whose proofs all passed -- it is this tool failing to read"
@@ -462,18 +548,34 @@ def self_check():
         (pathlib.Path(d) / "crates/x/proofs").mkdir(parents=True)
         (pathlib.Path(d) / "crates/x/src").mkdir(parents=True)
         (pathlib.Path(d) / "crates/x/proofs/Lib.antt").write_text(
-            "lemma-thing : Type 0\nlemma-thing =\n    grind only (nothing)\n", encoding="utf-8")
+            "lemma-thing : Type 0\nlemma-thing =\n    grind only (nothing)\n"
+            "    let hs : sum_go (g ∷ fs) ≢ None =\n", encoding="utf-8")
         (pathlib.Path(d) / "crates/x/src/lib.rt").write_text(
             "pub fn fill(buffer: &mut [u8]) -> Option<()>\npub(crate) fn keep_going(stagnant: usize) -> bool\n",
             encoding="utf-8")
-        names, summaries, mute = failed_names([tactic_block, code_block], d)
+        # A failed `let` must NOT be poison input. Measured on `tm-dev-FE.log`: a new row's `let hs` was
+        # reported as a failing declaration named `hs`, and two unrelated ancient bindings of that same local
+        # name (`crates/ntx_torrent_meta/proofs/Lib.antt:3527`, `:3801`) then looked like citations of it --
+        # three POISON hits, one fabricated. `let` names are local and get reused, and poison fails the gate,
+        # so a false one refuses a build whose proofs all passed. They go to a fourth bucket instead.
+        let_block = [
+            "error: expected type `SpecFile`, but this has type `List SpecFile`",
+            "  --> crates/x/proofs/Lib.antt:4:11",
+            "   |",
+            " 4 |     let hs : sum_go (g ∷ (elim (v1_entries xs) [ None ↦ [] | Some fs ↦ fs ])) acc ≢ None =",
+            "   |           ^^",
+        ]
+        names, summaries, mute, lets = failed_names([tactic_block, code_block, let_block], d)
+        assert set(lets) == {"hs"}, f"a failed `let` must be counted as a local binding, got {lets}"
         assert set(names) == {"lemma-thing"}, f"a caret on a bare tactic must name its declaration, got {names}"
         assert set(summaries) == {"fill"}, f"`pub fn` must name the function, not `fn`, got {summaries}"
+        assert "hs" not in names, f"a failed `let` entered the poison input as {set(names)}"
         assert mute == {}, f"a matching file must attribute, got {mute}"
-        cn, cs, cm = failed_names([crate_fn_block], d)
+        cn, cs, cm, cl = failed_names([crate_fn_block], d)
         assert cn == {}, f"a `pub(crate) fn` contract refusal is code, not a failed proof, got {cn}"
         assert set(cs) == {"keep_going"}, f"`pub(crate) fn` must name the function, got {cs}"
         assert cm == {}, f"a `pub(crate) fn` head must attribute, got {cm}"
+        assert cl == {}, f"a code row names no local binding, got {cl}"
     # The same log against a file that has since been edited must name nothing rather than guess: line 3 no
     # longer says what the log printed there, and guessing would blame whichever head sits above.
     with tempfile.TemporaryDirectory() as d:
@@ -481,7 +583,7 @@ def self_check():
         (pathlib.Path(d) / "crates/x/proofs/Lib.antt").write_text(
             "-- four comment lines were committed on top of this file\n" * 4
             + "lemma-thing : Type 0\nlemma-thing =\n    grind only (nothing)\n", encoding="utf-8")
-        drifted, _, mute2 = failed_names([tactic_block], d)
+        drifted, _, mute2, _ = failed_names([tactic_block], d)
     assert drifted == {}, f"a log whose file has drifted must not be guessed, got {drifted}"
     assert list(mute2) == ["crates/x/proofs/Lib.antt:3"], f"a refused name must be reported, got {mute2}"
     # Classification, measured on ntx_merkle's `final.log`: the checker's resource-limit refusals are open
@@ -516,6 +618,41 @@ def self_check():
     repo = pathlib.Path(__file__).resolve().parent.parent
     if (repo / "crates").is_dir():
         assert resolve_root("crates").is_dir(), "a crate root must resolve from any working directory"
+    # The citation-scanning rule, pinned. `mk-dev-CA.log` printed `poison: none` beside rows that had closed
+    # on a false lemma, because the lemma's name sat on the second line of a `grind (` list and the scanner
+    # read one physical line at a time -- so a long list disclosed only the names above the wrap. A citation
+    # list is one statement and has to be read as one; a name in prose must still not count as a citation.
+    with tempfile.TemporaryDirectory() as td:
+        pathlib.Path(td, "Lib.antt").write_text(
+            "pub some-row {𝓁} : some-row-goal {𝓁}\n"
+            "some-row known =\n"
+            "  let wq3 : x ≡ y =\n"
+            "    grind (auto, wq1,\n"
+            "      ceil_div-mul-exact, bz0) in\n"
+            "  -- ceil_div-mul-exact again, this time in prose only\n",
+            encoding="utf-8",
+        )
+        got = citations(td)
+        assert "ceil_div-mul-exact" in got, ("continuation-line citation lost", sorted(got))
+        assert "wq1" in got and "bz0" in got, sorted(got)   # `auto` is a tactic, filtered by design
+        # the two physical lines of one list are one statement: one site, the line that opens the paren
+        site, = got["ceil_div-mul-exact"]
+        assert site.endswith(":4"), site
+
+    # A counterexample is not an open row. Measured on `mk-dev-CI.log`: `ntx_merkle`'s
+    # `pow2-log2-of-bit_and` was false at `n ≡ 0` (truncated subtraction makes `bit_and 0 0 ≡ 0` while
+    # `pow2 (log2 0) ≡ 1`) and the checker said so. Read as an obligation, a build containing it looks like
+    # four more rows of work; read correctly, it is a statement that cannot be proved and the four rows
+    # standing on it are not progress.
+    counterexample = [
+        "error: the hypotheses hold, and the goal fails, where it asks for `pow2 (log2 n) ≡ n`, at",
+        "  `2 ^ log2 n` = `1`, `n` = `0`, `bit_and n (n - 1)` = `0`",
+        "  --> crates/x/proofs/Lib.antt:9:1",
+    ]
+    assert is_falsified(counterexample) and not is_obligation(counterexample), "a counterexample read as work"
+    assert not PARSE.search(counterexample[0]) and not UNRESOLVED.search(counterexample[0])
+    assert not is_type_error(counterexample), counterexample[0]
+
     print("self-check ok")
 
 
