@@ -476,6 +476,47 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 23:00-23:55: the arbiter's two wrong rules, hash_msg's first real verdict, and one unfundable hypothesis
+
+**`.dev` is not a verdict, and silence is.** `rattle/SKILL.md:20`: *"You are done when `bazel build` exits with 0.
+`.dev` gives no verdict, and leaves tests to `NAME.tests.dev`."* Two consequences, both of which my own arbiter got
+backwards until I ran it over logs whose truth I already knew. (a) A clean proof check is **silent** -- the checker
+prints `found N errors` only when it has errors -- so refusing every log without that line makes every crate
+unfinishable; `hm-build-K.log` (content forced, `3 processes: 83 action cache hit, 1 internal, 2 local`,
+`Build completed successfully`, rc 0) is a clean verdict. (b) The same tool exited **0** on `tm-build-J.log`, which
+says `verdict: found 1 error`, because open obligations are work rather than defects and only defects were in the
+`bad` disjunction. A tool run as a gate must answer one question -- ship or not -- so it now prints `CLEAN` /
+`NOT CLEAN: N error(s) the checker named, M block(s)` and exits 1 for anything but clean; the numbers are still
+printed, one line above, for measuring progress. `--self-check` went from 3 cases to 7, all pairs: no-verdict
+refused, `found 1 error` refused, `found 2 errors` with an open row refused, `found 0 errors` accepted, a silent
+executed build accepted, a `.dev` trial refused, a build that executed no action refused. Commit `ef0a3dd`.
+The device, stated generally: **an arbiter is only trusted once it has been shown a case it must refuse and a case
+it must accept, from evidence you established some other way.** Mine had only the positive case, which is how it
+certified `hm-dev-E.log` and let me publish a crate that had never been measured.
+
+**`ntx_hash_msg` measured, for the first time: clean.** Every log it had ever produced was a `.dev` trial run or a
+cached no-op; the content change that forced the checker to re-run is itself recorded in a comment at the end of
+`crates/ntx_hash_msg/proofs/Lib.antt`. `ntx_merkle` is 7 open obligations, all one kind: ``prove a part of the goal
+as a lemma of its own, with fewer hypotheses in reach; name the hypotheses that the call needs after `only`,
+`grind only (…)`: it then reads no others``, four of them at the 4 000 000-step budget (raisable to 12 800 000 by
+the refusal's own words) and three at a case-split limit (not raisable -- give the call less). `ntx_btmsg` has one:
+`` `bitfield_set` has goals that its tactic doesn't prove `` -- a code-side summary, no coordinate.
+
+**Devices 27-29.** 27. **Ask the checker whether a hypothesis is fundable by naming it.** `(grind …)` buried in a
+citation's argument position proves nothing about whether that obligation can be met: `tree-files-all_files` calls
+`walk-all_files FUEL (Some p.0) [] zero …` and pays `not (nilp prefix) ≡ true` at `prefix ≡ []`, i.e. `false ≡ true`
+(`specs/Lib.antt:199`, `nilp [] = true`). Written as `let hpen-nil : not (nilp nil) ≡ true = grind (ok, tree_ok) in`
+it **refused** (`tm-probe-3.log`, `failed local let`s: 1`), while the row went on proving its goal -- so the
+citation is decorative and the walker family is dead weight. Nothing in the instrument depends on it: the four
+positive pins (`mv0-both-acceptable`, `deep-acceptable`, `hyb-acceptable`, `two-acceptable`, each `acceptable … ≡
+true` by the kernel) show accepted torrents exist, so the instrument is not vacuous. 28. **`(x : T)` in expression
+position is a Σ binder, not an ascription** -- ``expected `×` after the Σ binder (a binder `(x : A)` in the middle
+of an expression needs `×`; a Π binder starts the expression and needs `→`)``; name the value in a `let` with its
+type instead. 29. **A probe must be reverted byte-for-byte and the revert verified by equality against a backup
+taken *before* the probe** -- my own check `"PROBE" not in backup` tripped on an unrelated 2026-12-28 comment that
+happens to begin `-- PROBE (controller`, and reported a clean restore as a failure. Assert on the specific text you
+inserted, not on a word.
+
 23. **A citation to a line in the file another agent is editing is stale before it is read.** My staged closer
 comment cited `proofs/Lib.antt:5558, "acceptable info whole ≡ true"` -- the instrument's own antecedent. The
 writer was moving lines in that region as I typed, so the number was already wrong, and `cite_check` would have

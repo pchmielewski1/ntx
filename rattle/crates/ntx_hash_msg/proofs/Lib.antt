@@ -409,3 +409,7 @@ pub build_framed-returns-clause-shape {𝓁} : build_framed-returns-clause-shape
 unfolding build_fits be4
 build_framed-returns-clause-shape known =
   grind (known, take-length, append-nil, append_assoc, lengths, with_powers)
+
+-- Verdict history: 2026-12-29 -- no log had ever carried a `found N errors` line for this crate.
+-- `run :ntx_hash_msg.dev` printed only `passes its trial` (rattle/SKILL.md:20: `.dev` gives no
+-- verdict), so the number below is from `build --keep_going //crates/ntx_hash_msg:ntx_hash_msg`.
