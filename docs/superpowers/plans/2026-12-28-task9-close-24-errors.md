@@ -476,6 +476,66 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 00:00-01:10: `ntx_btmsg` is CLEAN on its first real verdict, a stalled writer replaced, and the sabotage scripts lose their invented anchors
+
+**The first measurement of a second crate.** `bt-build-baseline.log` (a `build --keep_going`, not a trial) is the first
+verdict `ntx_btmsg` ever had: `found 1 error`, 2 blocks (library + tests, the same row twice), `parse aborts 0`,
+`unresolved-name errors 0`, `type errors in a contract 0`, `failed local let`s: 0`, one code-side summary. The `.dev`
+log's `found 1 error` had the same number, so the trial happened to be right — which is the worst way to learn the
+rule, because nothing in the log distinguishes a trial that agrees from one that does not. Device 30, stated
+generally: **before a worker spends builds on a refusal, make it take a verdict of the crate's real state first.**
+The writer did it on my instruction and it bought the whole hour — it proved there were no hidden rows, so eight
+builds could all go at the one obligation instead of hunting.
+
+**`bitfield_set` closed in 8 builds, 5 measured refusals, and the checker wrote most of the fixes.** Verbatim heads
+and what each produced: ``error: `inl` is applied to arguments in a pattern, but no constructor `inl` is in scope:
+add `from RattleGenerated.Prelude use inl` `` (the analyst's rows never parsed; its `elim` arms needed constructors
+this file did not import); ``error: `bit-kept-set` was not used so far: list it with the arguments that you mean, or
+list another lemma`` (the goal was under-fed, not false); ``the numeral `8` is checked against `0 < ?0``` (an implicit
+`{m}` of `mod-lt`, fixed by `mod-lt j {m = 8} omega`); ``expected type `i / 8 ≢ j / 8`, but this has type
+`¬ j / 8 ≡ i / 8` `` (→ `(λ e. sep (sym e))`); ``has no field `exact` / its fields are `result`, `ensures`,
+`range-variants` `` (→ `known.read_at-b.ensures.exact`); ``list a lemma about the terms that it did not look into;
+list the hypothesis that the call needs, or take `only` out`` (→ dropped `only`, split into `bound` → `in-range` →
+`head` → `old-byte`). Device 31: **when `grind` refuses, its sentence usually names the missing term, the wrong
+field, or the extra restriction — the next attempt uses that and never repeats the refused text.** The analyst's
+own caveat about its `returns-clause-ok` row was retired: it closed verbatim. Its `returns-clause-kept` row needed
+the §7 fallback (a stated crossing `set-is`, a `ℕ_discrete (j / 8) (i / 8)` split, two private byte lemmas), because
+"`deref_mut.ensures` gives `get_or bf.new (i/8) 0 ≡ nw`" is true as a proposition and useless as tactic material
+until it is stated.
+
+**A stalled worker, replaced, and named.** `ntx_merkle`'s writer produced no build after `mk-probe-P1.log` (23:09)
+and no edit at all — `git diff --stat` of its file empty, so the 23:13 mtime was a no-op write. Seventy minutes of
+silence is not a slow worker, it is a dead one, and the cost of not noticing is the hour the operator is paying for.
+Replaced by a fresh writer whose brief separates the two kinds of merkle refusal (step budget: the refusal says
+`steps` may go to 12 800 000; case-split limit: no flag exists, give the call less) and requires the classification
+to be written down before the tactic is written. Device 32: **a worker's report must contain a quoted refusal
+sentence, because a worker that has not read one cannot produce it — the quote is the liveness test, not
+decorative.**
+
+**Both sabotage scripts had invented anchors, and the bug was mine.** `sabotage-mk.sh` mutated
+`for chunk in data.chunks(PIECE_LEN) {` — a string that does not exist in `crates/ntx_merkle/src/lib.rt`, which I
+had written from a memory of what the code looked like. The `mutate` helper dies on a non-unique or missing anchor,
+so the failure would have been loud rather than silent, but it was still a script that could not run. The real ones
+are now read out of the files and verified unique: `pad_to n ls = ls ++ replicate (n - length ls) zeros32`
+(specs/Lib.antt:201, whose comment at :198 already says *"the 32 zero bytes themselves and never their hash -- Step
+7's first mutant is that swap"*) with the code's `out.push(zeros());`, and
+`cond (ltb zero size) (hash_of (take size (drop (i * LEAF) buf))) zeros32` with `leaf_at`'s
+`to_arr(&ntx_sha256::digest(&range(data, off, end)))`. Spec and code move **together**, so the `ensures … ≡ specs.foo`
+identification cannot be what catches the mutant — only a pin or a vector can. `sabotage-bt.sh` got the same
+treatment before it ever ran (LSB-first in `bitfield_get`, floor-instead-of-ceil in `bitfield_len_ok`).
+Device 33: **a mutant script's anchors are code, and code written from memory is wrong; verify each one against the
+file and let the script refuse to run otherwise.** Both classifiers were also wrong in the same direction as the
+arbiter was: they called a *silent* mutant log INCONCLUSIVE, when silence plus executed actions plus a completed
+build is exactly the SURVIVED case — the finding. Now: CAUGHT (a block kind the baseline lacks), CAUGHT-WEAKLY
+(more errors, same block kinds), SURVIVED (silent clean), INCONCLUSIVE (only when the arbiter says NOT A VERDICT),
+and both refuse to run against a baseline that is not itself a verdict — comparing a mutant to a broken baseline
+makes every mutant look caught.
+
+**Gate state as measured:** `ntx_btmsg` CLEAN (mine, read from `bt-dev-F7.log`, `rows blamed: 0`, 166 cites
+0 bad 0 unverified, no `stub`/`axiom`, the only new `pub` rows are the two obligation clauses, which is this repo's
+convention); `ntx_hash_msg` CLEAN; `ntx_torrent_meta` one row standing; `ntx_merkle` seven; repo-wide
+`needs_check` 442 checked / 0 missing / 0 parse aborts.
+
 ## 23:00-23:55: the arbiter's two wrong rules, hash_msg's first real verdict, and one unfundable hypothesis
 
 **`.dev` is not a verdict, and silence is.** `rattle/SKILL.md:20`: *"You are done when `bazel build` exits with 0.
