@@ -24,7 +24,9 @@ edits. Poison reads the citation lists out of --crate's proof files, so a poison
 for a log produced from the bytes now in the tree.
   gate_stats.py --diff OLD NEW         compare blocks as a multiset of (kind, unopened terms)
   gate_stats.py --crate DIR            directory whose proofs/** files the citations are read from
-Exit code: 1 if the log cannot be certified -- a parse abort, an unresolved-name error, a type error, a
+Exit code: 1 if the log cannot be certified -- NO checker verdict at all (a `found N errors` line absent: the
+run was still being written, died before the checker, or was a cached no-op), a log older than the file it
+claims to describe, a parse abort, an unresolved-name error, a type error, a
 silence kind (a refusal that is not an open obligation, so the block count is not a work measure), a checker
 counterexample, a failed local `let`, a citation of a declaration that did not prove, or blocks that carry a
 refusal while ZERO declarations were named. The header used to promise only the first three, which let a
@@ -32,6 +34,8 @@ reader trust a log the tool had already refused; the disjunction is written out 
 """
 import argparse
 import collections
+import contextlib
+import io
 import pathlib
 import re
 import sys
@@ -416,12 +420,37 @@ def report(log, root):
     elab = [b[0] for b in bl if not is_obligation(b)
             and not PARSE.search(b[0]) and not UNRESOLVED.search(b[0]) and not is_type_error(b)
             and not is_falsified(b)]
-    found = re.findall(r"found (\d+) error", text)
+    found = re.findall(r"found (\d+) errors?", text)
+    # A log is evidence only if the CHECKER spoke inside it. Two builds were almost certified on silence:
+    # `hm-dev-E.log` carried `Build completed successfully` and no verdict line at all (a cached no-op), and
+    # `tm-dev-H3.log` was read while Bazel was still writing it. In both, every counter below came out zero
+    # because nothing had been seen, and zero is not the checker's answer -- it is the absence of one.
+    verdict = re.search(r"^\s*found \d+ errors?\s*$", text, re.M)
+    stale = []
+    try:
+        lm = pathlib.Path(str(log)).stat().st_mtime
+    except OSError:
+        lm = None
+    if lm:
+        for rel in sorted(set(re.findall(r"-->\s+((?:crates|src|specs)/[\w/.-]+\.(?:antt|rt))", text))):
+            p = pathlib.Path(rel)
+            if p.exists() and p.stat().st_mtime > lm + 1:
+                stale.append(rel)
     failed, summaries, mute, lets = failed_names(bl, root)
     cited = citations(root)
     poison = {n: (where, cited[n]) for n, where in failed.items() if n in cited}
     print(f"== {log}")
     print(f"   blocks {len(bl)}   found-errors lines: {found or 'none'}")
+    if not verdict:
+        print("   NOT A VERDICT: no `found N errors` line anywhere in this log, so the checker never reported."
+              " The run was still being written when it was read, died before the checker, or was a cached"
+              " no-op. Every zero above is the absence of evidence, not a proof of zero errors -- rebuild and"
+              " read the new log.")
+    else:
+        print(f"   verdict: {verdict.group(0).strip()}")
+    if stale:
+        print(f"   STALE: this log predates the current text of {', '.join(stale)} -- the numbers above describe"
+              " a file that has since been edited. Rebuild before quoting any of them.")
     for k, n in kinds.most_common():
         print(f"   {n:>4}  {k}")
     print(f"   parse aborts {len(parse)}   unresolved-name errors {len(unres)}"
@@ -477,8 +506,8 @@ def report(log, root):
     # `false_` belongs in this disjunction for the reason it got its own bucket: a counterexample is the one
     # verdict a build cannot be shipped on, and pulling falsified blocks out of `elab` above must not have
     # quietly made such a log passable.
-    bad = (bool(parse) or bool(unres) or bool(poison) or bool(elab) or bool(tyerr) or bool(false_)
-           or bool(lets) or (bool(mute) and not failed and bool(bl)))
+    bad = (not verdict or bool(stale) or bool(parse) or bool(unres) or bool(poison) or bool(elab) or bool(tyerr)
+           or bool(false_) or bool(lets) or (bool(mute) and not failed and bool(bl)))
     if mute and not failed and bl:
         print(f"   ATTRIBUTION BROKEN: {len(mute)} blocks carry a refusal but ZERO declarations were named"
               f" as failing, which is not a crate whose proofs all passed -- it is this tool failing to read"
@@ -652,6 +681,30 @@ def self_check():
     assert is_falsified(counterexample) and not is_obligation(counterexample), "a counterexample read as work"
     assert not PARSE.search(counterexample[0]) and not UNRESOLVED.search(counterexample[0])
     assert not is_type_error(counterexample), counterexample[0]
+
+    # A log the checker never spoke in is not a zero-error build. Measured twice on 2026-12-29: `hm-dev-E.log`
+    # held `Build completed successfully` and no verdict line (a cached no-op) and was read as "hash_msg is
+    # proved", and `tm-dev-H3.log` was read as clean while Bazel was still writing it -- in both cases every
+    # counter was zero because nothing had been seen. Refusing is the only honest behaviour, and `rc=1` is what
+    # stops `gate.sh` shipping it.
+    with tempfile.TemporaryDirectory() as td:
+        d = pathlib.Path(td)
+        (d / "crates/x/proofs").mkdir(parents=True)
+        (d / "crates/x/proofs/Lib.antt").write_text(
+            "lemma-a : Type 0\nlemma-a =\n    grind\n", encoding="utf-8")
+        crate = str(d / "crates/x")
+
+        def run(name, body):
+            f = d / name
+            f.write_text(body, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                return report(str(f), crate)[0]
+
+        assert run("silent.log", "INFO: Analyzed target //crates/x:x.dev\nINFO: Build completed successfully,"
+                                 " 2 total actions\n"), "a log with no verdict line must be refused, not certified"
+        assert run("one.log", "\n".join(tactic_block) + "\n\nfound 1 error\n"), \
+            "the singular `found 1 error` is a red build, and `found (\\d+) error` alone made it look clean"
+        assert not run("clean.log", "found 0 errors\n"), "a checker-verified zero must still pass"
 
     print("self-check ok")
 
