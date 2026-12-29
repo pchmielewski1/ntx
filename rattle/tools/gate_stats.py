@@ -24,13 +24,18 @@ edits. Poison reads the citation lists out of --crate's proof files, so a poison
 for a log produced from the bytes now in the tree.
   gate_stats.py --diff OLD NEW         compare blocks as a multiset of (kind, unopened terms)
   gate_stats.py --crate DIR            directory whose proofs/** files the citations are read from
-Exit code: 1 if the log cannot be certified -- NO checker verdict at all (a `found N errors` line absent: the
-run was still being written, died before the checker, or was a cached no-op), a log older than the file it
-claims to describe, a parse abort, an unresolved-name error, a type error, a
-silence kind (a refusal that is not an open obligation, so the block count is not a work measure), a checker
-counterexample, a failed local `let`, a citation of a declaration that did not prove, or blocks that carry a
-refusal while ZERO declarations were named. The header used to promise only the first three, which let a
-reader trust a log the tool had already refused; the disjunction is written out so it cannot drift again.
+Exit code: 1 unless the log certifies a CLEAN crate. It is not a progress meter -- the numbers are printed
+above for that. It refuses: NO checker verdict at all (no `found N errors` line AND no action executed in the
+log, i.e. a run still being written, one that died before the checker, a cached no-op, or a `.dev` trial, which
+rattle/SKILL.md:20 says gives no verdict); a verdict that names any error, including rows that are only open
+obligations; a log older than the file it claims to describe; a parse abort; an unresolved-name error; a type
+error; a silence kind (a refusal that is not an open obligation, so the block count is not a work measure); a
+checker counterexample; a failed local `let`; a citation of a declaration that did not prove; or blocks that
+carry a refusal while ZERO declarations were named. The header used to promise only the first three, which let
+a reader trust a log the tool had already refused; the disjunction is written out so it cannot drift again.
+A clean build is often SILENT -- the checker prints `found N errors` only when it has errors -- so a log whose
+actions executed and which completed successfully is a clean verdict, and `--self-check` pins both directions
+of that so the rule cannot quietly become "silence is clean".
 """
 import argparse
 import collections
@@ -441,11 +446,42 @@ def report(log, root):
     poison = {n: (where, cited[n]) for n, where in failed.items() if n in cited}
     print(f"== {log}")
     print(f"   blocks {len(bl)}   found-errors lines: {found or 'none'}")
+    # Did anything actually execute, or did Bazel re-use the whole thing? `2 processes: 2 internal` is a no-op;
+    # `3 processes: 83 action cache hit, 1 internal, 2 local` is a run. The difference is the whole question
+    # when the checker is silent, which it is on success.
+    proc = re.search(r"INFO: \d+ processes?: [^\n]*?(\d+) local", text)
+    local = int(proc.group(1)) if proc else 0
+    built_ok = "Build completed successfully" in text
+
     if not verdict:
-        print("   NOT A VERDICT: no `found N errors` line anywhere in this log, so the checker never reported."
-              " The run was still being written when it was read, died before the checker, or was a cached"
-              " no-op. Every zero above is the absence of evidence, not a proof of zero errors -- rebuild and"
-              " read the new log.")
+        # Which kind of silence this is, because the three kinds need three different answers. Measured
+        # 2026-12-29: `run //crates/ntx_hash_msg:ntx_hash_msg.dev` exited 0 and its log was 787 bytes of
+        # `up-to-date` plus `ntx_hash_msg passes its trial. Only a build checks the rest, and gives a
+        # verdict.` -- read as "hash_msg is proved", twice. rattle/SKILL.md:20 is explicit: "`bazel build`
+        # exits with 0. `.dev` gives no verdict, and leaves tests to `NAME.tests.dev`".
+        if re.search(r"passes its trial|Running command line: .*\.dev", text):
+            print("   NOT A VERDICT: this is a `.dev` TRIAL run. The line it did print says so itself --"
+                  " `… passes its trial. Only a build checks the rest, and gives a verdict.` -- and"
+                  " rattle/SKILL.md:20: `.dev` gives no verdict. The trials passing is the code's own tests,"
+                  " not the contracts. Run `build --keep_going //crates/<name>:<name>` and read that log.")
+        elif built_ok and local >= 1:
+            # The other silence: the checker ran in this log and found nothing, so it printed nothing.
+            # Measured 2026-12-29 on `hm-build-K.log` -- after a content change, `2 local` actions ran, the
+            # `antt:` banner appeared, `Build completed successfully`, rc 0, and not one `found N errors`
+            # line. rattle/SKILL.md:20: "You are done when `bazel build` exits with 0." Refusing this would
+            # make the crate unfinishable, so it is a verdict -- with the caveat stated, because an accepted
+            # verdict is also what a stale cache looks like from here.
+            print(f"   ACCEPTED, SILENT: no `found N errors` line because the checker had nothing to report."
+                  f" {local} action(s) executed in this log and the build completed, so this is a verdict and"
+                  f" not a cache re-use (a re-used action prints no `local` count at all, and is refused)."
+                  f" It is a verdict about the file CONTENTS the action read: force a fresh one by changing a"
+                  f" byte -- `touch` does not, Bazel hashes content -- and `ANTT_CACHE_DIR` to a new directory"
+                  f" if the point is to make the kernel re-check what it has already accepted.")
+        else:
+            print("   NOT A VERDICT: no `found N errors` line anywhere in this log AND no action executed in it"
+                  f" (local actions: {local}), so the checker never reported. The run was still being written"
+                  " when it was read, died before the checker, or was a cached no-op. Every zero above is the"
+                  " absence of evidence, not a proof of zero errors -- rebuild and read the new log.")
     else:
         print(f"   verdict: {verdict.group(0).strip()}")
     if stale:
@@ -506,7 +542,19 @@ def report(log, root):
     # `false_` belongs in this disjunction for the reason it got its own bucket: a counterexample is the one
     # verdict a build cannot be shipped on, and pulling falsified blocks out of `elab` above must not have
     # quietly made such a log passable.
-    bad = (not verdict or bool(stale) or bool(parse) or bool(unres) or bool(poison) or bool(elab) or bool(tyerr)
+    dev_trial = bool(re.search(r"passes its trial|Running command line: .*\.dev", text))
+    silent_ok = (not verdict) and built_ok and local >= 1 and not dev_trial
+    # The exit code is the gate's answer, so it has to mean "ship it" and nothing else. Measured 2026-12-29:
+    # `tm-build-J.log` (`verdict: found 1 error`, one open row) exited **0**, because open obligations are
+    # work rather than defects and only defects were in this disjunction. A reader who runs the tool as a gate
+    # cannot afford that distinction -- the numbers are printed above for anyone measuring progress.
+    n_err = int(re.search(r"\d+", verdict.group(0)).group(0)) if verdict else None
+    clean = silent_ok or (n_err == 0)
+    print(f"   {'CLEAN' if clean else 'NOT CLEAN'}"
+          + (f": {n_err} error(s) the checker named, {len(bl)} block(s)" if n_err else "")
+          + (", the checker ran and reported nothing" if silent_ok else ""))
+    bad = (not clean or bool(stale) or bool(parse) or bool(unres) or bool(poison)
+           or bool(elab) or bool(tyerr)
            or bool(false_) or bool(lets) or (bool(mute) and not failed and bool(bl)))
     if mute and not failed and bl:
         print(f"   ATTRIBUTION BROKEN: {len(mute)} blocks carry a refusal but ZERO declarations were named"
@@ -704,7 +752,32 @@ def self_check():
                                  " 2 total actions\n"), "a log with no verdict line must be refused, not certified"
         assert run("one.log", "\n".join(tactic_block) + "\n\nfound 1 error\n"), \
             "the singular `found 1 error` is a red build, and `found (\\d+) error` alone made it look clean"
+        # The gate-vs-progress confusion, measured: a log whose only fault is a row still standing. The numbers
+        # are the progress measure; the exit code is the gate, and a row standing is not a gate.
+        assert run("two.log", "\n".join(tactic_block) + "\n\nfound 2 errors\n"), \
+            "open obligations are work, not defects -- but a crate with a row standing is not done, and a tool "\
+            "used as a gate must say so"
         assert not run("clean.log", "found 0 errors\n"), "a checker-verified zero must still pass"
+        # The exact shape that fooled me twice: `run :ntx_hash_msg.dev`, exit 0, cached, and the trial's own
+        # line -- which says in its own words that it is not a verdict.
+        assert run("dev-trial.log", "INFO: Analyzed target //crates/x:x.dev (0 packages loaded, 0 targets"
+                                    " configured).\nTarget //crates/x:x.dev up-to-date:\n  bazel-bin/crates/x/x.dev\n"
+                                    "INFO: Build completed successfully, 1 total action\nINFO: Running command"
+                                    " line: bazel-bin/crates/x/x.dev\nx passes its trial. Only a build checks"
+                                    " the rest, and gives a verdict.\n"), \
+            "a `.dev` trial run is not a proof verdict (rattle/SKILL.md:20), and must be refused"
+        # The two logs the silent-clean rule turns on: a real run that found nothing, and a re-used action cache
+        # that found nothing because it looked at nothing. From the outside both print no `found N errors`.
+        assert not run("quiet-build.log", "INFO: Analyzed target //crates/x:x (0 packages loaded).\n"
+                                          "antt: memory is short, so some of the 12 jobs wait at times.\n"
+                                          "INFO: 3 processes: 83 action cache hit, 1 internal, 2 local.\n"
+                                          "INFO: Build completed successfully, 3 total actions\n"), \
+            "a build whose checker ran and printed nothing IS the clean verdict (rattle/SKILL.md:20)"
+        assert run("cached-build.log", "INFO: Analyzed target //crates/x:x (0 packages loaded).\n"
+                                       "Target //crates/x:x up-to-date:\n  bazel-bin/crates/x/x\n"
+                                       "INFO: 1 process: 1 internal.\n"
+                                       "INFO: Build completed successfully, 1 total action\n"), \
+            "a build that executed no action proved nothing, however green its last line reads"
 
     print("self-check ok")
 
