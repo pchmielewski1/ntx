@@ -1,0 +1,599 @@
+# Prompt for the local agent: close Task 9's 24 open errors
+
+You are the local agent on the machine that can build Rattle. Apply this recipe. Do not treat it as a status note.
+
+Branch: `feat/rattle-rewrite`.
+Crate: `rattle/crates/ntx_torrent_meta`.
+Tree this recipe was written against: `43bbf32` (2026-12-28 10:14 CET). If HEAD has moved, remeasure first and follow the fresh log. Declaration names stay the authority; line numbers in older notes have already drifted.
+
+Task 9 is `ntx_torrent_meta`. Its closing commit in `docs/superpowers/plans/2026-12-20-rattle-rewrite-phase1.md` is `feat(rattle): proved torrent metadata validation (BEP 3/27/47/52)`. The crate is not closed while any proof obligation is open. The exit notes in `proofs/Lib.antt` record why a row is still open. They do not close the row. A KAT run under a temporary `proved = False` flip is behaviour evidence only. The last such measurement, commit `8200b07`, left the library verdict at `found 24 errors`.
+
+## Done means
+
+One both-targets verdict, and nothing weaker:
+
+```sh
+./rattle/fex.sh build --keep_going //crates/ntx_torrent_meta:ntx_torrent_meta
+python3 rattle/tools/gate_stats.py LOG --crate rattle/crates/ntx_torrent_meta
+```
+
+Required on that log, both targets:
+
+- `found 0 errors`
+- `gate_stats` exit 0, `poison: none`, parse aborts 0, unresolved-name errors 0
+- no `proved = False`, `unproved`, `unproved_tests`, or `axioms` left in any `BUILD.bazel`
+- `python3 rattle/tools/needs_check.py` reports 0 missing
+- `make -C rattle test CRATE=ntx_torrent_meta` actually runs and passes, on the proved target
+- `python3 rattle/tools/gen_vectors.py torrent --check` still reports the table green
+- `make -C rattle cites` does not grow `crates/ntx_torrent_meta` past the ratchet ceiling in `rattle/tools/cite-baseline.json`
+
+Then commit `feat(rattle): proved torrent metadata validation (BEP 3/27/47/52)` and put the sabotage result in the message. The plan's two mutants: accept a `pieces` value of length 21; allow `piece_length = 0`. Both must fail the verdict, and the commit must quote the checker's text naming the goal. An exit code alone is not a sabotage result. Force a rebuild so a cached theorem cannot answer `exit 0`.
+
+Also close the two ambient obligations if the fresh verdict still prints them: `walk_child_into-overflow_sub-result` and `addr_end-overflow_mul-base`. They sit outside the audit's 23 and are still proof obligations. The gate is the verdict's own error list, not the number 24.
+
+## Hard rules
+
+- Every Bazel call goes through `rattle/fex.sh`, with `--spawn_strategy=local`.
+- Do not weaken an `ensures`, strengthen a `requires`, or edit `src/` or `test/` in the C tree.
+- Do not commit `proved = False`. A diagnostic flip is allowed only to run a KAT while obligations are open, and it must be reverted in the same command, with the `BUILD.bazel` hash checked afterwards.
+- Do not delete an open declaration to make a count fall. Do not replace its tactic with a weaker statement.
+- A falling error count is progress only after `gate_stats` attributes every remaining block by name, with parse aborts 0 and unresolved names 0. Quote both `found N errors` lines.
+- Copy goal names, field names, and refusal text out of the checker log. Do not retype them from memory.
+- One change, then one verdict. A batch of citations does not tell you which citation did the work.
+- Stop a row after three blind retries of the same refusal. A refusal that names a new term, a new field, or a new instruction is information and may continue, with the checker text kept.
+- If a model is a real counterexample — the code answers one value and the spec, once opened, answers another — stop. Report the model, the C line, and the spec clause. Do not "repair" it by narrowing the contract.
+- Prove a new lemma in isolation first (`antt check`, or a verdict in which that lemma's own declaration is the only new thing). A lemma that proves and is never used is not a closure. After citing it, the row's block multiset must change, or the row must disappear.
+- A declaration may call only lemmas declared above it. A forward reference stops the file elaborating and silences every later row.
+- State a route lemma in the shape the goal's term has. An append lemma does not fire where the argument is an opaque variable. The shape that has worked in this crate is the snoc / take-drop form, applied at the loop's own index.
+- Bind a call whose value is a `match` arm, inside the arm: `let aligned = align_ok(...); aligned`. A call left as the arm's value gets no record, and the prover never reads its `ensures`.
+- `grind only (...)` drops every hypothesis the goal does not bind. Use it only as a probe. A row whose premise lives on a call record will fail under `only` even when the full `known` still has that premise.
+
+## Step 0 — fresh inventory, before any edit
+
+1. `git fetch` and confirm you are on the commit you intend to edit.
+2. Run the both-targets `--keep_going` build above. Save the log.
+3. Run `gate_stats` on that log. Write down every failing declaration name, the caret, the error kind, and the `It did not look into` terms.
+4. Compare that list with the 24 names in the next section. Work from the fresh list. If a name below is already gone, do not reopen it. If a new name appears, it belongs to this job.
+5. Read the current tactic of each still-open row before changing it. Several rows already contain the failed attempt and the next step. Do not spend a build rediscovering a refusal the file already quotes.
+
+The 24, as last measured, were 23 failed proof declarations plus one code-side summary:
+
+1. `path_is_padding-returns-then-len-ne2`
+2. `has_layer_root-returns-else-deref`
+3. `layers_ok-returns-else-deref`
+4. `v1_entry-returns`
+5. `layers_ok-returns-then-not-layer_row_ok`
+6. `paths_eq-returns-then-not-eq`
+7. `align_ok-returns-then-off-ne0`
+8. `hybrid_ok-returns-else-addr_end`
+9. `webseeds-returns`
+10. `v1_body-returns-else-sum_lengths`
+11. `v1_body-returns`
+12. `v2_body-returns-else-tree_files`
+13. `align_ok-returns-then-entry_length-off`
+14. `validate-returns-clause-some`
+15. `tree_root-returns-then-len-ne1`
+16. `addr_end-returns-then-first-ps`
+17. `leaf_file-loop-i-preserved`
+18. `leaf_file-returns`
+19. `walk_into-returns`
+20. `has_layer_root-returns`
+21. `v1_body-returns-then-n_hashes-ceil_div`
+22. `v2_body-returns-then-is_empty`
+23. the code-side summary for `src/lib.rt` `layers_ok` (`returns-in-None`, `returns-then-not-has_layer_root`, `loop-j-preserved`, `returns`)
+24. `validate-returns-else-files_of-clause-none`
+
+A comment above `align_ok-returns-then-entry_length-off` says `CLOSED`. The later exit note and the 24-error verdict say it is open. Believe the fresh verdict.
+
+## What is actually stuck
+
+These rows fail because the prover does not open a term. They are not 24 separate bugs in `validate`.
+
+- Dictionary lookup stays stuck. Spec keys are numeral lists (`k_name` is the bytes of `name`, which the refusal prints as `110 ∷ []`; `k_piece_layers` prints as `115 ∷ []`). Code keys are generated constants (`K_NAME-value`, `K_PIECE_LAYERS-value`). `get v k` is `lookup (entries_of v) k`. On a matched dictionary the record holds `Dict field-0`, and `grind` leaves `get` unexpanded, so `get_bytes` answers freely.
+- A callee contract sits on a generated record (`v1_entry-ensures-as-written`, `files_of`'s call record, the loop invariant's `path` field). If that field is not cited, the prover does not see the promise.
+- `2 ^ usize_bits` and `2 ^ this_target.target.are_powers.*` do not compute. Bounds that need the `u64` width stall on those atoms.
+- `walk` / `rows_go` / `tree_ok` hit `grind`'s depth limit. Raising `steps` only changes the refusal text.
+- `paths_eq` compares byte slices with derived `PartialEq`. That `.eq` does not unfold to `paths_eqb`.
+
+`get-lookup` already proves `get v k ≡ lookup (entries_of v) k` by `refl`. `dict-view-back` already proves `Value-Dict-pair-list-view (Value-Dict-pair-list-back xs) ≡ xs`. `get_rows-Dict-back` answers only a list given as `dict_of xs`. `entries_of (Dict xs) = entries_view xs`, and `entries_view xs = Value-Dict-pair-list-view xs`. The missing piece is a lemma that turns `get` of a matched `Dict` into `lookup` of that dictionary's own row list, so the later `elim` in `get_bytes` has a scrutinee it can split.
+
+## Order of work
+
+Do the families in this order. A later family depends on an earlier one. After each family, remeasure both targets before starting the next.
+
+1. Dictionary lookup.
+2. The `piece layers` byte arms and the `layers_ok` summary.
+3. Rows whose only remaining gap is a call-record field or a path term.
+4. `u64` bounds that stall on `usize_bits`.
+5. The three fuel rows, plus `walk_into-returns`, via one exit-index lemma.
+6. `paths_eq`.
+7. Ambient overflow rows, if the verdict still prints them.
+8. Full crate verdict, proved KAT run, sabotage, closing commit.
+
+## Family 1 — dictionary lookup
+
+This family is the blocker named on `validate-returns-clause-some`:
+
+> with `kn` in, the code's `get_bytes info (K_NAME-value {𝓁}).now` and `known.dict_bytes-name.result` sit in the same class and the spec side still separates: the model keeps `get info (K_NAME-value {𝓁}).now` = `Some x''` unexpanded, so `get_bytes`'s `elim` answers for free.
+
+The key equation is already written on that row:
+
+```text
+let kn : (K_NAME-value {𝓁}).now ≡ k_name = refl
+```
+
+Do not add that equation again and call it a new attempt. `110 ∷ []` is `k_name`. The wall is the unexpanded `get`.
+
+Write these lemmas above the first row that will cite them. Prove each one before citing it.
+
+```text
+pub get-Dict-view : (rows : Value-Dict-pair-list) (k : List ℕ) →
+    get (Dict rows) k ≡ lookup (entries_view rows) k
+```
+
+This should be `refl` after `unfolding get entries_of entries_view`. If it is not `refl`, stop and quote the checker. Do not replace it with a weaker statement.
+
+```text
+pub get-Dict-back : (rows : List (List ℕ × Value)) (k : List ℕ) →
+    get (Dict (Value-Dict-pair-list-back rows)) k ≡ lookup rows k
+```
+
+Prove it from `get-Dict-view` and `dict-view-back`. This is the form the code records actually hold: a matched dictionary is `Dict (Value-Dict-pair-list-back known.in-Dict.field-0)`.
+
+```text
+pub get-key-eq : (v : Value) (k1 k2 : List ℕ) → k1 ≡ k2 → get v k1 ≡ get v k2
+```
+
+`refl` congruence. Cite the instance, do not leave `grind` to invent it. The code side uses `K_*-value` and the spec side uses `k_*`.
+
+Then, on each row whose refusal names an unopened `get`, do this and nothing else on the first attempt:
+
+1. From the arm's own record, write the equation the match already established. For a dictionary arm that is `known.args.info.now ≡ Dict (Value-Dict-pair-list-back known.in-Dict.field-0)`, or the same shape for `whole` / `fe`. Prove that equation with `grind` from the record fields the checker already named (`in-Dict`, `dict_get-….ensures.value`). If the equation is false, the build must say so.
+2. Rewrite `get` with `get-Dict-back` (or `get-Dict-view`, whichever matches the record's spelling).
+3. Cite the key equation for that key.
+4. Only then run `grind` on the row, with those new `let`s in the list.
+
+Apply this family to:
+
+- `validate-returns-clause-some` — `name`, and the other `matches` fields the fresh refusal still names. The model on the old log had `opt_bytes_eqb (name_of info) m.name = false`. After the lookup opens, that model must become impossible. If the opened spec and the returned name still differ, that is a real bug in `validate` or in `name_of`. Stop and report it.
+- `v1_body-returns` and `v1_body-returns-else-sum_lengths` — refusals name `get info k_length`, `get info k_files`, `get info k_name` / `K_NAME-value`.
+- `v1_body-returns-then-n_hashes-ceil_div` — after the lookup opens, finish it in family 4 if `usize_bits` is still the refusal.
+- `webseeds-returns` — `get whole k_url_list`. The C never reads `url-list`; the contract still has to prove.
+- `v1_entry-returns` — after lookup, the remaining gap named by the old note is `path_components` versus `path_bytes`. `path_components`'s own `ensures` is `result ≡ specs.path_bytes xs.now`. Cite `known.path_components.ensures.value` only after `get` of `path` is open. If the refusal then names `2 ^ usize_bits`, finish that atom in family 4.
+- `hybrid_ok-returns-else-addr_end` — `get info k_length`, `get info k_files`, then `file_metas_of`.
+- `path_is_padding-returns-then-len-ne2` — see the dedicated step below. The other arms of this row already have a tactic. The open arm is the `VList` arm.
+
+### `path_is_padding`, VList arm
+
+The file already says what was tried and what was not. `grind` will not split `length (path_bytes (get_list fe k_path))`. Citing `path_bytes-length` at `known.args.fe` did not help. `rw` cannot rewrite the generated goal. The untried step, written in the arm, is to state the length fact over the path the goal itself uses:
+
+`known.before.before.before.before.before.before.before.args.fe`
+
+`grind` keeps that record and `known.args.fe` in different classes. After family 1 opens `get` of `path`:
+
+1. Prove, from the arm record, that the outer `fe` and `known.args.fe` are the same value. If they are not, quote the refusal.
+2. State `path_bytes-length` at the outer path, not at `known.args.fe`.
+3. Use the arm witness `cs.len() ≢ 2` and `Vec::len`'s contract, which the other arms already name.
+
+Do not add another citation of `path_bytes-length (get_list known.args.fe.now k_path)`. That citation is already in the tactic and the row is still open.
+
+## Family 2 — `piece layers`
+
+`k_piece_layers` is `115 ∷ []`. The local equation `(K_PIECE_LAYERS-value).now ≡ k_piece_layers` is already in `has_layer_root-returns-else-deref` and `layers_ok-returns-else-deref`.
+
+On rows 2 and 3 the `Int` arm already closes. Job 44 measured that the binder rename to `kd` closed that arm, and that the `wf` equation was not what closed it. Do not redo the rename. The printed block moved to the `Bytes bs` arm. That arm is the work:
+
+- `has_layer_root-returns-else-deref`, `Bytes bs` arm, caret previously `Lib.antt:1827`. Terms named: `115 ∷ []`, `byte_rows (get_rows (the (get known.args.whole.now k_piece_layers)))`.
+- `layers_ok-returns-else-deref`, `Bytes bs` arm. Terms named: `115 ∷ []`, `layer_pairs known.args.whole.now`, `file_metas_of known.args.fs.now`.
+
+The arm premise says the looked-up value is `Bytes bs`. A `Bytes` value is not a dictionary, so `member_of` / `layers_ok_whole` must be false. The lemmas `member_of-rows` and `layer_pairs-rows` require
+
+`get whole k_piece_layers ≡ Some (Dict (Value-Dict-pair-list-back rows))`.
+
+That hypothesis is the wrong constructor for this arm. Do not cite those two lemmas on the `Bytes` arm. Write the `Bytes` counterpart, over plain variables, and prove it before citing it:
+
+```text
+pub member_of-bytes : (whole : Value) (bs : List ℕ) (r : List ℕ) →
+    get whole k_piece_layers ≡ Some (Bytes bs) → member_of whole r ≡ false
+```
+
+and the same shape for `layer_pairs` / `layers_present` if the `layers_ok` byte arm asks for them. The proof is: family 1 opens `get`; `entries_of` of a non-dictionary... no: here the metainfo `whole` may still be a dictionary, and the value stored under `piece layers` is the `Bytes`. So the lemma is about the looked-up value, not about `whole` itself. Unfold `member_of` and `layers_present` from the spec and case-split the looked-up value. A `Bytes` is not a `Dict`, and both specs answer false on that case. Check the spec clauses before writing the lemma; quote the clause you used.
+
+`has_layer_root-returns` already cites `member_of-rows` and a proved `h` of the dictionary shape. Its old refusal still named `get whole k_piece_layers`, `115 ∷ []`, and `byte_rows (get_rows (the (get whole k_piece_layers)))`. After family 1, remeasure this row before changing its tactic. If the block is unchanged, the cited `h` is not entering the class of the goal's `get`. Rewrite the goal's `get` with `get-Dict-back` at the same `rows` that `h` uses, then cite `h` again.
+
+`layers_ok-returns-then-not-layer_row_ok` and the code-side `layers_ok` summary name the same three terms: `get whole k_piece_layers`, `115 ∷ []`, `layer_pairs whole`. A deletion test already recorded that this row's extra citations were inert and were taken out; the remaining obstacle was the `layer_row_ok` / `entries_ok` fact. After `layer_pairs` is pinned to the dictionary rows by family 1 plus `layer_pairs-rows`, remeasure. If the row still refuses, the next fact is the one the loop witness already has: the row at the refusing index fails `layer_row_ok`. State that fact over the rows list and the index, in snoc form, and cite the instance. Do not put the deleted citation list back unchanged.
+
+The old note says no accepted torrent reaches the non-dictionary `piece layers` arm, because `layers_present` fails. That is a claim about the caller. The open row is the callee's own contract. Close the callee.
+
+## Family 3 — call records and path terms
+
+Do these only after the fresh refusal no longer names an unopened `get` as the first obstacle.
+
+- `validate-returns-else-files_of-clause-none`. The lemma `files-of-none-then-acceptable-false` is already proved and already cited. The row's own experiment showed `grind only` fails because the premise `files_of … ≡ None` is a field of the call record, and `only` drops it. Keep the full `known`. Cite `known.files_of-files.ensures.value` (copy the actual field name from the fresh log or from the checker error `its fields are …`). Then apply the proved lemma to `known.args.info.now`, `known.args.whole.now`, and the name `validate` passed. The `nm` equation is already in the tactic. If the fresh refusal is still the depth limit, split the row: one lemma for "this arm implies `files_of` is `None`", one application of the already proved implication. Do not raise `steps` again; that probe is already recorded as changing only the refusal text.
+- `leaf_file-loop-i-preserved`. The two-arm `elim` on `known.is_empty-2.result` is already written, and `drop_empty-app1` was already inert because the invariant is stated at the loop counter while the goal is stated at `before.i.result`. The missing equation is that index shift: `before.i.result` and the predecessor of the current index, or `drop` of the prefix at those two indices, are the same list. State that equation from the record fields the caret names, prove it, and only then cite `drop_empty` / `reverse`. The path term in the goal is a `Vec` view; a lemma stated over `List ℕ` will be refused with the type error the file already quotes. Match the type the goal prints.
+- `leaf_file-returns` and `walk_into-returns`. The false `root_of` contract was fixed in `66c6945`. `walk_into-returns` is not waiting on another `file_metas_of` append lemma: that lemma proved and closed nothing, and the model still had `some (walk …) = false`. The walk's success is the premise. Family 5 has to produce it. Remeasure these two after the exit-index lemma exists, before editing their tactics.
+- `leaf_file-returns` path term: `drop_empty (reverse (drop i prefix))`. Same index discipline as the loop row. Do not cite a path lemma at `known.args.prefix` if the goal prints the `before.…args.prefix` path.
+
+## Family 4 — `u64` bounds, without computing `usize_bits`
+
+Do not retry these, the file already records them as inert:
+
+- citing `known.target.are_powers.2` — the atom comes back under the new name `2 ^ known.target.are_powers.0`;
+- `omega (known, known.wide_words.address_space)` on a goal whose path ends in `Bool` — `omega` cannot read that goal.
+
+The way through is a lemma over plain `ℕ`, using the guard the code already tests, with no `usize_bits` in the statement. Prove the lemma with `omega` on the numeric statement, where `omega` can read it. Then cite the instance on the row.
+
+Rows and the guard each one already has in the code:
+
+- `align_ok-returns-then-off-ne0`: `if off != 0 && off % ps != 0 { return false; }`. The spec is `align_go`. The old model was `align_go … = true` at `ps = 2`, `off = 1`. After the guard witness is in the context, that model must die. `align_go-app` is already proved; use the snoc step at the loop index, the same way `drop_padding-returns` uses `take-all`.
+- `align_ok-returns-then-entry_length-off`: `if entry_length(&files[i]) > U64_MAX - off { return false; }`. The old model had `entry_length.result` near `2^64` and `align_go = true`. The lemma is: if the length is greater than `U64_MAX - off`, `align_go` is false. The current tactic already cites `entry_length`, `len`, `target-width`, and `wide_words.address_space`, and the row is still listed open. Remeasure first. If it still fails, the missing fact is the spec step, not another target field.
+- `v1_body-returns-then-n_hashes-ceil_div`: the code compares `n_hashes(info) != ceil_div(total, ps)` on `u64`. The lemma relates `pieces` length, division by 20, and `ceil_div`, over `ℕ`, under the bounds the earlier arms already established (`ps > 0`, total fits in `u64`).
+- `addr_end-returns-then-first-ps`: the file already names the route lemma and says a rewrite does not reach the contract record. The lemma to finish is the lower bound, over plain variables: with `0 < ps` and a non-empty file, `np_files pre ps * ps + spec_length f ≤ addr_end (pre ++ [f] ++ post) ps`, then the take/drop form at the loop index. `addr_end-over-of-guard` and `addr_end-over-of-take` already exist. The note says citing `addr_end-over-of-take` was inert because the row has no witness for `i`, `fm`, and `rest`. Bind those witnesses with `let` from the loop record (`loop-i.i`, the element, `drop`), and cite the take lemma at those bound witnesses. Do not list the record fields as the lemma's arguments in a `search`; that probe pinned the arguments and refused.
+- `hybrid_ok-returns-else-addr_end`: once `addr_end`'s `None` arm is proved, this row is the caller. Cite `known.addr_end-….ensures.value` — copy the binding name from the log — and the family 1 lookup of `length` / `files`.
+
+`v1_entry-returns` joins this family only if, after family 1, its refusal is the `usize_bits` atom rather than the path field.
+
+## Family 5 — fuel, one exit-index lemma
+
+These rows are the ones the audit said it could not settle on paper:
+
+- `v2_body-returns-else-tree_files`
+- `tree_root-returns-then-len-ne1`
+- `v2_body-returns-then-is_empty`
+- and, by the note on the row itself, `walk_into-returns`
+
+Do not spend another build on bare `grind (known)`, on `steps 12800000`, or on `grind only` over these rows. Those probes are recorded. `steps` moved the refusal from the depth limit to "prove a part of the goal as a lemma of its own".
+
+`walk`, `rows_go`, and `walk_child` are in `specs/Lib.antt`. Fuel drops by one per dictionary level, and every row of one directory is walked at the same child fuel. `walk zero` is `None`. `tree_files_of fuel info` is `walk fuel (get info k_file_tree) []` only when `tree_ok fuel info` holds.
+
+Write the lemma over plain variables, by induction on fuel, above the rows that cite it:
+
+```text
+pub walk-exit : (fuel : ℕ) (v : Value) (prefix : List (List ℕ)) (fs : List SpecFile) →
+    walk fuel (Some v) prefix ≡ Some fs →
+    …
+```
+
+The conclusion is the fact the open rows ask for, not a restatement of `walk`. From the rows' own refusals, the needed facts are:
+
+- if `tree_files` returned `Some fs`, then `tree_files_of FUEL info ≡ Some (file_metas_of fs)`;
+- if that list is empty, `v2_body` answers false, matching `if fs.is_empty() { return false; }`;
+- if `tree_root` sees a length other than 1, it answers `None`;
+- when `walk_into`'s loop exits, `walk fuel (Some v) prefix` is `Some` of the files the loop appended.
+
+`walk_into-returns` failed with `some (walk …) = false` in the model, at `fuel = 1`, empty rows, loop index 0. The exit lemma has to prove the walk succeeded under the row's premise. A congruence about `file_metas_of` cannot do that; that attempt is already falsified and removed.
+
+Also record, in the lemma's comment, the fuel correspondence the audit named: `dir_ok (suc fuel)` asks `every_child_ok`, which asks `tree_child_ok (suc fuel)`, which asks `dir_ok` again; `walk (suc fuel)` asks `rows_go fuel`, which asks `walk_child fuel`. Both drop two per dictionary level. If the induction does not follow that drop, the lemma will not match the spec.
+
+`FUEL = U64_MAX`, and the code passes `usize::MAX`. The C parses with depth 32, so a deeper tree never reaches these walks in C. That caller obligation is disclosed and is not a licence to leave these four rows open. Prove the rows at the fuel the spec and the code actually use.
+
+After the lemma proves, cite the instance at each row's own `fuel`, `info` or `v`, and `prefix`. Remeasure. A row that still refuses gets its new refusal quoted; do not add the old citation list back.
+
+## Family 6 — `paths_eq`
+
+`paths_eq-returns-then-not-eq` asks for `paths_eqb a b ≡ false` on the arm where the code returned false. The code returns false when lengths differ, or when `a[i].as_slice() != b[i].as_slice()`. `paths_eqb-of-true` is already cited and the row is still open. The file records five inert refusals. Do not cite `paths_eqb-of-true` again as the next attempt.
+
+The derived `PartialEq` on the byte slices does not unfold. Two ways out, in this order:
+
+1. A lemma, over plain variables, that slice inequality of two `Vec<u8>` contents is `list_eq eqb` of those contents being false. Prove it from the actual `PartialEq` implementation the checker names. If the checker says that impl has no unfoldable equation, this lemma will not elaborate; quote that refusal and go to step 2.
+2. Change only the comparison in `paths_eq` so the loop compares bytes with a function whose contract is already `paths_eqb` / byte-list equality. Keep the same accept and reject answers. This is a code change, so the row's contract stays `result ≡ specs.paths_eqb a.now b.now`, and the crate verdict has to be rerun. Do not change the contract to match a weaker comparison.
+
+The C compare this function serves is `src/core/ntx_torrent.c:417`, path and length. Do not add a root comparison.
+
+## Family 7 — ambient overflow
+
+If the fresh verdict prints them:
+
+- `walk_child_into-overflow_sub-result`: the code tests the subtraction before doing it. The obligation is that the guard was taken. Use the arm witness `known.if-….is` and `omega` on the numeric bound, not on the `Bool` contract.
+- `addr_end-overflow_mul-base`: the multiply sits inside `if len > 0`, and the code refuses when `ps != 0 && first > U64_MAX / ps`. The lemma is `first * ps ≤ U64_MAX` under that guard, over `ℕ`. The comment that the accept answer does not wait on this proof is not a closure.
+
+## What "the code already refuses" does not excuse
+
+Keep these distinctions in the commit message.
+
+- `validate-returns-clause-some` is about the returned name, not only about accept/reject. The 768-byte hybrid name is a separate, labelled divergence: C truncates the name to 767 bytes in `src/core/ntx_torrent.c:404`, and this crate does not. Do not "fix" that divergence inside a proof row. If the fresh model shows a name mismatch on a short name, that is a bug.
+- `align_ok` enforces BEP 47 alignment. The C function `tt_hybrid_layout_ok` does not. `hybrid_ok` calls `align_ok`. An unproved `align_ok` row leaves open whether this crate refuses a hybrid torrent the C accepts. Closing the proof does not by itself decide that divergence; the KAT labels do. Do not delete the alignment check to make the proof easier, and do not claim the row is harmless because C ignores alignment.
+- `webseeds` and `tree_root` have no C reader. Their contracts still have to prove. A later crate may read those fields.
+
+## Per-row stop rule
+
+For each row, the report you leave in the commit is:
+
+- declaration name
+- fresh refusal, verbatim, with caret and log hash
+- the one fact added
+- the new block multiset from `gate_stats --diff`
+- closed, or still open with the new refusal
+
+If three informed attempts leave the same terms unopened, stop that row, leave the tactic as it stands, and go to the next family. Do not freeze the row with a new exit note and move on to Task 10. Task 9 stays open until the verdict is clean.
+
+## Out of scope
+
+- Task 10 (`ntx_merkle`, `ntx_hash_msg`) and every later task.
+- Editing the C tree.
+- Updating the stale progress table in the phase-1 plan, except to mark Task 9 done after the closing commit.
+- Declaring the 24 errors non-blocking.
+
+---
+
+## Log of the closing campaign (2026-12-28 → 2026-12-29)
+
+Chronological, one line per verdict on `//crates/ntx_torrent_meta:ntx_torrent_meta.dev` (`--keep_going`,
+via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbatim blocks they produced in
+`/tmp/opencode/ntx/bNN/<row>.txt`, and `tools/gate_stats.py` was run against each.
+
+| build | blocks | what moved |
+| --- | --- | --- |
+| start | 24 | the 24 this file was written for |
+| `DE`…`DI` | 14 → 15 | `walk_into-returns`, `addr_end-returns`, `paths_eq-returns` closed; `DI` is a deliberate probe build |
+| `DK` | 11 | `v1_body`'s first two blocks closed by the spine (`unfolding` + cited instances) |
+| `DM` | 10 | `leaf_file-loop-i-preserved` halved; `validate`'s `kp` refl; `path_is_padding`'s length transport |
+| `DP` | 7 | **all three `v1_body` rows closed** by the as-written motive (below, device 3) |
+| `DR` | 6 | `path_is_padding-returns-then-len-ne2` closed; `webseeds`/`v1_entry` speak at `known` |
+| `DT` | 4 | `leaf_file-returns` closed (the `None ↦` arm given the closed arm's list verbatim) |
+| `DU` | 3 | `v1_entry-returns` closed by deleting one word (`only`); two of the three blocks are controller probes |
+| `EA` | 3 | `leaf_file`'s branch `elim` elaborates — the arms cite six arm-record paths (`w.if-not-is_empty-2.is`, `w.copy_bytes-copied.result`, `w.copy_bytes-copied.ensures.value`, `w.push.ensures.value`, `w.borrow-push.new`, `w.path-is`), every one disclosed by the `b49` field-list print, none guessed. The only failure was arity: `drop_empty-reverse-snoc` takes `at` and then the `nilp c ≡ false` proof (`ne` in its own proof, `h` in this row's arms) and the call passed `le h`, so it was short one argument; the checker named both types (`b51`, caret `5675:119`) |
+| `EB` | 3 | the `inl w` push arm needs the motive to carry the **pair** (`tm-dev-EB.log`, `b52`, caret `5680:15`: “expected type `before.i.result ≤ length before.args.prefix.now × …` … this proves an equation, and none is wanted here”). The fix is two lines — the bound as a conjunct in the motive, plus `let le … = grind (at) in` in the sub-arm that lacked it |
+| `EC` | 3 | **push arm closed** — three names the prints disclose (`w.copy_bytes-copied.ensures.value`, `w.push.ensures.value`, `w.borrow-push.new`) identify the pushed element and do the join, with the row-local `let at` (not a printed field) saying what that element is |
+| `ED` | 3 | skip arm closed by a private top-level `drop_empty-reverse-skip` (`unfolding drop_empty nilp`); as measured, one build — the crate's other two blocks came back byte-identical (`b53` vs `b54`) and no row reported inertness or a new limit. The block moves to a place that had never *printed*: the row's own `step` guard-true arm, whose bare `before` the model parks through sixteen `.before` projections |
+| `EE` | **2** | **`webseeds-returns` closed** by one fence taking the `match`'s branch — the three `out-is` equations that say what the accumulator IS are fields of the WAY, and the code's read (`dict_get`, compiled key) and the spec's read (`get … k_url_list`) were two terms until `let dge` made them one. The row's notes order those three moves; no build orders them |
+| `EF` | **1** | **`leaf_file-loop-i-preserved` closed** — the outer `step`'s guard-true arm was the last wall, and it had never *printed* (unattempted, not closed: `b35` shows the checker can print two blocks from one declaration and here printed one). With `λ e` alone the model parked the frame through sixteen `.before` projections and refuted the goal. Taking the frame (`λ e. λ before.`) and running the skip arm's own checked body at THAT frame closed it. `validate-returns-clause-some` is the last row |
+| `EG` | 1 | the `validate` row's ask moved for the first time in seven builds. The move was bought by a **probe with a pre-declared verdict rule**: cite `opt_eqb-of-true` (`Lib.antt:762`, proved, cited eight times elsewhere, never here) at `known.tree_root`, i.e. pin `tree_root_of known.args.info.now ≡ known.tree_root.result`. The print then said `tree_root_of …` = `known.tree_root.result` = `None` and the ask changed from `Path (List ℕ) x32 x33` (unchanged since `b32`) to `all_files (meta_files m) ≡ true`. `tree_root_of` had occurred ZERO times in all sixty blocks: the conjunct was alive precisely because nothing named it |
+| `EH` | 1 | `all_files` is not on the specs import — the `unfolding` line cannot name it, and the checker's own paste hint (“add: from Rattle.ntx_torrent_meta.specs use all_files”) is the import, not a tactic. One name added at its alphabetical place, alongside the conjunct's own abbrevs (`meta_files all_files file_metas_of files_match components_ok spec_path spec_length`), all already importable. Import changes are whole-file, so `EI` is watched for the regression pattern `ntx_merkle` paid for |
+| `EI` | 1 | the same ask, a different verdict family: `b58` REFUTED, `b59` “`grind` stopped at its own limit of instances of lemmas, so the goal may hold”. A limit report is the checker's budget talking, and the one item in this closer that spends budget without ever closing anything was `with_powers`, cited BARE — a `∀` the checker can only try to instantiate, which is the refusal's own standing clause (“nor every instance of a hypothesis that holds for all values of a variable”). Nothing the row asks is a power: `all_files` is `components_ok && leb length U64_MAX && all_files rest` and `U64_MAX` is a literal |
+| `EJ` | 1 | `with_powers` out, and the family went back to REFUTED with the ask unmoved — by the rule that probe wrote for itself, the unfolding set is doing its job and the residue is a real model. The three terms the checker “did not look into” are now the spec-side reads `get … k_name`, `get … k_file_tree`, `get … (K_PIECES-value {𝓁}).now`, exactly where `B-validate-evidence.md` §1 predicted (a `get_bytes` `elim` stuck on a scrutinee that is not constructor-headed) |
+| `EK` | 1 | `A-validate-opens.md` landed, and its census settles seven builds of guessing: over 74 prints of this row, `opt_bytes_eqb … m.name` appears 40×, `Path (List ℕ) x32 x33` 22× and `all_files (meta_files m)` 3× — so those 22 were `tree_root_of info ≡ m.v2_file_tree_root` (`specs/Lib.antt:1160`), NOT the pieces conjunct, and no print has ever named `pieces_field info ≡ m.v1_pieces`. The fence put bare `known` back into `grind only` as the falsifier for its MISSING-FACT (`m.files ≡ files_of info (name_or info)`, unwritable: `m` is bound inside the obligation's own statement and the proof binds only `known`) |
+| `EL`…`EN` | 1 | the falsifier said no, so the row left the proofs file and went to the contract: `validate`'s `ensures some` gained the eight field equations `matches` bundles (`m.name ≡ name_or info`, `piece_length_of info ≡ Some m.piece_length`, `m.v1_pieces ≡ pieces_field info`, `m.v2_file_tree_root ≡ tree_root_of info`, `opt_files_eqb (files_of info (name_or info)) (Some m.files) ≡ true`, `private_of`, `announce_of`, `webseeds_of`), each written in the spelling of the `fn` that fills it so it is `refl` at that call record. Three parse/type errors on the way, each the checker teaching a rule: `//` inside an `ensures` term is a parse error (`1548:28`, note moved to the doc comment); a local is not in scope in a contract (`name.now`, `1560:22` — restate through the spec's own read); `opt_files_eqb`'s second argument is an `Option`, so `Some m.files` (`1564:84`) |
+| `EO` | 1 | **the contract experiment is falsified, and it is a general rule.** All eight equations elaborated (the build reported `type errors in a contract 0`) and the ask did not move one character: `b61` and `b62` are the same block, `all_files (meta_files m) ≡ true` at `m.files` = `x21 ∷ x22`. An `ensures` conjunct is a **goal**, not a hypothesis: conjoining more truths about the returned value gives `grind` more to prove and gives the proof nothing to rewrite with. Restored as written || `EP` | 1 | the same device that made the merkle casts visible, applied to a struct: `Some(TorrentMeta { … })` became `let meta = TorrentMeta { … }; Some(meta)`, because a record literal in argument position gets no record of its own. The build answered with the frame's real inventory and it had changed — the printable fields are now `at-cast-meta`, `dict_bytes`, `tree_root`, `private_flag`, `dict_bytes-2`, `webseeds`, `before`, `ranges-files`, `in-Some-files_of`, `as_slice`, `files_of-files`, `ranges-ps`, `in-Some-piece_length`, `piece_length-ps`, `ranges-value-field-0`, `in-Some`, `dict_bytes-name`, `if-not-acceptable`, `acceptable`, `this-call`, `args`, `target`, `target-width`, `wide_words`, `ranges` (`b63`, caret `5314:56`), and the refusal was the checker correcting the old name (`record …validate-known-18 has no field at-cast-result`). The cast of `ps as u32` moved with the literal, so `at-cast-result` → `at-cast-meta`, and `in-Some-files_of.field-0` went in beside it: the two names the free `m` was missing |
+| `ES` | 1 | the contract's clause family looked like the wall and was not. `validate`'s accepting clause was an `ensures some` over a binder `(m : types.TorrentMeta)` concluding in *predicates about `m`* — which is what `ntx_hash_msg` spells `ensures shape` (`crates/ntx_hash_msg/src/lib.rt` has both families side by side on `req_parse_at`), and `ntx_torrent_meta` had never used `shape` at all. Changed it, renamed the generated row and its goal (`validate-returns-clause-shape`, plus the name in the `from Rattle…crate.needs use` list — targeted replaces only, prose and `bNN/` paths left as historical artefacts), and got `b66`: the same block, byte-identical. The family distinction is real and the rename is kept as tidiness; it bought nothing |
+| `ET` | 1 | named the transfer's own abbrevs on the `unfolding` line (`opt_files_eqb files_meta_eqb file_eqb`, `specs/Lib.antt:1116-1119`, `:1134-1137`, `:1139-1141`) — `files_of`'s contract pins its result by `opt_files_eqb (specs.files_of …) result` (`src/lib.rt:1393`) while the ask is `all_files (file_metas_of m.files)`, so the equation the row had and the equation it wanted were spelled differently. Ask unmoved. This round also produced a claim of mine that the next build disproved, and it is withdrawn in the row's note: I read the ask naming only `all_files` as the other two `valid_meta` conjuncts having closed. `grind` reports the first ask it fails and says nothing about the rest — an unreported obligation is not a discharged obligation, inside a row as well as across a file |
+| `EU` | 1 | two self-inflicted builds, recorded because each is a way of lying to yourself with a tool. First: an edit script's `assert` failed *before* the write, the shell still ran the build, and `EU` dutifully re-measured `ET` — read the traceback before reading the log. Second: the arity edit, when it did land, inserted the new head without deleting the old one, and the checker said `expected the end of the term, found the start of a new declaration` at the duplicate |
+| `EV` | 1 | the duplicate head, as above — `Lib.antt:4954`, one line, no verdict in it |
+| `EW` | ? | **the arity was the bug, and it moved the ask on the first build.** The row's type is a `Π` over the frame, the returned record, and the equation between them; the head had bound only the frame, so `grind` introduced `m` and `result ≡ Some m` itself and never wrote the equation into the model. The head now reads `validate-returns-clause-shape known m eq =` and the closer cites `eq` first — the shape `ntx_magnet`'s `parse` has always used (`crates/ntx_magnet/proofs/Lib.antt:1497`, citing `eq` in every grind). `b68`: `m.files` = `x20 ∷ x21` **and** `known.in-Some-files_of.field-0` = `x20 ∷ x21` — one class. The `m.files ↔ files_of` equation that sixty prints argued was unwritable was carried by the goal all along; the row's own MISSING-FACT is retracted in its note, with the print that killed it. What is left is one lemma: `all_files (file_metas_of m.files) ≡ true` from `files_of`'s `opt_files_eqb` (`specs/Lib.antt:1169-1173`, `:1139-1141`, `src/lib.rt:1393`) — the checker's own “prove a part of the goal as a lemma of its own, with fewer hypotheses in reach” |
+| `EX` | 1 | comment-only; the block is byte-identical to `b68` (`bodies equal: True`), `gate_stats` clean — the state is stable and the row is waiting on a helper lemma, not on another build |
+| `EY` | 1 | **the row was asking for a false thing, and the falsity was in `specs/`.** A's finding, and the instrument that proved it was two private `refl` rows over ground terms — no hypothesis, no `known`, nothing that could be inert: `all_files [ ( [ [ 0x62, 0x6f, 0x74, 0x68 ] ] , 16384 , None ) ] ≡ false` and `components_ok [ [ 0x61 ] ] ≡ false`. The head of that build is `blocks 1 · proof declarations that failed: 1` — this row, alone — so both pins checked, which is the verdict rule written before the build. The counter-dictionary is the crate's own accepted torrent: `mv0-both-acceptable` says `acceptable both-info both-whole ≡ true`, `mv0-both-table` says its table is exactly that one-file, one-clean-component, 16384-byte row. So `valid_meta`'s third conjunct had **no inhabitant for any record**, and the sixty prints had been a true model of a false goal the whole time. `all_files` and `components_ok` were both conjunctive folds over a `false` base |
+| `EZ` | 1 | **the spec fix, and why the ask did not move.** `all_components_ok [] = true` as the fold, `components_ok [] = false` keeping the path's emptiness refusal, `all_files [] = true` — the split this file already documents for `v1_path_ok` (`specs/Lib.antt:336`, `made the function constantly false (a one-component path reduced to`), applied late. Non-emptiness survives where the code states it: `valid_meta`'s own `¬ nilp m.files` conjunct, and `components_ok`'s nil clause. The ask prints the same sentence as `b68` — `all_files (meta_files m) ≡ true` at `false`, `m.files` = `x20 ∷ x21` — but it means something different now: `false` used to be the function's answer on every input, and is now a model that has to choose an unconstrained `x20 : FileMeta` with a dirty path or an over-`U64_MAX` length. Nothing in the frame pins `x20`, which is the residue, and it is two lemmas: transfer along `files_meta_eqb`, and the soundness of `specs.files_of`'s own table under `acceptable`. Neither name is read in `src/`, so `gen_vectors` stayed at 96/0 across the change and would have done so either way — a contract-side predicate that no code evaluates cannot be checked by comparing code with code, which is the reason the bug survived every gate we have |
+
+| `FA`…`FB` | 2 → 2 | the transfer lemma first, and it closed on its **first build** with no block at all: `all_files-file_metas_of-of-xfer` (`grind (xfer, tally, p, l, all_files-file_metas_of-of-xfer xs rest tail-xfer tail-tally)` over an induction on the `Value` list). Two things A had drafted were right as written and are worth keeping as shape: the arity cases go to the catch-all clause cited *with its arguments* (`specs/Lib.antt:1119, "files_meta_eqb _ _ = false"` at `files_meta_eqb [] (fm ∷ rest)`), and the induction runs over the list rather than inverting anything out of a `files_of` equation. The instrument stayed open with the same free payload as every prior build — `meta_version_of info = Some 0`, `get info k_length = None`, `spec_files (files_of info (name_or info)) = x21 ∷ x22` (`tm-dev-FB.log`) |
+| `FC` | 16 | A's fence in: the v1 arm (induction over the `Value` list with the `sum_go` accumulator threaded), the walk block (`mutual` over `walk`/`rows_go`/`walk_child`/`walk_child_zero` carrying two hypotheses, because `specs/Lib.antt:1180, "components_ok [] = false"` means a leaf's path must be *shown* non-empty), and the instrument's five cuts. 7173 → 7728 lines, `pub` count in the region 0, scanner clean, balance `0 0 0`, cites 454/0 bad. **Thirteen of the sixteen blocks were one cause**: `cond`, `eqb`, `length` on `unfolding` lines (device 18) |
+| `FD` | 12 | nine `unfolding` keyword lines stripped of the three banned names, and the build still refused them: an `unfolding` statement **continues onto the following indented lines**, which my guard's regex never matched, so `cond` survived at `:5092, 5116, 5191, 5301, 5398, 5505, 5543` (device 19a). Also surfaced: the shared `let_check.py` was reporting 16 unterminated bindings in rows that have elaborated for weeks — its span rule stopped at a body-level `elim`/nested `let`, so it was replaced by an `\bin\b` ≥ `\blet\b` count up to the next column-0 declaration, with the self-test regenerated against the current text (it blocked one build as a false positive, then caught *my* inverted guard polarity) |
+| `FE` | 10 | seven continuation lines cleaned, and `gate_stats` finally reads this file: **open obligations 2 of 10 blocks** — the instrument and the closer, and nothing else. The other eight are not rows: 1 falsified (`clean_key-non-empty` "change the statement, or bring in a hypothesis that rules out values shown"), 2 checker-prescribed syntax (`cases 2, 3 all match `inr fl``; "`walk-all_files`'s clauses stand apart from this signature … a definition's clauses go directly below its signature"), 2 type errors that reach no obligation (`SpecFile` vs `List SpecFile`; `all_path_one` vs `v1_path_ok` at a stuck `Value-list-view cs`), 2 implicit-`{A}` slips on `reverse-cons`, and 1 "not in scope" that means its dependency failed so the row measured nothing (device 19b). Poison fired 3× and **one was fabricated** by my own tool off a local `let hs` (device 20) |
+### The ten devices that did the work
+
+1. **The field-list probe.** A record's fields are only ever nameable from a checker print. Asking for a
+   field that cannot exist (`let probe = known.<row>.bogus-field in`) makes the checker print the fields it
+   does have. It is the only honest way to learn a generated record, and it is worth one build: a citation
+   the checker has not printed is a hard type error, and a guessed field name costs the whole file. A probe
+   is an intentional error, so it must be controller-run, in a build of its own, and deleted immediately.
+2. **Cite at an instance.** `grind` instantiates no `∀`-lemma by itself. `paths_eqb-of-true` cited bare buys
+   nothing; `paths_eqb-of-true xs ys (grind (…))` closes. The converse also holds and was the more common
+   failure here: a citation the checker then reports as `was not used so far` is not closure, it is a comment.
+3. **An arm that owes `∀` over the record is exactly a refusal that prints a `before` chain.** `<row>-goal {𝓁}`
+   is already the proposition with the row's record `∀`-bound *inside* it, so an `elim` motive written
+   `→ <row>-goal {𝓁} =` makes every arm owe the obligation **of every record** — the model picks the record,
+   and it prints as `before.before.…` with no `known.` prefix, unreachable from anything the row cites. Rows
+   whose arm conclusion holds of every record close with the bare spelling; anything that reads a dictionary
+   or an array never does. The fix is the motive's codomain as the **as-written predicate applied to the row's
+   own record** (`v1_body-ensures-as-written {𝓁} record {} known.this-call known.args.info known.args.ps false`,
+   argument list copied from the row's own printed obligation, arguments being the **argument records**, no
+   `.now`), with the `step` tail then eliminating nothing. This closed three rows in one build and made two
+   more reachable. Applying the abbrev itself (`…-goal {𝓁} known`) is a type error: “this call writes 1
+   explicit argument more than `…-goal` takes”.
+4. **Bind the transport as its own `let`.** When the goal and the hypothesis name one value two ways, the
+   equation joining them belongs in a `let` so its failure is named — `pr`/`vv` for a dictionary read and its
+   `Value-list-view`, `kl`/`kp` for `(K_LENGTH-value {𝓁}).now ≡ k_length` (a compiled key and its spec spelling
+   are two classes until `refl` says otherwise), `inv`/`ir` for a loop invariant at its instance plus the
+   intra-record arithmetic link `i.result + 1 ≡ loop-i.i`.
+5. **`grind only` filters to the hypotheses the goal binds.** Facts about terms the goal does not name
+   syntactically are invisible under `only`, which is how a row can cite the exact equation it needs and still
+   be told it did not look into it. The checker's own alternative — “take `only` out” — closed
+   `v1_entry-returns` as a one-word change.
+
+6. **A call in argument position gets no call record — bind the value, and read the branch it sits in.**
+   Measured at `EE` on `webseeds-returns`. The code's `dict_get(whole, K_URL_LIST)` (src/lib.rt 1347) left the
+   spec's read `get known.args.whole.now k_url_list` as a second, unrelated term: `b49/webseeds-returns.txt`
+   prints `known.dict_get.result` = `Some r` beside `get known.args.whole.now k_url_list` = `Some r.now`, and the
+   refusal's standing clause is "list a lemma about the terms that it did not look into". The fix is the binding,
+   not the citation: `let dge : get known.args.whole.now k_url_list ≡ Some r.now = …` (live :3893) makes them one
+   term, after which the accumulator question closes. Field names follow the same rule — a generated record is
+   `<callee>-<local name>`, and inside a branch it is named after the branch: `known.dict_get`, `known.as_slice-c`,
+   `known.copy_bytes-copied`, and for the `match` in this function `known.after-match-dict_get`, whose `branch`
+   the arm split eliminates.
+
+7. **A pair obligation must be handed a pair.** Measured at `EB` (`b52/leaf_file-loop-i-preserved.txt`, caret
+   `Lib.antt 5680:15`): "expected type \`before.i.result ≤ length before.args.prefix.now × before.if-not-is_empty-2.path
+   ≡ …\` … this proves an equation, and none is wanted here". A `grind` list proves a pair — the file's precedent is
+   `pub node-claim : (fuel : ℕ) → V-node fuel × L-node fuel` in `crates/ntx_bencode/proofs/Lib.antt:3519`, whose
+   arms are plain `grind` — but the motive has to say pair, and every arm then owes both halves: at `EC` the motive
+   gained the bound as a conjunct and the arm that lacked it gained `let le : before.i.result ≤ length
+   before.args.prefix.now = grind (at) in`. Two lines, not one word.
+
+8. **A private top-level helper is free; a `pub` one is what costs.** Measured at `ED`: the skip arm's equation went
+   in as `drop_empty-reverse-skip` at column 0 with no `pub` and `unfolding drop_empty nilp` on its statement
+   (live :5510-5514), and `b53` against `b54` is byte-identical for the crate's other two rows
+   (`webseeds-returns` md5 `b6aae48997f134b879fa50fca7f3c997`, `validate-returns-clause-some`
+   `a9f72b0fa754edc89a5f91b8d41a52ae`). Contrast `crates/ntx_merkle/proofs/Lib.antt:1038-1042`, where the eight-row
+   regression is attributed to a `pub` lemma *and* the two imports its proof needed, in one sentence — the two costs
+   were never separated, so do not read "never make a helper `pub`" as measured. What is measured: private is free,
+   and a `let` cannot carry an `unfolding` line, which is why a helper that must compute is a declaration.
+   Related and measured at `ED` too: an abbreviation named in a `grind` list is inert (this file's own words at
+   :5026), which is why `b53` still printed "did not look into `drop_empty (reverse (drop …))`" with `drop_empty`
+   and `reverse` already in the list. The vehicle is `unfolding`.
+
+9. **Before adding citations, check what the arm binds.** Measured at `ED`/`EE` on `leaf_file-loop-i-preserved`'s
+   `step` guard-true arm: `λ e.` alone leaves the frame hypothesis unbound, and an unbound frame carries no
+   equations, so the model parks it — the ask named `before.at-overflow_sub-i-2.before.if-not-is_empty-2.path` and a
+   list reached through sixteen `.before` projections across five named records
+   (`at-overflow_sub-i-2`, `at-overflow_sub-i`, `at-loop-i-init`, `at-in_bounds-value-2`, `at-in_bounds-value`) plus
+   `known.dict_nat-len.result` = `Some (before.at-overflow_sub-i-2…in-Some.field-0)`. Four items in the closer —
+   `e`, `known`, and two abbreviations — is not one equation about the frame, so nothing rules the parking out.
+   Taking the frame (`λ e. λ before.`) and running the other arm's checked body at that frame closed the row at
+   `EF`. Rule of thumb: a REFUTED goal whose model names fields through a `before` chain is a binder problem, not a
+   missing lemma.
+
+10. **A block that was never printed was never measured.** Measured across the `EA`…`EF` sequence: that row printed
+    exactly one block per build as each closed — caret `5675` (`b51`) → `5680` (`b52`) → `5692` (`b53`) → `5458`
+    (`b54`), and the guard-true arm appeared only after the arm before it closed. That is not proof it had passed:
+    `b35/leaf_file-loop-i-preserved.txt` prints two blocks from one declaration (`4827` and `4830`), so the checker
+    can report two failures at once and did not here. Treat "no block for that arm" as unattempted, not closed, and
+    read the two verdict families apart: "did not look into … so these may not break the goal: the goal fails" with
+    a model is REFUTED (`b53`, `b54`), while "`grind` stopped at its own limit of instances of lemmas, so the goal
+    may hold" (`EF`'s last block, `Lib.antt:5196:3`) is not — the first wants the frame or the instance, the second
+    wants fewer hypotheses in reach.
+
+**Eleven and twelve, both found in `ntx_merkle` and both portable to any crate here** (C's, on `mk-dev-CS.log` / `mk-dev-CT.log`):
+
+11. **Destruct the branch record, then the row is often gone.** A guard's `if` produces a record carrying the taken branch's condition; a `grind` list that cites the record whole never sees that condition as a hypothesis in the shape the ask needs. `elim known.after-if-np-slots-2.branch [ inl h ↦ … | inr h ↦ … ]` — destructing it closed `file_piece_layer-returns-then-np-cap-clause-none`'s right case outright, the campaign's first closure by this device, where six rounds of added citations had moved nothing. Two things it needs: the constructors are not in scope by default (`"no constructor `inl` is in scope: add `from RattleGenerated.Prelude use inl`"`, the checker's own words; the neighbouring crates spell it `from RattleGenerated.Prelude use inl, inr`, `rattle/crates/ntx_bits/proofs/Lib.antt:8`), and **each arm's `grind` is its own call** — stripping a shared last item's closing paren because the list "runs on into the second branch" produces `this line starts at column 1 … but the `[` opened at 1510:41 is still open`, which is a file that never elaborated, reported as `blocks 1`.
+12. **An `abbrev` sitting on the reduction path has to be named on an `unfolding` line, even in a `refl` row.** `hash_eq-self : hash_eq zeros32 zeros32 ≡ true` refused until the checker dictated `unfolding replicate`, because `zeros32` is `replicate 32 zero` and without the name comparison stops with one side `true` and the other `(hash_eq (replicate {A = ℕ} 32 0) (replicate {A = ℕ} 32 0))`. `verify_ok-inhabited` needed the same line for the same reason. The general form: `refl` reduces only what it is allowed to reduce, and an abbreviation is not automatically transparent — when a refusal says two sides differ *only* where one has an application of some name, put that name on an `unfolding` line and nothing else.
+
+13. **A build guard asserts the file's post-write state per declaration, and a refused guard skips the build.** Two failure modes showed up in one day, both in edit scripts, both before the checker was ever consulted. (a) An `assert` placed *before* `write_text` protects the file from a bad edit and tells you nothing about the build: the script refused to write, and the build ran anyway on whatever the file already held, producing numbers that were a replay rather than a measurement. The fix is to re-read the file after writing and assert on that text. (b) A guard that counts names **file-wide** fails on pre-existing occurrences and passes on a row that lost its cite, so it is wrong in both directions — `mk-dev-CV/CW` saw `known.next_pow2.ensures.value` refuse to build because the string appeared eight times elsewhere, while the row it was supposed to protect was fine. The correct guard extracts the row's own block (its declaration head to the next column-0 `pub`) and asserts per name inside it, plus asserts the deliberate probe is absent, then chains `&& cite_check && needs_check && bz.sh` so a refusal stops the log before it costs five minutes. A skipped build costs nothing; a build on a tree your own script refused to write costs a verdict.
+
+14. **A `⊥` probe is the only instrument that sees poison a false helper cannot hide from.** `gate_stats`'s poison check matches a *failed* declaration's name against the names proofs cite. A helper that is **false** does not fail — it succeeds, proves everything, emits no block, contributes no name to `proof declarations that failed`, and the check prints `poison: none` (C measured exactly this on `mk-dev-CG.log`). So a closure that lands right after two new equations were added to a closer needs one build of proof before it is believed: restate those equations as top-level private lemmas and ask for falsum from them alone. It checks → inconsistent, the closure is poison, and the repair is the hypothesis that rules the bad value out (the `1 ≤ n` on `pow2-log2-of-bit_and`), never another citation. It refuses with a model → consistent, so the closure is honest, and the printed model is the truncated term list the row itself never showed. It refuses to elaborate → no verdict. Delete the probe either way: an open private row is an error, and `found 0 errors` is the exit.
+
+15. **A syntax scanner is worth its weight only if it is self-tested against the defect that motivated it, and it runs before the build.** `ntx_merkle` lost a build to a `let` whose ` in` tail had been stripped, and a naive "every `let` line must contain `in`" rule flags thirteen harmless multi-line bindings, so the scanner walks each binder to the next column-0 declaration and skips comment lines (a note quoting `let slots` must not false-positive). The decisive part is the self-check: it is run once against a copy carrying the *exact* defect (`must report 1 there`) and then against the live tree (`must report 0`), so the scanner's own silence means something. Chained first — `scanner && balance && cite && needs && build` — a refused scan writes no log, which is the difference between a skipped build and a verdict that was never measured. Adopted for `ntx_torrent_meta`'s gate; all four of its files scan clean.
+
+16. **A cited contract proposition is an atom to `grind`, never a rewrite rule — only a stated equation rewrites.** `ntx_merkle` put `pow2` and `log2` on the row's `unfolding` line and cited `known.pow2.ensures.value`, and the model still held `2 ^ known.log2-e.result` free; the same shape appeared for `log2-e`'s proposition (`log2-e.result` = `33` beside `piece_len / 16384` = `3`, values no interpreted `log2` would produce). The conclusion is that the contract records the file cites are being *held*, not *used*: citation makes a hypothesis available, it does not decompose it, and `unfolding` an abbreviation does not make an opaque native interpret the hypothesis's contents. Two consequences, both cheap and both taken: (a) the quantity the ask names gets **one stated equation** in the shape the ask prints, proved from the records — the device that beat the division wall and the one that finally moved `pwr`; (b) whether a named proposition *is* the equation believed is testable at the kernel rather than in a search, by assigning it as the proof term directly (`= known.pow2.ensures.value`): if it typechecks, the equation is usable downstream; if not, the checker prints both types and the proposition's real content stops being guesswork. This is also the reading of torrent_meta's last row: thirteen `known.*` records in a closer that needs `all_files (meta_files m) ≡ true` is thirteen atoms and no equation, which is why the fix was two lemmas, not a fourteenth citation.
+
+17. **A failed `let` is invisible to the poison check, so a `⊥` probe that cites one — directly or through a chain — proves nothing.** `gate_stats` finds poison by comparing *declaration* names: a `let` inside a tactic is not a declaration, so when `fitb` hit its step limit, every row downstream of it lost its support and `cf : ⊥` simultaneously *closed*, printing `poison: none` the whole time (`mk-dev-DL.log`, where `cf` cites `L32`, which cites the unproved `fitb`). Two rules follow. (a) The falsum probe's verdict is only as good as the weakest thing it cites: read the probe as evidence only in a build where nothing upstream of it is at a limit or refusing, and say so in the note — "consistent" is a claim about a set of statements, and the set has to be the one actually in the build. (b) When an arm's assumption arrives as one variable holding a product — a `¬ (a ≡ true × b ≡ true)` negation introducing a pair — `grind` cannot see a conjunct inside it, and the fix is to *project* (`h.2`) rather than cite the predicate's own abbreviation again. If the binder's name is wrong, the refusal prints what is in scope, which is information the row has never otherwise given.
+
+18. **`cond`, `eqb` and `length` cannot go on an `unfolding` line, and a guard's polarity is as load-bearing as its assertion.** Sixteen blocks appeared in one build and thirteen were one cause: `cond` is not unfoldable here — "`cond` cannot be unfolded here: take it out of this `unfolding` and use a lemma about it; or, if you can change where it is declared, mark it `unfoldable` there, and also each `pub` line that passes it on" — and `eqb`/`length` behave the same. The habit came from listing a definition's own `abbrev`s and letting the control operators ride along; a text search shows **no proof file in the repo** unfolds `cond`, `eqb` or `length`, so there was no precedent to blame. The repair is not another name on the line: reason by cases with `Bool-decide` (`rattle/crates/ntx_bencode/proofs/Lib.antt:884, "pub Bool-decide : (c : Bool) → (c ≡ true) ⊎ (c ≡ false)"`) and state the equation wanted instead of asking the checker to reduce one. Second lesson, mine: the build chain's self-test was written `scanner broken && refuse` when it had to be `scanner passes on broken && refuse` — the scanner is *supposed* to fail on the broken copy, so a correct scanner blocked the build and a blind one would have been waved through. A guard must be tested in the direction that proves it can say no: I now verify it reports the injected defect before I let it gate anything, and C's regenerated copy is what caught the staleness.
+
+19. **An `unfolding` statement continues onto the following indented lines, and a row citing a failed lemma measures nothing.** Two halves, both from `found 16 errors → 12 → 10` in two builds of one file. (a) Stripping `cond`/`eqb`/`length` from nine `unfolding` lines left the *continuation* lines untouched, so the banned names survived at `proofs/Lib.antt:5092, 5116, 5191, 5301, 5398, 5505, 5543` and the next build still refused them: the statement is `unfolding a b c` followed by more names on their own lines, and a guard that matches only the line containing the word `unfolding` is a guard over half the syntax. Match name-list-shaped lines, not keyword lines. (b) A row whose citation list includes a declaration that failed prints a different ask — "`all_components_ok-reverse` not in scope" — and that row has done **no** work: the checker never reached its obligation, so its block is a placeholder, not a verdict. Read a per-declaration split for that string before counting a refusal as a hard row, and expect such a row to change completely once its dependency lands (this is the declaration-level sibling of device 17, where the failed thing was a `let` and even the poison check could not see it).
+
+20. **A checker tool's own buckets need a false-positive test, not just a true-positive one.** `gate_stats`' poison check reported three citations of failing declarations on `tm-dev-FE.log`; one was fabricated. It took the *name* off the failing row's printed line, which for `proofs/Lib.antt:5164` is a local `let hs` inside a tactic — and `hs` is also the binder of two unrelated bindings at `:3527` and `:3801`, so those looked like proofs leaning on a failed declaration. Poison fails the gate, so a build whose proofs all passed would have been refused, and the honest-looking fix (drop the bucket) would have re-opened the hole device 17 documents. The repair is a fourth bucket: a failing line whose leading token is `let` is counted as a *local binding*, printed with its coordinates, and never fed to poison — the local-name collision cannot happen, and the thing the bucket exists to catch (a declaration that failed while a citer reports clean) still can. Two rules generalise. (a) When a check can fail a build, calibrate it against a case where it must say **no**: my `--self-check` now asserts `lets == {"hs"}` *and* `"hs" not in names`, because the version that passed before this only asserted the positive half. (b) A bucket keyed on a name must be keyed on a name that is unique in scope; `let` is not, top-level declarations are.
+
+21. **An anchor is matched, never transcribed: reading a file out of a terminal strips its leading spaces, so "measured indentation" is a fiction.** C lost three builds' worth of guard refusals — the guard's `assert text.count(old) == 1` failing on an anchor typed from terminal output — and named the cause exactly. The fix is mechanical and belongs in every edit script in this campaign: match the anchor with a whitespace-insensitive pattern, capture the indentation group from the match, and reuse that group when inserting (`re.search(r"^([ \t]*)grind \(known,[ \t]*\n([ \t]*)np_eq,[ \t]*\n", text, re.M)`, then assert the captured group is what the row uses before writing). Applied to `applyCloser.py` here, since it is the one edit whose failure would be most expensive: its `unfolding` and closer-head anchors are now patterns whose indentation group feeds the inserted text, so a mismatch can only mean a wrong *name*, never a wrong space. Verified read-only: two dry runs, `md5sum` identical, `balance [0, 0, 0]`, the stripped region still has zero banned tokens and the closer's opening line still occurs exactly once.
+
+22. **A citation must sit whole on one line, and a guard that inspects zero items is a blind guard wearing a green light.** Two defects in the same eight lines of a staged edit, both caught only after the guard was proved able to say no. (a) The crate sits *exactly* at its 301-unverified ceiling, so a cite that mis-quotes is `bad` and a cite that quotes nothing exceeds the ceiling — either fails the gate. My inserted comment wrapped its quote across a line break (`"opt_files_eqb (Some xs)` / `-- (Some fm) ="`), which is precisely the shape the checker cannot read, and its coordinate was wrong besides (`src/lib.rt:1559` is `ensures none { result ≡ None → … }`; the accepting clause is `:1556, "(m : types.TorrentMeta) → result ≡ Some m →"`). So: one citation per line, in the file's own `(path:N, "quote")` form, never reflowed. (b) My new guard for that found **zero** citations, because it required `(path:` while the text used a backtick, and its "negative test" passed — a check over an empty set is indistinguishable from a check that passed. The calibration that matters is therefore three-valued: it must accept the real thing, refuse a broken thing, **and report how many items it inspected** (`cites inspected in the inserted text: 2`). Verified that way here: positive `rc=0`, both stale coordinates refused by name, and the refusal names the line it found (`specs/Lib.antt:1135` is `opt_files_eqb None None = true`, which is also what confirms 1136 is the right clause).
+
+And a reading rule that cost a wrong claim before it cost a build: **a model that assigns a value contradicting a cited hypothesis about an opaque native is not a counterexample.** `piece_len = 81920` beside `ba : bit_and piece_len (piece_len − 1) ≡ 0` is native opacity (`bit_and` never evaluated, so the hypothesis constrains nothing), not falsity — contrast the `all_files` case above, where the falsity was pinned by `refl` over *ground* terms. The discriminator is whether the term in question can reduce at all: closed numeral under an opaque native means model, ground term under a `Bool`-returning `abbrev` means measurement.
+
+### What the machine needed that the plan did not say
+
+- **A `pub` lemma is not private to its own row.** Proving a helper `pub` puts it in `grind`'s fact set for
+  *every* obligation in the file, and rows that never cite it start refusing with “`grind` stopped at its own
+  limit of instances of lemmas” or naming it as inert (`was not used so far`). Measured in `ntx_merkle`: two rows
+  closed, eight regressed, from one new `pub pow2-LEAF`. Keep a helper a `let` inside the row that needs it, or
+  inline the proof term, and only promote to `pub` when a second row actually cites it.
+- **A row that cites an open row has never been tested.** In `ntx_merkle` two rows (`path_ok_first-snoc`,
+  `pow2-of-between`) failed while twelve other rows cited them, and those twelve reported *their own* clean
+  verdicts: a citation into a failing declaration contributes no rewrite, so the citing tactic had never been
+  exercised against a usable lemma. Proving the two made the citations live and eight rows fell over at once — four
+  at `grind`'s split limit, four at its instance limit. The lesson is the mirror of `gate_stats.py`'s `poison`
+  check: a green count resting on an open lemma is not a proof, and the moment the lemma lands the crate is a
+  different crate. Expect a regression spike after any closure, and treat it as newly-measured, not as rot.
+- **Neither is a name added to the import block.** `mul_assoc` and `mul_left_comm` entered `ntx_merkle`'s import
+  list for one row's arithmetic and became ambient `*` rewrites for the whole file — the eight regressions were
+  exactly the `pow2 × LEAF` rows, including one that turned inert. An import is a whole-file change: measure it as
+  one, and take the name out when the row that asked for it can do without (`mul_comm` at the instance was enough).
+
+- Bazel runs through `fex.sh` one at a time: the workspace has a single server, and a second concurrent
+  client does not queue, it dies (`Server terminated abruptly`, error 14). `/tmp/opencode/ntx/bz.sh` wraps
+  every invocation with a `mkdir` lock, a wait for any foreign `fex.sh`, and `--jobs=6` — an unthrottled
+  build pins all 20 cores, which reads as a hang. Killed runs also leaked 2305 `guest-*.sh` scripts into
+  `rattle/.fex-guest/`; check that directory the way you check for stray processes.
+- `tools/cite_check.py --quiet` exits 0 **over the cite ceiling** — `ratchet()` is only reached under
+  `--ratchet`. The gate must be `cite_check.py --ratchet tools/cite-baseline.json <crate>`.
+- `tools/needs_check.py` with a crate argument silently checks nothing (`0 needs-name(s) checked`); it takes
+  the *crates directory*. The gate calls it with no arguments.
+- **Nothing belongs after `--`.** `bazel run //target -- --keep_going` hands the flag to the compiled checker,
+  which answers `error: unknown option \`--keep_going\`` and exits; Bazel still prints
+  `Build completed successfully`, so the log looks green and contains no verdict. The checker reports every open
+  obligation in one run already. A log without a `found N errors` line never ran the checker.
+- **`--local_cpu_resources` does not exist in Bazel 9** (`Unrecognized option`); `--jobs=N` is what caps the
+  action pool. And a lock is not enough when its owner is killed — `bz.sh` now steals a lock whose owner pid is
+  dead, or the next build queues behind a corpse.
+- **A citation sweep may not delete a coordinate HEAD carried.** Compare coordinate multisets
+  `git show HEAD:<file>` against the working tree before committing: a bare `file:lines` that quotes nothing is
+  weak evidence, but deleting it is *less* evidence than the previous commit had. Where the note's claim really
+  has a carrier, retarget and quote it (`specs/Lib.antt:970-971, "row_eqb (p , l , _) (p₁ , l₁ , _) = …"` did
+  that for `rows_eq`'s invariant note); where the claim has no carrier, say so rather than leave a pointer that
+  the reader cannot check. Same-file self-pointers are the exception — a rewritten file's `Lib.antt:NNNN` points
+  at a line that no longer holds what the note claims, and a wrong pointer is worse than none.
+
+### Left open, with the reason
+
+- `leaf_file-loop-i-preserved` — one block. `inv` (the previous iteration's `loop-i.invariant` at the head
+  counter) and `ir` (the intra-record link) both check; the arm still will not look into
+  `drop_empty (reverse (drop before.i.result before.args.prefix.now))`. Not a counterexample: every
+  assignment in the model is the countdown at `src/lib.rt:667-674` read straight.
+- `webseeds-returns` — one block, and the probe answered the question that blocked it: `after-match-dict_get.branch`
+  is an `Either` whose left is `record {in-Some, in-Bytes, ranges-bs, as_slice}`, so the exit arm can be written.
+  The row is not unprovable — `pub webseeds-loop-i-preserved` (`Lib.antt:2433`) proves the accumulator invariant,
+  `make -C rattle test CRATE=ntx_torrent_meta` and `tools/gen_vectors.py torrent --check` (96 rows) are green, and
+  `url-list` is never read in `src/`, so no decision or vector moves either way. What was missing was the arm
+  shape of a five-way match, which only the checker prints.
+- `validate-returns-clause-some` — the ask is `Path (List ℕ) x32 x33` between the `Some` payload of the code's
+  `dict_bytes(info, K_PIECES)` call and the returned struct's `v1_pieces`. The probe printed `known.in-Some`'s
+  fields (`field-0`, `is` — it is the `name` read's record, not the pieces one), so the payload record is still
+  unnamed. The fact is true — the struct literal at `src/lib.rt:1546-1555` builds `v1_pieces` from exactly that
+  call — and the one line that carries it is a conjunct on `validate`'s own `ensures`
+  (`m.v1_pieces ≡ dict_bytes info K_PIECES`), which strengthens the contract rather than weakening anything.
+  No `pub` lemma can carry it: both sides are projections of `known` and of the generated record, so a
+  plain-variable statement's hypotheses are the ask itself.
+
+
+### The arity rule, corrected by the file it was not written for
+
+The head-binding lesson (`EW`, above) was generalised too fast, and `ntx_merkle` falsified the general
+form on its own rows (`mk-dev-BY.log`, `mk-dev-BZ.log`; `/tmp/opencode/ntx/bm48/`):
+
+- **A row whose obligation is a `Π` must bind its binders.** `ntx_merkle`'s `root_from_layer-returns-clause-some`
+  had sat open since the campaign's first verdict and closed on the build that changed the head from
+  `known =` to `known r h =` and cited `h` — one build against roughly twenty citation builds on the same
+  row. `file_piece_layer-returns-then-…-clause-none/-fits` and the two `target-eq0` siblings elaborate extra
+  binders today (`tgt`, `heq`), i.e. the quantifier is real.
+- **A row whose obligation is already instantiated must not.** The `…-loop-k-preserved` / `…-loop-j-preserved`
+  rows refuse a second binder outright — `this pattern needs a function (or path) type to bind, but the
+  signature at this point is `known.borrow-push.new ≡ take known.k.result known.loop-i.lev``. The loop state
+  reaches their goals only through the frame's fields, so those `now`-named conjuncts are genuinely
+  unstatable as `let`s. A refused binding is the answer; restore and move on rather than trying harder.
+
+Two traps from the same builds, both silent:
+
+1. **A bare name in a `grind` list resolves to whatever it means in scope.** Merkle's row bound `heq` in the
+   head while the cite list still said `eq`, and `eq` is a constructor of `Prim.Native.Nat` — the tactic was
+   fed the constructor, complained about nothing, and the row read as "unchanged" until someone read the
+   cite list instead of the log. Name binders after what they are, never after a plausible constructor.
+2. **Bounds are not equations.** Two cited inequalities that bracket `pb * ((len + pb − 1) / pb)` left the
+   model free to vary the atom, because a bracket admits every value between the bounds. What pins a term is
+   an equation for its value, and the arithmetic for it is cheap once it is written down: `ntx_merkle`'s two
+   `file_piece_layer-returns-then-np-cap-clause-*` rows closed the moment an exact-value identity for the
+   division went in beside the bounds (`mk-dev-CA.log`, blocks 11 → 10, both blocks absent in `bm50/`).
+   The identity itself then taught the third lesson, unprompted:
+3. **A helper's unproved obligation is not invisible, it is a counterexample with a value in it.** The first
+   form of that identity was stated for all `a b` and was false at `a ≡ 0` — the spec's `cond` answers `0`
+   there while the formula says `b` — and `grind` printed the pair (`a ≡ 0, b ≡ 2`) rather than merely
+   failing. The two rows still closed, because the bridging `let` grinds to the lemma and the checker
+   reports the lemma's own failure separately. **A row that closes on a broken helper is a file that does not
+   elaborate**, and a block count read without `gate_stats`' `proof declarations that failed` line would have
+   called that progress. The fix was the missing hypothesis (`0 < a`) plus the one-line proof of it in each
+   row, not a weaker lemma.
+
+### The head symbol decides: natives do not evaluate, and a scanner that cannot read a wrapped line
+
+Two findings from `ntx_merkle`'s four remaining arithmetic rows (`mk-dev-CC.log`, `mk-dev-CD.log`,
+`mk-dev-CE.log`; `bm52/`), the second of which was a hole in the gate itself.
+
+**Ask what the wall's head symbol *is* before adding another citation.** `bit_and`, `_/_`, `_^_` and `log2`
+come from `Prim.Native.Nat` and are opaque to the kernel **even on closed numerals**, so no `unfolding` name
+and no length of citation list makes one evaluate. That is the unified explanation for why `nl2`, `bz0` and
+`with_powers` never moved those rows while an equation *stating* the value (`wq3`, `b * ceil_div a b ≡ a +
+(b - a % b) % b` in the spelling the refusal prints) closed two of them outright. The model print is the
+telltale: it was free to take `known.args.piece_len = 81920` — not a power of two — *while* `piece_len_ok
+piece_len ≡ true` was cited, because the guard had reached the model as an atom rather than as the test it
+abbreviates. A cited name is not an evaluated term, and a `let` that itself goes through the atom
+(`ba : bit_and piece_len (piece_len - 1) ≡ 0` proved via `is_pow2` as an atom) constrains nothing. Bit
+reasoning in the toolchain goes through `HasBit` pointwise
+(`compiler/proving/derivation/lemmas/Sets.antt`: `HasBit-bit_and`, `bit_and-ne-zero_iff`), never by computing
+the operator.
+
+**`poison` had been reading one physical line at a time.** `citations()` in `tools/gate_stats.py` matched
+`grind\s*\(([^)]*)\)`, which stops at the newline, and every long citation list in these files wraps across
+three lines to stay inside 100 columns — so every name after the wrap was invisible to the poison check. A row
+that had closed on a false helper read `poison: none`. Fixed by joining a statement across its bracket depth
+before scanning (`logical_lines`), comments still inert, one site per statement, pinned by an assert in
+`tools/gate_stats.py --self-check`. The general form, which is the same trap as a block count from a file that
+stopped parsing: **a tool that reads a fraction of what it claims reports is the reason the report was green.**
+`proof declarations that failed: 0` remains the load-bearing line, because it does not depend on the scanner
+understanding citations at all.

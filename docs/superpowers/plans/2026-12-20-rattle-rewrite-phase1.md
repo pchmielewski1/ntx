@@ -24,7 +24,11 @@ Branch `feat/rattle-rewrite`. Sibling plans: phase 2 `docs/superpowers/plans/202
 | 6 `ntx_hmac`, `ntx_hkdf`, `ntx_rng` | done, review clean after fix round 1 | `c03fe9b`, `5992a30` |
 | 7 `ntx_bencode` | done, review clean (0 Critical/Important, 2 Minor + 4 Nit) | `c622607` |
 | 8 `ntx_magnet` | done, review clean after fix round 1 (0 Critical/Important) | `705d701`, `5af9b22` |
-| 9–16 | not started | — |
+| 9 `ntx_torrent_meta` | in flight — the 24-error closing campaign is at 2 open rows; see `2026-12-28-task9-close-24-errors.md` for the build-by-build log | — |
+| 10 `ntx_merkle` + `ntx_hash_msg` | in flight — 6 + 6 open obligations, both crates | — |
+| 11 `ntx_btmsg` | done — BEP 3 framing, the ten builders, the handshake gate | `5cf57bb`, `a3d246a` |
+| 12 `ntx_dht_wire` + `ntx_dht_rt` | in flight — the wire half has a crate and a vector table, neither committed | — |
+| 13–16 | not started | — |
 
 Task 3 closed 2026-12-22 (fix round 1/5): the four truncation asserts now pin the boundary — `be16(&[0xff], 0)` is `None`, the `be_at` cases are `None` at `at + n = len + 1` for every width and `Some` at `at + n = len` (`(4,4)`, `(5,3)`, `(6,2)`, `(7,1)`), so a reader too strict and a reader too lax both die. The asserts are now executed: `rattle/crates/ntx_bits/BUILD.bazel` has `rattle_test(name = "ntx_bits_test", crate = ":ntx_bits")` and `make -C rattle test CRATE=ntx_bits` runs them (9 passed; a flipped expectation fails the target, so the runner is real).
 Task 4 closed 2026-12-23: `digest`'s `ensures` is the spec-side Merkle–Damgård equation (`≡ specs.final_bits data.now` over spec-only `md`/`compress`), so a wrong round function cannot build — it refused a real one while writing. All 26 KAT digests were recomputed independently with `hashlib` and the published 0/3/56-byte and million-`a` values are exact; the length set covers 0, 1, 55, 56, 63, 64, 119, 120, 127, 128, 10⁶. The vectors are a `rattle_library` at `rattle/testdata` because `.rt` has no inclusion mechanism.
@@ -37,6 +41,9 @@ Task 8 closed 2026-12-25 (review clean after fix round 1): the round caught a de
 Measured on this box (Task 1): cold `make prove` 1137 s under FEX; warm invariant recheck ~7 s; sabotage caught in ~12 s. Dev spike binary 86560 bytes (`.size-baseline`).
 
 ## Global Constraints
+
+- **Read the `antt` skill's tables before writing AnTT text, and read the FIRST SENTENCE of a refusal before adding anything to a `grind` list** (added 2026-12-29, Task 9, after 24 open errors had been attacked by citation-list growth for a day): load both skills by name -- `rattle` for the crate/Bazel/contract side, **`antt`** for the proof checker itself (`skill` tool; base dir `/home/user/.agents/skills/antt`). The checker is not Lean or Agda and the skill says so in its own words: *"Lean and Agda habits give wrong text often, so read the tables below before writing."* The tables that decide whether a goal closes are **`Definitions are shut`** (a shut call is an unknown to `grind`/`omega` too -- the `unfolding` line goes under the signature at the signature's column; outside its module only `unfoldable pub`/`abbrev pub` may be opened, otherwise take its lemmas), **`Which tactic`**, **`Habits to drop`**, **`Common errors`**, **`Two kinds of ℕ`** (native vs `std.Nat`; mixing them is a `TypeMismatch`, and `length`/`take`/`drop` come from `native.List` with the `lengths`/`elements` sets), and **`At a limit`** -- where the Rattle note matters: `bazel run //PACKAGE:NAME.dev` stands for `antt check --allow-holes`, and *"the step limit can't be raised"*, so a `stopped at its own limit` refusal is answered by giving the call LESS (`only (…)`, lemmas with arguments, a step stated as its own lemma), never by a flag. Then the loop rule, quoted: *"Read the first sentence of a refusal: it mostly says what to write, such as a `use` line, an `unfolding` line or a missing clause."* Every one of this plan's walls that was solved by intuition was solved later by that sentence -- `cond`/`eqb`/`length` "cannot be unfolded here: take it out of this `unfolding` and use a lemma about it" was refused by four builds before anyone read it, and the shape it asked for (`Bool-decide`, a stated equation) was in the text. **Order of work at an open goal: (1) first sentence of the refusal, (2) is the definition even open (`unfolding`), (3) is the fact an equation or an implication with an unstated antecedent, (4) only then touch the citation list.**
+- **A cited contract proposition is an atom to `grind`, never a rewrite rule; only a stated equation rewrites** (added 2026-12-29, Tasks 9 and 10, measured in `ntx_merkle`): citing `known.pow2.ensures.value` with `pow2` and `log2` on the `unfolding` line still left `2 ^ known.log2-e.result` a free atom, because citation makes a hypothesis *available*, it does not decompose it, and `unfolding` an abbreviation does not make an opaque native interpret the hypothesis's contents (`log2`, `bit_and`, `/`, `^` are opaque even on closed numerals). So the quantity a goal names gets **one stated equation** in the shape the goal prints, proved from the records -- and whether a named proposition *is* that equation is testable at the kernel by assigning it directly as the proof term (`= known.pow2.ensures.value`): if it typechecks the equation is usable, if not the checker prints both types and the proposition's real content stops being guesswork. Thirteen records cited at a goal that wants one equation is thirteen atoms and no rewrite.
 
 - Every crate root starts with `#![targets("x86_64-linux")]`.
 - Every Rattle/Bazel invocation goes through `rattle/fex.sh`. Never call `bazel` directly on the host, never with a sandbox: `--spawn_strategy=local` is required or FEX cannot reach `/tmp/1000.FEXServer.Socket`.
@@ -95,6 +102,7 @@ load-bearing. Related terms are one model, so a per-change verdict requires a pe
 - **A KAT table's data-range claims belong in the test code, because a proofs module can never *name* a test-only crate's constant while grind computes it fine through a call (added 2026-12-27, Task 9):** `assert!(TORRENT_KATS.len() == 95)` proved with no `ForTests` help, yet `from Rattle.testdata.torrent use TORRENT_KATS` fails -- `Rattle.testdata.torrent` does not exist and no import reaches a `test_deps` crate. So a `for kat in TABLE` loop that never down-casts and never accumulates into a checked integer generates **no** `ForTests` obligations: every green crate (`ntx_sha256`, `ntx_bencode`, `ntx_magnet`, `ntx_hmac`) has no `proofs/ForTests.antt` at all. Two corollaries: compare a wide table field against a narrow code field by **up**-casting the code side (`kat.piece_length == m.piece_length as usize`), never by down-casting the table (`m.piece_length == kat.piece_length as u32`), which both raises a range obligation and truncates so a table value of `2^32 + 8` would compare equal to `8`; and bound an accumulator with a loop invariant that reaches grind through the call, or count with a `Vec` and assert on `len`. Never fix this with `BUILD.bazel`, `unproved_tests`, or a `given` carrying an unproved hypothesis.
 - **A guard outside the `if len > 0` branch it protects is a defect, not an obligation (added 2026-12-27, Task 9):** `addr_end` refused on `first > U64_MAX / ps` for *every* file while writing `end` only when `len > 0`, so a trailing empty file turned a representable `end` into `None` against its own `ensures`; the C computes `addr_end` only under `if (len > 0)` (`src/core/ntx_torrent_v2.c:92`), which is both the proof that the guard belongs inside and the citation that licenses the one-line fix. Counterexample to run, not to trust: `ps = 2`, `fs = [len = U64_MAX, len = 0]` gives code `None` and spec `Some U64_MAX`. When grind's model looks impossible, check whether a loop accumulator is **free** in it (there: `loop-i.first = 1` with `ps = 1`, where the guard is unreachable) before believing or dismissing it.
 
+- **A green count resting on an open lemma is not a proof, and closing the lemma re-measures the crate** (added 2026-12-29, Task 10): twelve rows in `ntx_merkle` cited two rows that were failing, and all twelve reported clean verdicts, because a citation into a failing declaration contributes no rewrite — the citing tactic had never been exercised against something usable. Proving the two dropped eight rows into `grind`'s split and instance limits in one build. Same root cause as a `pub` helper or an added import name: both are **whole-file** changes (a proved `pub` lemma enters `grind`'s fact set for every obligation; `mul_assoc`/`mul_left_comm` in `ntx_merkle`'s import list regressed exactly the `pow2 × LEAF` rows), so measure a closure or an import as a crate-wide event and expect a regression spike, not a monotone descent.
 - **`--check` green is not KAT agreement** (added 2026-12-25, Task 9): `tools/gen_vectors.py <family> --check` re-derives a table's expectations from the compiled C and the Python reference — it never runs our Rattle code. The leg that compares the code to the table is `make test CRATE=`, and while a crate's goals are open that target does not build, so the crate has *no* behavioural evidence at all. Task 9's reversed-path-prefix bug (each child's component appended instead of prepended, so `dir/sub/a.dat` came out reversed) sat invisible to `--check` for exactly this reason; `v2-nested-ok`, `v2-dir-dot`, `v2-dir-dotdot` and `v2-file-key-slash` pin sanitized path components, and only a run can see them. A commit may not describe a crate as KAT-verified while `make test` has not executed.
 - **A `testdata/*.rt` table is evidence only while it matches the tool that emits it** (added 2026-12-25 after the ledger audit; reframes the Task-5 rule that "the extractor and its tables are frozen"): `tools/gen_vectors.py` is shared, and it was edited as recently as the last task (`5af9b22`), while the oldest table was generated two days earlier by different code. So whenever that file changes, regenerate **every** family and show each table byte-identical, or explain the diff line by line. A table's age is not agreement; `--check` re-deriving expectations is not regeneration either.
 - Write the loop invariant in `proofs/Invariants.antt` before writing the loop.
@@ -126,6 +134,12 @@ Inputs most likely to break a codec that still proves — each line gets a test 
 
 ### Task 1: FEX harness and module scaffold
 
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
+
 **Files:**
 - Create: `rattle/fex.sh`, `rattle/MODULE.bazel`, `rattle/.bazelrc`, `rattle/.bazelversion`, `rattle/Makefile`
 - Create: `rattle/crates/spike/BUILD.bazel`, `src/lib.rt`, `specs/Lib.antt`, `proofs/Lib.antt`
@@ -153,6 +167,12 @@ The spike is throwaway; it stays only while it costs nothing to keep proved. `nt
 
 ### Task 2: Vector extractor `tools/gen_vectors.py`
 
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
+
 Every hash task consumes this, so it lands first. Reads the C drivers and `test/vectors/**`, writes Rattle literal files.
 
 **Files:**
@@ -178,6 +198,12 @@ Every hash task consumes this, so it lands first. Reads the C drivers and `test/
 ---
 
 ### Task 3: `ntx_bits` — byte readers and bit helpers
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 Base every codec uses; proves the overflow/index obligations once instead of in twenty crates.
 
@@ -207,6 +233,12 @@ Base every codec uses; proves the overflow/index obligations once instead of in 
 
 ### Task 4: `ntx_sha1`, `ntx_sha256`
 
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
+
 **Files:**
 - Create: `rattle/crates/ntx_sha1/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
 - Create: `rattle/crates/ntx_sha256/` (same file set)
@@ -230,6 +262,12 @@ Base every codec uses; proves the overflow/index obligations once instead of in 
 
 ### Task 5: `ntx_sha512` (SHA-384), `ntx_sha3`
 
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
+
 **Files:**
 - Create: `rattle/crates/ntx_sha512/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}` — `digest_512: &[u8] -> [u8; 64]`, `digest_384: &[u8] -> [u8; 48]`
 - Create: `rattle/crates/ntx_sha3/` (same) — `sha3_256(&[u8]) -> [u8; 32]`, `sha3_384(&[u8]) -> [u8; 48]`, `shake256(&[u8], usize) -> Vec<u8>`
@@ -251,6 +289,12 @@ Base every codec uses; proves the overflow/index obligations once instead of in 
 ---
 
 ### Task 6: `ntx_hmac`, `ntx_hkdf`, `ntx_rng`
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 **Files:**
 - Create: `rattle/crates/ntx_hmac/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
@@ -275,6 +319,12 @@ Base every codec uses; proves the overflow/index obligations once instead of in 
 ---
 
 ### Task 7: `ntx_bencode`
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 The flagship proof. Every torrent and DHT message flows through it, and the C's 457 lines already needed `test/t_torrent_hostile.c`.
 
@@ -307,6 +357,12 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 
 ### Task 8: `ntx_magnet`
 
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
+
 **Files:**
 - Create: `rattle/crates/ntx_magnet/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
 - Create: `rattle/testdata/magnet.rt` (from `test/t_magnet.c` inline cases and `test/run_magnet.sh` URIs)
@@ -331,6 +387,12 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 
 ### Task 9: `ntx_torrent_meta` — v1/v2/hybrid info-dict validation
 
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
+
 **Files:**
 - Create: `rattle/crates/ntx_torrent_meta/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
 - Create: `rattle/testdata/torrent.rt` (from `test/vectors/bencode/torrent.encoded`, `test/t_torrent.c`, `t_torrent_validate.c`, `t_meta.c`)
@@ -345,10 +407,10 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `#[total] pub fn num_pieces(m: &TorrentMeta) -> Option<u64>`
   - spec: `specs.valid_meta : TorrentMeta → Type 0` — `piece_length > 0`, v1 `pieces.len() % 20 ≡ 0`, v2 roots present per file, path components non-empty and free of `/` and `..`, BEP 47 padding recognised.
 
-- [ ] **Step 1: write `specs.valid_meta`** from `docs/protocol.md` §BEP 52 + §v1, BEP 3, BEP 27 (`private`), BEP 47 (padding recognised, not served).
-- [ ] **Step 2: contract** — `Some m → specs.valid_meta m` and fields equal the info dict's values; `None → ¬ ∃ m. specs.valid_meta m × fields-match info`.
+- [ ] **Step 1: write `specs.valid_meta`** from `docs/protocol.md` §BEP 52 + §v1, BEP 3, BEP 27 (`private`), BEP 47 (padding recognised, not served). **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 2: contract** — `Some m → specs.valid_meta m` and fields equal the info dict's values; `None → ¬ ∃ m. specs.valid_meta m × fields-match info`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 3: `total_length`/`num_pieces` are `Option`** with `ensures` giving the exact product/quotient and `None` when `Σ length` would overflow or `piece_length ≡ 0`.
-- [ ] **Step 4: implement + invariants + goals.** `num_pieces` needs a ceiling-division lemma, `pub`, in `proofs/Lib.antt`, added to `default_tactic`.
+- [ ] **Step 4: implement + invariants + goals.** `num_pieces` needs a ceiling-division lemma, `pub`, in `proofs/Lib.antt`, added to `default_tactic`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 5: tests** — v1-only, v2-only, hybrid, `piece_length = 0`, `pieces` not a multiple of 20, empty name, path component `""`/`".."`/containing `/`, negative length, huge length × count overflow, padding file, `private` present/absent, unsorted dict keys (validation rejects, parsing does not).
 - [ ] **Step 6: sabotage** — accept `pieces` of length 21; allow `piece_length = 0`. Both must fail.
 - [ ] **Step 7: Commit** `feat(rattle): proved torrent metadata validation (BEP 3/27/47/52)`
@@ -356,6 +418,12 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 ---
 
 ### Task 10: `ntx_merkle` + `ntx_hash_msg` (BEP 52)
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 **Files:**
 - Create: `rattle/crates/ntx_merkle/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
@@ -371,11 +439,11 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `ntx_hash_msg::{HashesReq, HashesResp}` + `decode_req`/`decode_resp`/`encode_*`
   - spec: `specs.tree_of : List (List ℕ) → List ℕ → Type 0`, `specs.path_ok`.
 
-- [ ] **Step 1: write `specs.tree_of`** recursively over the leaf list from BEP 52 §File hashes (16 KiB block, zero-pad past EOF, odd duplication), each rule `-- BEP 52 §…` cited.
-- [ ] **Step 2: contracts.** `merkle_root` ensures equality to `specs.tree_of`. `verify` ensures `result ≡ true → root ≡ merkle_root` of the reconstructed leaf set — soundness in the contract, completeness in a test.
-- [ ] **Step 3: implement** with `for` loops over `leaves` (specs recurse on the list, so these are the cheap ones); label any index loop and give it an entry in `Invariants.antt`.
-- [ ] **Step 4: invariants** incl. `loop-*-measure` on the halving loop; prove `length halves ≡ (length leaves + 1) / 2` once as a `pub` lemma and add it to `default_tactic`.
-- [ ] **Step 5: `ntx_hash_msg`** — ids 21/22/23 per `src/core/ntx_hash_msg.h`, Task 7's decode-contract shape, `ensures` fixing `(offset, index, count)` and the hashes list.
+- [ ] **Step 1: write `specs.tree_of`** recursively over the leaf list from BEP 52 §File hashes (16 KiB block, zero-pad past EOF, odd duplication), each rule `-- BEP 52 §…` cited. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 2: contracts.** `merkle_root` ensures equality to `specs.tree_of`. `verify` ensures `result ≡ true → root ≡ merkle_root` of the reconstructed leaf set — soundness in the contract, completeness in a test. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 3: implement** with `for` loops over `leaves` (specs recurse on the list, so these are the cheap ones); label any index loop and give it an entry in `Invariants.antt`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 4: invariants** incl. `loop-*-measure` on the halving loop; prove `length halves ≡ (length leaves + 1) / 2` once as a `pub` lemma and add it to `default_tactic`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 5: `ntx_hash_msg`** — ids 21/22/23 per `src/core/ntx_hash_msg.h`, Task 7's decode-contract shape, `ensures` fixing `(offset, index, count)` and the hashes list. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 6: tests** — 0/1/2/3/5/16/17 leaves, last leaf short and empty, out-of-range index ⇒ `false`, one flipped hash byte ⇒ `false`, req/resp truncations. Vectors via `gen_vectors.py bep52` from `test/t_bep52_tree.c`, `t_bep52_hash.c`, `t_bep52_layers.c`.
 - [ ] **Step 7: sabotage** — do the two things a self-consistent-but-wrong tree would do: (i) at the odd/padding position use the wrong leaf value, since BEP 52's padding leaves are the 32 zero bytes themselves and hashing them (sha256 of 32 zero bytes) is the plausible error, and (ii) hash 32 zero bytes as a short last leaf instead of hashing the data. Both must fail. (Revised 2026-12-25: the original wording, "don't duplicate the odd node", tests a rule BEP 52 does not state — see the Interfaces note above.)
 - [ ] **Step 8: Commit** `feat(rattle): proved BEP 52 merkle tree and hash-exchange codec`
@@ -383,6 +451,12 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 ---
 
 ### Task 11: `ntx_btmsg` — BEP 3 peer wire messages
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 **Files:**
 - Create: `rattle/crates/ntx_btmsg/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
@@ -397,16 +471,22 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `#[total] pub fn bitfield_set(bf: &mut Vec<u8>, i: u32, on: bool) -> bool`, `bitfield_get(bf: &[u8], i: u32) -> bool`
   - specs: `specs.well_formed : Msg → Type 0` (`Piece` length matches `data`, `Request.length ≤ 16 KiB`, `Extended.ext > 0`), `specs.parse_of`.
 
-- [ ] **Step 1: specs** from the `docs/protocol.md` message table, each id cited, including the fast-extension opcodes — CORRECTED by the controller 2026-12-25 against fetched BEP 6, which the original "fast-extension 6/13/14" garbled: Have All `<op=0x0E>`=14, Have None `<op=0x0F>`=15, Suggest Piece `<op=0x0D>`=13, Reject Request `<op=0x10>`=16, Allowed Fast `<op=0x11>`=17 (id 6 is BEP 3 `request`), plus `EXT` = 20 from BEP 10 — with `suggest`/`allowed-fast` ignored per the doc. Note `src/core/ntx_session_internal.h:30-35` defines only 0-8, 14, 15, 20, so the pinned `Reject`/`AllowedFast`/`Suggest` variants have no C implementation and their rows are contract-sourced, never triple-agreeing.
-- [ ] **Step 2: contracts** — `decode_msg` is `None` iff no well-formed message starts at 0 and fits; `Some (m, n) → specs.parse_of bytes m n × n ≤ length bytes`. Round-trip lemma in `proofs/Lib.antt`.
+- [ ] **Step 1: specs** from the `docs/protocol.md` message table, each id cited, including the fast-extension opcodes — CORRECTED by the controller 2026-12-25 against fetched BEP 6, which the original "fast-extension 6/13/14" garbled: Have All `<op=0x0E>`=14, Have None `<op=0x0F>`=15, Suggest Piece `<op=0x0D>`=13, Reject Request `<op=0x10>`=16, Allowed Fast `<op=0x11>`=17 (id 6 is BEP 3 `request`), plus `EXT` = 20 from BEP 10 — with `suggest`/`allowed-fast` ignored per the doc. Note `src/core/ntx_session_internal.h:30-35` defines only 0-8, 14, 15, 20, so the pinned `Reject`/`AllowedFast`/`Suggest` variants have no C implementation and their rows are contract-sourced, never triple-agreeing. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 2: contracts** — `decode_msg` is `None` iff no well-formed message starts at 0 and fits; `Some (m, n) → specs.parse_of bytes m n × n ≤ length bytes`. Round-trip lemma in `proofs/Lib.antt`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 3: bitfield indexing proved once here** — `bitfield_get` reads `get_or bf (i / 8) 0` shifted `7 - i % 8`; `bitfield_set`'s `ensures` says the list is `set`-updated at `i`, identical elsewhere, and returns `false` unchanged when `i ≥ length bf * 8`. Later crates reuse this.
-- [ ] **Step 4: invariants + goals**, then tests — keep-alive, `length = 2^32-1`, `piece` whose declared length disagrees with `data`, `request.length > 16 KiB`, `extended` with `ext = 0`, bitfield get/set at 0/7/8/255/256 and past the end, handshake with wrong pstr. From `test/t_wire_msgs.c`, `t_wire_full.c`, `t_session_msgs.c`.
+- [ ] **Step 4: invariants + goals**, then tests — keep-alive, `length = 2^32-1`, `piece` whose declared length disagrees with `data`, `request.length > 16 KiB`, `extended` with `ext = 0`, bitfield get/set at 0/7/8/255/256 and past the end, handshake with wrong pstr. From `test/t_wire_msgs.c`, `t_wire_full.c`, `t_session_msgs.c`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 5: sabotage** — index the bitfield LSB-first; accept a `piece` with `begin` past the torrent. Both must fail.
 - [ ] **Step 6: Commit** `feat(rattle): proved BEP 3 peer wire codec`
 
 ---
 
 ### Task 12: `ntx_dht_wire` + `ntx_dht_rt` (BEP 5/32)
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 **Files:**
 - Create: `rattle/crates/ntx_dht_wire/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
@@ -423,18 +503,24 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `pub struct RoutingTable` with `#[total] insert`, `closest(target: NodeId, k: usize) -> Vec<Node>`, `bucket_of(self_id: NodeId, n: NodeId) -> usize`; invariant: bucket size ≤ K, no self entry
   - specs: `specs.compact_peers`, `specs.token_of`, `specs.is_closest`.
 
-- [ ] **Step 1: specs** — `docs/protocol.md` §DHT, BEP 5, BEP 32 (`nodes` 26-byte, `nodes6` 38-byte records). `specs.compact_peers bs` recurses 6 (or 18) bytes at a time; `length ≢ 0 mod stride → None` is exactly what the contract must force.
-- [ ] **Step 2: prove `NodeId`'s `Ord` lawful** — `specs/Impls.antt` + `proofs/Impls.antt` trait laws. Do not skip: an unlawful `Ord` silently corrupts `closest`.
-- [ ] **Step 3: `token`** — mirror `ntx_dht_token.c` (what is hashed, how many bytes kept); spec = SHA-1 of secret++address, truncated.
-- [ ] **Step 4: `closest`** — `ensures`: result is a subset of the table, sorted by `distance`, `length ≤ k`, and every excluded node is at least as distant as every included one. Needs a `pub` lemma about inserting into a sorted list, in `proofs/Lib.antt`.
-- [ ] **Step 5: `bucket_of`** = index of the highest differing bit, `ensures { result ≡ 160 - 1 - specs.highest_set_bit (xor a b) }`, with the `xor ≡ 0` case pinned.
-- [ ] **Step 6: invariants, goals**, then tests from `test/t_dht_xor.c`, `t_dht_token.c`, `t_dht_tid.c`, `t_dht_msg.c`, `t_dht_rt.c`, `t_dht_state.c`: `nodes` length ≡ 5 mod 6, odd `nodes6` length, k > table size, target equalling a node, `tid_next` wrap at `u16::MAX`.
+- [ ] **Step 1: specs** — `docs/protocol.md` §DHT, BEP 5, BEP 32 (`nodes` 26-byte, `nodes6` 38-byte records). `specs.compact_peers bs` recurses 6 (or 18) bytes at a time; `length ≢ 0 mod stride → None` is exactly what the contract must force. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 2: prove `NodeId`'s `Ord` lawful** — `specs/Impls.antt` + `proofs/Impls.antt` trait laws. Do not skip: an unlawful `Ord` silently corrupts `closest`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 3: `token`** — mirror `ntx_dht_token.c` (what is hashed, how many bytes kept); spec = SHA-1 of secret++address, truncated. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 4: `closest`** — `ensures`: result is a subset of the table, sorted by `distance`, `length ≤ k`, and every excluded node is at least as distant as every included one. Needs a `pub` lemma about inserting into a sorted list, in `proofs/Lib.antt`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 5: `bucket_of`** = index of the highest differing bit, `ensures { result ≡ 160 - 1 - specs.highest_set_bit (xor a b) }`, with the `xor ≡ 0` case pinned. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 6: invariants, goals**, then tests from `test/t_dht_xor.c`, `t_dht_token.c`, `t_dht_tid.c`, `t_dht_msg.c`, `t_dht_rt.c`, `t_dht_state.c`: `nodes` length ≡ 5 mod 6, odd `nodes6` length, k > table size, target equalling a node, `tid_next` wrap at `u16::MAX`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 7: sabotage** — compare distances by first byte only; accept `nodes` of length 23. Both must fail.
 - [ ] **Step 8: Commit** `feat(rattle): proved DHT wire format and routing table (BEP 5/32)`
 
 ---
 
 ### Task 13: `ntx_http_url`, `ntx_http`, `ntx_h2` framing
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 **Files:**
 - Create: `rattle/crates/ntx_http_url/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
@@ -449,11 +535,11 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `ntx_h2::decode_frame(&[u8]) -> Option<(Frame, usize)>`, `encode_frame`, `decode_headers(&[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>>`
   - specs: `specs.is_valid_url`, `specs.head_of`, `specs.chunks_of`, `specs.frame_of`.
 
-- [ ] **Step 1: specs** — RFC 9110 request/status-line grammar, chunked framing per RFC 9112 §7.1.1 (`size CRLF data CRLF`, `0 CRLF` terminator; pick and cite one policy for extensions), RFC 9113 §6 frame layout (`length 3, type 1, flags 1, R + stream id 4`).
-- [ ] **Step 2: `decode_chunked` is the security-relevant contract** — `Some (body, n) → body ≡ specs.chunks_of input × n ≤ length input`; `None →` no complete chunked body exists. A chunk size running past the buffer is `None`, never a truncated `Some` (Review Focus 1 + 2).
+- [ ] **Step 1: specs** — RFC 9110 request/status-line grammar, chunked framing per RFC 9112 §7.1.1 (`size CRLF data CRLF`, `0 CRLF` terminator; pick and cite one policy for extensions), RFC 9113 §6 frame layout (`length 3, type 1, flags 1, R + stream id 4`). **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 2: `decode_chunked` is the security-relevant contract** — `Some (body, n) → body ≡ specs.chunks_of input × n ≤ length input`; `None →` no complete chunked body exists. A chunk size running past the buffer is `None`, never a truncated `Some` (Review Focus 1 + 2). **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 3: `decode_frame` bounds** — `ensures` fixes `length`, `kind`, `flags`, `stream_id`, requires `3 + length ≤ length input`, and `stream_id` is masked to `0x7f_ff_ff_ff` with the high bit a protocol error rather than a wrapped id.
-- [ ] **Step 4: URL parse** — `http`/`https` only, ports 80/443 default, no userinfo, no fragment, host ≤ 253, percent-decoded path. Separately `specs.is_pinned_https_url` for the DoH pool, so an `http` downgrade is a Review Focus 3 case that cannot slip through.
-- [ ] **Step 5: implement, invariants, goals** — the chunk-size loop needs a measure plus an `omega` split on `size ≡ 0`.
+- [ ] **Step 4: URL parse** — `http`/`https` only, ports 80/443 default, no userinfo, no fragment, host ≤ 253, percent-decoded path. Separately `specs.is_pinned_https_url` for the DoH pool, so an `http` downgrade is a Review Focus 3 case that cannot slip through. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 5: implement, invariants, goals** — the chunk-size loop needs a measure plus an `omega` split on `size ≡ 0`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 6: tests** from `test/t_http_url.c`, `t_http_chunked.c`, `t_https_http.c`, `t_http_proxy_slow.c`, `test/vectors/doh/`, `test/vectors/https/`: `0x`-prefixed chunk sizes, chunk header with no CRLF, `Transfer-Encoding` with `Content-Length` (reject), 204 with a declared length, frame `length = 2^24-1`, HPACK dynamic index past the table, `:status` after other fields, uppercase header name.
 - [ ] **Step 7: sabotage** — ignore the chunk terminator; accept a frame whose declared length exceeds the buffer. Both must fail.
 - [ ] **Step 8: Commit** `feat(rattle): proved URL, HTTP/1.1 and HTTP/2 framing`
@@ -461,6 +547,12 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 ---
 
 ### Task 14: `ntx_ext`, `ntx_utmeta`, `ntx_pex` (BEP 10/9/11)
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 **Files:**
 - Create: `rattle/crates/ntx_ext/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
@@ -474,10 +566,10 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `ntx_pex::#[derive(Drop)] pub struct Pex { pub added: Vec<(Addr, u16)>, pub added6: Vec<(Addr, u16)>, pub dropped: Vec<(Addr, u16)>, pub dropped6: Vec<(Addr, u16)>, pub added_f: Vec<u8>, pub dropped_f: Vec<u8> }`, `decode`, `encode` (`Addr` comes from `//crates/ntx_dht_wire`)
   - specs: `specs.data_in_range(m, total, piece_len)`, `specs.pex_consistent` (stride ratios per BEP 11).
 
-- [ ] **Step 1: specs** — BEP 10 (`m` dict, `p` payload), BEP 9 (`msg_type` 0/1/2, `piece`, `total_size`, `begin`), BEP 11 (`added`/`added6`/`dropped`/`dropped6`/`added_f`/`dropped_f`). `docs/protocol.md` says received `dropped` entries are **ignored** — encode that as a cited spec decision and still parse the field, for parity.
-- [ ] **Step 2: `accepts` is the DoS gate** — contract: `accepts m total piece_len ≡ true → begin + data.len() ≤ total` (proved via `uadd`) and `piece_length ≡ 0 → false`. A `Data` claiming `begin` past `total_size`, or `data` longer than `piece_length`, must be refused. This is the exact bug class the rewrite exists to kill.
-- [ ] **Step 3: PeX ratio contracts** — `decode` is `None` unless every list length is a multiple of its stride and each flags list is no longer than its address list.
-- [ ] **Step 4: implement, invariants, goals.**
+- [ ] **Step 1: specs** — BEP 10 (`m` dict, `p` payload), BEP 9 (`msg_type` 0/1/2, `piece`, `total_size`, `begin`), BEP 11 (`added`/`added6`/`dropped`/`dropped6`/`added_f`/`dropped_f`). `docs/protocol.md` says received `dropped` entries are **ignored** — encode that as a cited spec decision and still parse the field, for parity. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 2: `accepts` is the DoS gate** — contract: `accepts m total piece_len ≡ true → begin + data.len() ≤ total` (proved via `uadd`) and `piece_length ≡ 0 → false`. A `Data` claiming `begin` past `total_size`, or `data` longer than `piece_length`, must be refused. This is the exact bug class the rewrite exists to kill. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 3: PeX ratio contracts** — `decode` is `None` unless every list length is a multiple of its stride and each flags list is no longer than its address list. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 4: implement, invariants, goals.** **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 5: tests** from `test/t_ext.c`, `t_ext_tx_id.c`, `t_pex.c`, `t_pex_flood.c`, `t_pex_outbound.c`, `t_pex_tx.c`, `t_meta.c`, plus: `total_size = 0`, `begin = u32::MAX`, `data.len() > piece_length`, `added` with 5 bytes, `added_f` longer than `added`, negative `m` value, unknown `msg_type`.
 - [ ] **Step 6: sabotage** — drop the `begin + len ≤ total` check; allow `added_f` longer than `added`. Both must fail.
 - [ ] **Step 7: Commit** `feat(rattle): proved BEP 9/10/11 extensions`
@@ -485,6 +577,12 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 ---
 
 ### Task 15: `ntx_piece` — piece/block bookkeeping
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 **Files:**
 - Create: `rattle/crates/ntx_piece/{BUILD.bazel,src/lib.rt,src/tests.rt,specs/Lib.antt,proofs/Lib.antt,proofs/Invariants.antt}`
@@ -498,10 +596,10 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `piece_range(index: u32, piece_length: u32, total: u64) -> Option<(u64, usize)>`
   - spec: `specs.coverage : List Request → usize → Type 0` (the union of `[begin, begin+length)` is exactly `[0, size)`, no two overlap), `specs.no_overlap`.
 
-- [ ] **Step 1: write `specs.coverage`** — this spec, not the code, defines "piece complete".
-- [ ] **Step 2: contracts.** `blocks_of` ensures `specs.coverage (blocks_of …) size` and every `length ≤ block`. `piece_range` ensures the last piece is short and `start + len ≡ total` — the off-by-one a weak contract happily allows (Review Focus 1 + 2).
+- [ ] **Step 1: write `specs.coverage`** — this spec, not the code, defines "piece complete". **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [ ] **Step 2: contracts.** `blocks_of` ensures `specs.coverage (blocks_of …) size` and every `length ≤ block`. `piece_range` ensures the last piece is short and `start + len ≡ total` — the off-by-one a weak contract happily allows (Review Focus 1 + 2). **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 3: `mark_done`** ensures either unchanged-and-`false` or gained-exactly-that-block-and-`true`, never both.
-- [ ] **Step 4: invariants + goals.** `blocks_of`'s block-offset loop needs `loop-b-…-measure`. Put shared ceiling-division lemmas in `rattle/crates/ntx_bits/lemmas/Arith.antt` with `pub mod Arith` in `ntx_bits/proofs/Lib.antt`, imported as `from Rattle.ntx_bits.crate.lemmas.Arith use …`, and reuse them from Task 9.
+- [ ] **Step 4: invariants + goals.** `blocks_of`'s block-offset loop needs `loop-b-…-measure`. Put shared ceiling-division lemmas in `rattle/crates/ntx_bits/lemmas/Arith.antt` with `pub mod Arith` in `ntx_bits/proofs/Lib.antt`, imported as `from Rattle.ntx_bits.crate.lemmas.Arith use …`, and reuse them from Task 9. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 5: tests** from `test/t_session_bitfield.c`, `t_session_piece_guard.c`, `t_session_endgame.c`, `t_session_endgame_dup.c`: last piece short by 1, `piece_length` exact multiple and non-multiple of 16 KiB, `num_pieces` not a multiple of 8, duplicate `mark_done`, a request past the piece end, `cap = 0`, `total = 0`.
 - [ ] **Step 6: sabotage** — let the last piece claim a full `piece_length`; allow overlapping requests yet report complete. Both must fail.
 - [ ] **Step 7: Commit** `feat(rattle): proved piece and block bookkeeping`
@@ -509,6 +607,12 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 ---
 
 ### Task 16: Phase 1 gate
+
+> **Read before writing any AnTT text in this task:** load the **`antt`** skill *and* the `rattle` skill, and
+> read `antt`'s tables first -- `Definitions are shut`, `Which tactic`, `Habits to drop`, `Common errors`,
+> `Two kinds of ℕ`, `At a limit` -- because Lean/Agda habits give wrong text here. At **every open goal** read
+> the **first sentence of the refusal** before adding one more item to a `grind` list; it usually names the fix
+> (a `use` line, an `unfolding` line, a missing clause, a smaller call). Full rule: Global Constraints.
 
 **Files:**
 - Create: `rattle/README.md` (how to prove, how to add a crate, the axiom rule, the sabotage rule)
@@ -518,9 +622,9 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 - Consumes: every crate above.
 - Produces: the state file phases 2–4 are planned from.
 
-- [ ] **Step 1:** `make -C rattle prove` exit 0, `make -C rattle katest` exit 0, `make -C rattle size` writes a baseline. Confirm no proof escape hatches: `grep -rn "proved *= *False\|unproved_tests\|axioms" rattle/crates` must print nothing.
+- [ ] **Step 1:** `make -C rattle prove` exit 0, `make -C rattle katest` exit 0, `make -C rattle size` writes a baseline. Confirm no proof escape hatches: `grep -rn "proved *= *False\|unproved_tests\|axioms" rattle/crates` must print nothing. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 2:** `make -C rattle sabotage` over every crate with its recorded mutants. Any mutant that still builds is a finding — strengthen before continuing.
-- [ ] **Step 3:** write `PROGRESS.md` — per crate: `src/` lines, cold/warm proof seconds, goals answered, lemmas added, BEP citations. This is the input to the phase-2 plan.
+- [ ] **Step 3:** write `PROGRESS.md` — per crate: `src/` lines, cold/warm proof seconds, goals answered, lemmas added, BEP citations. This is the input to the phase-2 plan. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
 - [ ] **Step 4:** differential test. Add `gen_vectors.py difftest`; run both decoders over `test/vectors/bencode/**` plus a corpus seeded from `test/fuzz/`; report disagreements, naming which side was wrong and why before anything is changed.
 - [ ] **Step 5: Commit** `docs(rattle): phase 1 gate — proved pure codec suite`
 
