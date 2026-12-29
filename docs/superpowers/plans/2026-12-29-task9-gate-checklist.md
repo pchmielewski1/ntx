@@ -190,3 +190,32 @@ Drafted at `/tmp/opencode/ntx/commit-msg-task9.txt`, coordinates verified agains
 check any factual claim in it against the file before `git commit -F`). Its first sentence asserts
 "checks clean on both targets", which is **not true yet**: do not use this file until the gate prints
 `found 0 errors` on both targets, or the message becomes a false claim in history.
+
+## Resume point (2026-12-29 19:15, after the stop-and-push)
+
+Pushed to `feat/rattle-rewrite`: `b7fcf1e` (spec correction), `9d49a00` (`gate_stats`), `ab12d37`
+(merkle 11 → 7 rows), `d082bda` (plan rules + this checklist + the chronicle, which was gitignored and
+untracked -- `.gitignore:61`).
+
+Task 9 is **not** done: `//crates/ntx_torrent_meta:ntx_torrent_meta.dev` reported `found 10 errors`
+(`tm-dev-FE.log`), of which `gate_stats` counts **2 open obligations** (`all_files-of-acceptable-table`,
+`validate-returns-clause-shape`) and 8 text defects. Three agents are dispatched under the `antt` +
+`rattle` skills (the plan now requires both at every task):
+
+| who | role | scope | build? |
+|---|---|---|---|
+| A `ses_d3cfc11d9ffeguH6keLfxB6u2J` | **writer** | `proofs/Lib.antt` lines 5010-5600, the seven text defects | the only builder |
+| B `ses_d3cfafe05ffeeZ6fEk7ph4WqoJ` | analyst | instrument `all_files-of-acceptable-table` -> `/tmp/opencode/ntx/prop/B-instrument.md` | no |
+| C `ses_d3cf9bd5cffed1xtsE7NjNWgkv` | analyst | closer `validate-returns-clause-shape` -> `/tmp/opencode/ntx/prop/C-closer.md`, audits `applyCloser.py` | no |
+
+Single-writer invariant: only A writes `proofs/Lib.antt`; B and C deliver patches, **I** splice them,
+in order (A's region first, then the instrument, then the closer), one build per change. `applyCloser.py`
+is staged, guarded, and read-only-verified; it must not be applied before the instrument is green.
+
+Standing numbers to re-measure, never to trust: torrent_meta 10 blocks / 2 rows, merkle 7 rows
+(`mk-dev-DT.log`, all open obligations, `poison: none`), hash_msg 0 blocks (log postdates the file),
+btmsg unknown (its last verdict log predates three hours of edits -- build it before quoting a number).
+
+The exit condition is unchanged: `found 0 errors` on both targets, then `make test CRATE=ntx_torrent_meta`,
+`gen_vectors.py torrent --check`, `gate.sh`, `gate_stats` clean on the FINAL log, three sabotage mutants,
+then commit and tick Task 9.
