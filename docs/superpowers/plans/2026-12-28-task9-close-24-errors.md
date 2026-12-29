@@ -464,6 +464,44 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 21. **An anchor is matched, never transcribed: reading a file out of a terminal strips its leading spaces, so "measured indentation" is a fiction.** C lost three builds' worth of guard refusals — the guard's `assert text.count(old) == 1` failing on an anchor typed from terminal output — and named the cause exactly. The fix is mechanical and belongs in every edit script in this campaign: match the anchor with a whitespace-insensitive pattern, capture the indentation group from the match, and reuse that group when inserting (`re.search(r"^([ \t]*)grind \(known,[ \t]*\n([ \t]*)np_eq,[ \t]*\n", text, re.M)`, then assert the captured group is what the row uses before writing). Applied to `applyCloser.py` here, since it is the one edit whose failure would be most expensive: its `unfolding` and closer-head anchors are now patterns whose indentation group feeds the inserted text, so a mismatch can only mean a wrong *name*, never a wrong space. Verified read-only: two dry runs, `md5sum` identical, `balance [0, 0, 0]`, the stripped region still has zero banned tokens and the closer's opening line still occurs exactly once.
 
+23. **A citation to a line in the file another agent is editing is stale before it is read.** My staged closer
+comment cited `proofs/Lib.antt:5558, "acceptable info whole ≡ true"` -- the instrument's own antecedent. The
+writer was moving lines in that region as I typed, so the number was already wrong, and `cite_check` would have
+called it `bad` (or, quoting nothing, pushed the crate over its 301 ceiling). Rule: cite the **definition** at a
+coordinate that cannot move (`specs/Lib.antt:1056, "abbrev pub acceptable : Value → Value → Bool"`), and refer to
+a row in the file being edited **by name, unnumbered**. My own applier verifies cites only against `specs/` and
+`src/` -- that is now a feature, not a gap: a verified coordinate must be a stable one.
+
+24. **Read an argument's required type off the callee's signature and match it textually -- before citing
+anything into that slot.** My closer passed `known.acceptable.ensures.value` as `all_files-of-acceptable-table`'s
+third argument, which is written (proofs/Lib.antt:5558, "acceptable info whole ≡ true") and defined at
+specs/Lib.antt:1056. The contract's content is
+(src/lib.rt:1413, "ensures { result ≡ specs.acceptable info.now whole.now }")
+-- an equation about a *call's result*, not the predicate at the arguments. That is an implication cited with its
+antecedent undischarged: an elaboration error, which voids the file and takes the instrument row's measurement
+down with it, so a whole crate reads "fewer errors" while a row silently stopped measuring. The repair is to
+*derive* the equation from the code's own guard (src/lib.rt:1561, "if !acceptable(info, whole) {") plus `eq`
+(`result ≡ Some m`) as a named `let ok`, and cite `ok` at both instances. The guard that now enforces it does not
+hard-code the sentence: it reads the antecedent out of the signature and instantiates the two binders, so the
+build cannot pass a closer whose third argument is merely *nearby*. Proven able to say no: assigning a call record
+in that slot prints `FAIL antecedent stated once, in the callee's own shape`, `rc=1`.
+
+25. **Whole-file bracket balance is a pre-write gate, and it is the only check that can see a neighbour's
+half-finished edit.** Before splicing, my applier computes the balance over comment-stripped code; the file as it
+stood reported `[0, -2, 0]` with the first negative at `:5501` -- two `[` had been dropped mid-repair while four
+closers stayed. Splicing a two-hundred-line proof edit onto that would have produced a parse abort whose block
+count is *lower*, which this campaign has already mistaken for progress twice. Two siblings of that bug, both
+caught only by printing the would-be row: **a dropped line is invisible to bracket counting** (my applier deleted
+`elim di` and still balanced perfectly -- the guard is now `row.count("elim di") == 1`, by name), and **an analyst's
+patch written at column 0 is a layout hazard** in a checker that had already refused this file for clause
+position, so indentation is captured from the file by regex and never transcribed from a terminal.
+
+26. **Give concurrent agents *disjoint* regions, and treat any overlap as a bug in the dispatch, not in the
+worker.** I assigned the writer lines 5010-5600 and planned to splice the instrument row at 5544-5574 myself: the
+two ranges overlap, so every measurement I took of that row was of a moving target, and my dry runs were
+distinguishing nothing. Symptom to look for: a file's md5 changing underneath a read-only analysis, or two
+verdicts about the same row that cannot both have been true.
+
 22. **A citation must sit whole on one line, and a guard that inspects zero items is a blind guard wearing a green light.** Two defects in the same eight lines of a staged edit, both caught only after the guard was proved able to say no. (a) The crate sits *exactly* at its 301-unverified ceiling, so a cite that mis-quotes is `bad` and a cite that quotes nothing exceeds the ceiling — either fails the gate. My inserted comment wrapped its quote across a line break (`"opt_files_eqb (Some xs)` / `-- (Some fm) ="`), which is precisely the shape the checker cannot read, and its coordinate was wrong besides (`src/lib.rt:1559` is `ensures none { result ≡ None → … }`; the accepting clause is `:1556, "(m : types.TorrentMeta) → result ≡ Some m →"`). So: one citation per line, in the file's own `(path:N, "quote")` form, never reflowed. (b) My new guard for that found **zero** citations, because it required `(path:` while the text used a backtick, and its "negative test" passed — a check over an empty set is indistinguishable from a check that passed. The calibration that matters is therefore three-valued: it must accept the real thing, refuse a broken thing, **and report how many items it inspected** (`cites inspected in the inserted text: 2`). Verified that way here: positive `rc=0`, both stale coordinates refused by name, and the refusal names the line it found (`specs/Lib.antt:1135` is `opt_files_eqb None None = true`, which is also what confirms 1136 is the right clause).
 
 And a reading rule that cost a wrong claim before it cost a build: **a model that assigns a value contradicting a cited hypothesis about an opaque native is not a counterexample.** `piece_len = 81920` beside `ba : bit_and piece_len (piece_len − 1) ≡ 0` is native opacity (`bit_and` never evaluated, so the hypothesis constrains nothing), not falsity — contrast the `all_files` case above, where the falsity was pinned by `refl` over *ground* terms. The discriminator is whether the term in question can reduce at all: closed numeral under an opaque native means model, ground term under a `Bool`-returning `abbrev` means measurement.
