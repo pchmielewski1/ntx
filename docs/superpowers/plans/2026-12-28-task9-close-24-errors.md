@@ -1528,3 +1528,13 @@ so themselves (`UNRECOGNIZED KIND`, `proof declarations that failed: 0` beside `
 0-of-2 obligations warning "reads as progress and is not"); (3) the fix is a TERM, not a list — write the
 instance with its arguments and its side-proof (membership via the transparent cons clause), do not add the
 bare name to a longer list and hope.
+
+**A cited proved lemma that never fires is measurable: grep the model for the CONCLUSION vocabulary — zero
+hits is zero instances taken.** L36: R2 proves `np_files rows ps ≡ zero`, R1 proves the per-row `root_of`
+fact, t1 lists both by name — and the whole log greps `np_files|root_of|has_root|tree_ok` = 0 hits. One used
+instance would have grounded the vocabulary. This separates three states the counters cannot: proved-and-listed,
+proved-and-USED, and (the failure mode) proved-listed-never-taken: the missing thing is the BRIDGE from the
+caller's hypotheses to the lemma's premises, not the lemma. Price the bridge as the next declaration; do not
+re-list, re-split, or suspect the proved base. Pair it with the elaboration test for citation health: a
+resource-limit refusal AFTER a named-in-list citation with `failed local lets: 0` means the citation
+elaborated — `poison: none` is then a real none, unlike the never-elaborated flavor.
