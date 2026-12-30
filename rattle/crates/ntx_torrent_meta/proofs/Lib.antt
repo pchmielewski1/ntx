@@ -6220,7 +6220,23 @@ mutual
      | inr eh ↦
          let di = Bool-decide (is_dict v) in
          elim di
-           [ inl e ↦ grind (h, eh, e, ht, walk_child, has_empty_key, is_dict, tree_child_ok, dir_ok, all_files)
+           [ inl e ↦ grind (h, eh, e, ht, hp, hpen, walk_child, walk, has_empty_key, is_dict, tree_child_ok, dir_ok,
+                  all_files,
+                  -- A dictionary is the one arm whose files no definition can answer: `tree_child_ok` and
+                  -- `dir_ok` say the SUBTREE is well-formed, never that the files the walk EMITS have clean
+                  -- path components and `u64` lengths. What pays for those is `walk-all_files` at the fuel the
+                  -- walk itself runs at: a value with no key to emit is
+                  -- `cond (is_dict v) (walk fuel (Some v) prefix) None` (specs/Lib.antt) -- one fuel below this
+                  -- clause's own, which is why the citation cannot sit over the rows at `fuel`. `ht` hands its
+                  -- first premise verbatim: at `eh` and `e`, `tree_child_ok (suc fuel) v` IS `dir_ok fuel v`
+                  -- (specs/Lib.antt, "tree_child_ok (suc fuel) v = cond (has_empty_key v) (leaf_ok v) (cond (is_dict v) (dir_ok fuel v) false)"),
+                  -- and `dir_ok` asks `is_dict` of its own accord. `hp` and `hpen` pass through, never re-asked
+                  -- of this prefix; the sum read rides on `h` plus the walk equation the same unfolding gives.
+                  -- At `fuel` = `zero` the same `dir_ok` answers `false` (specs/Lib.antt,
+                  -- "dir_ok zero _ = false") and the arm closes by contradiction instead.
+                  walk-all_files fuel (Some v) prefix acc
+                    (grind (ht, eh, e, tree_child_ok, dir_ok, is_dict)) hp hpen
+                    (grind (h, walk_child, walk, is_dict)))
            | inr _ ↦ grind (h, eh, ht, hp, walk_child, has_empty_key, is_dict, tree_child_ok, dir_ok,
                walk-all_files fuel (Some v) prefix acc (grind (ht, eh)) hp
                  (grind (h, walk_child, is_dict))) ] ]
