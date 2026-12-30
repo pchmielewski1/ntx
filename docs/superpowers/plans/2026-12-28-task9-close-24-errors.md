@@ -476,6 +476,47 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 04:45-05:20: two readings of mine were wrong, and an analyst caught both for zero builds
+
+**I told the writer the suspect was the hypothesis `wf ≤ vf` and that its model showed real values. Both were wrong.**
+E3 settled it read-only: the clause at `:5916` matches its first argument against `suc wf`, so `hle` already elaborates to
+`suc wf ≤ vf` — proof, `:5940` passes `hle` **bare** where `suc wf ≤ vf` is required and `:5937` derives `wf ≤ vf` from it
+by `omega`, both elaborated, so `vf = wf` is unreachable and the arm holds a fuel of slack. My "fix" would have been
+actively harmful: `suc wf ≤ vf` kills `rows_go-all_files-le zero zero …` (true, used at `:5884`/`:5911` via `(omega)`) and
+every diagonal instance `tree-files-all_files` consumes.
+
+**Device 45: grind's `field-0` and `x36 ∷ x37` are not values — they are its own unknowns.** `field-0` means "field 0 of a
+value" (`grind/read.rs:46`, `:289-302`), `xNN` is a fresh unknown, and in that refusal `vf` was not even printed. All three
+"did not look into" terms are atoms and the first **is the goal**, which grind admitted and assigned `false`. My rattle
+rule has two cases — impossible values mean a missing fact, real values mean a weak hypothesis — and this is a third:
+**uninterpreted means "I stopped", and it indicts neither the hypothesis nor the claim.** Reading `field-0` as a real value
+is how a search artifact becomes a fabricated spec bug.
+
+**Device 46: a hypothesis-tightening is not a fix until it is tested against the base and diagonal instances.** I proposed
+tightening `wf ≤ vf` to `suc wf ≤ vf` on the strength of the deepest case alone. The analyst killed it in one sentence by
+looking at the bottom of the induction instead of the top. From now on: before a tightening is authorised, name the
+`zero`/diagonal call sites that pass that hypothesis today and check they still elaborate.
+
+**Vacuity answered in the good direction** — `dir_ok zero _ = false` unconditionally (`specs:534`), `child_ok_zero`
+refuses a non-leaf dict, and `every_child_ok`/`every_row_ok` conjoin `key_ok k` with the child's answer, so a rejected row
+cannot be skipped and fuel spent on siblings cannot mask it; the only vacuous `true` is over `[]`, aligned with
+`rows_go _ [] _ = Some []`. No lower bound on `vf` needed. `V(1) = 2` confirmed; `W_rows(1) = 3` is unpinned and consumed.
+
+**Correction to my own standing note about the `*-all_files` family.** I had recorded it as dead weight, "no `src/` file
+imports `all_files`". That is true of the **lemma** and false of the **definition**, and the difference decides deletion:
+`all_files` sits inside the contract `valid_meta` (`specs:1274`) and `src/lib.rt:1557` demands `specs.valid_meta m`, so the
+definition is load-bearing; but `tree-files-all_files` (`:6206`) is cited **only by its own recursion** at `:6232` and no
+obligation asks for it. A false claim nobody consumes can be deleted with its refusals quoted; a contract sentence never can.
+
+**And the family has an unfundable sentence in it, predicted before it printed.** `tree-files-all_files:6216` will demand
+`not (nilp []) ≡ true` — `false ≡ true` (`nilp [] = true`, `specs:199-201`) — because `all_files (f ∷ rest)` asks
+`components_ok (spec_path f)` and we already own the `refl` that `components_ok [] = false`. So the top row claims every
+walked file has a **non-empty** path, and the empty case refutes it as written. The authorised move is to **restate** it
+with the hypothesis the contract already makes (`not (nilp …) ≡ true`, `specs:1272`), not to delete and hope; two refusals
+in the same shape and the family goes, refusals quoted, as the exit we took for `tree_child_ok-pred`. First probe: the
+missing `all_files` append law — every other Bool fold in this crate has one (`:604`, `:1521`, `:5355`, `:383`, `:507`,
+`:276`, `:282`, `:500`) and `all_files` does not, which is precisely the shape of the stuck term.
+
 ## 04:00-04:45: the row moved out of the blame list, and what an `only` list really costs
 
 **`rows_go-all_files` is no longer blamed.** Six builds (L1-L6) bought: four private `refl`s pinning the margin
