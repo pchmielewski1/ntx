@@ -1963,11 +1963,46 @@ file_piece_layer-loop-k-preserved known =
   -- at the level, `next_pow2` being its own power of two), so the instance and those two facts go in
   -- the same call -- as a `let` of its own this instance stopped at the 4000000-step limit, searching
   -- for a bound nothing else in its reach mentioned (`bm15/` of `mk-dev-AP.log`).
+  -- The refusal named its own budget -- "stopped at its own limit of 4000000 steps (`steps n` at the
+  -- end of a call of `grind` sets it, up to 12800000)" -- which is the raisable kind, so this call is
+  -- given the headroom it asked for instead of a cut. The facts are the ones the bound is made of: the
+  -- step's own test, the invariant's `k ≤ np`, the padding's length and the exponent's `1 ≤ 2 ^ e`.
+  -- The step's bound is not the invariant's: `loop-k-test` gives `loop-k.k < np` and the invariant
+  -- gives `k ≤ np` and `k ≤ length lev` (proofs/Invariants.antt:214, "loop-k = λ now. now.out ≡ take now.k now.lev × now.k ≤ now.np × now.k ≤ length now.lev"),
+  -- so what is missing to put the pushed slot inside the level is the count's own bound, which is
+  -- the piece's byte count against the level's padded length -- the fact the row's own comment
+  -- names (`length-pad_pow2` at the level, the level's `next_pow2` power). Stated here rather than
+  -- left inside the call, which is what the refusal asks for as "a lemma of its own".
+ -- three names, each for the conclusion that lets it fire at this goal:
+ -- `known.loop-i.invariant.0` (proofs/Invariants.antt:212, "now.lev ≡ fold_levels now.i (pad_pow2 (block_leaves now.data.now))") rewrites the goal's own
+ -- `length known.loop-i.lev` into `length (fold_levels loop-i.i (pad_pow2 (block_leaves data)))`;
+ -- `length-fold_levels` (proofs/Lib.antt:319, "length (fold_levels e ls) ≡ length ls / pow2 e") is the only declaration whose left side is
+ -- that term, so the only reader of the equation, its right side a division which is why the
+ -- `pow2` instances stay; and `length-pad_pow2` at the leaves (proofs/Lib.antt:334, "length (pad_pow2 ls) ≡ next_pow2 (length ls)")
+ -- turns what is left into `next_pow2 (length (block_leaves …))`, which the `ceil_div`/`log2-e`
+ -- equations above tie to `known.ceil_div-np.result`.
+  let np_le : known.ceil_div-np.result ≤ length known.loop-i.lev =
+    grind only (known.slots.is, known.ceil_div-np.ensures.value, known.ceil_div.ensures.value,
+      known.len-2.ensures.value, known.log2-e.ensures.value, known.next_pow2.ensures.value,
+      known.pow2.ensures.value, length-pad_pow2 known.loop-i.lev,
+      is_pow2-next_pow2 (length known.loop-i.lev), pow2-ge-one (layer_L known.args.piece_len),
+ known.loop-i.invariant.0,
+ length-fold_levels known.loop-i.i (pad_pow2 (block_leaves known.args.data.now)),
+ length-pad_pow2 (block_leaves known.args.data.now),
+      lengths, with_powers) steps 12800000 in
   let lt : known.k.result - 1 < length known.loop-i.lev =
-    grind (known, known.loop-k.invariant, known.loop-k-test.is,
-      length-pad_pow2 known.loop-i.lev, is_pow2-next_pow2 (length known.loop-i.lev),
+    -- DU kept the refusal this call has always given, now at the ceiling itself: "stopped at its own
+    -- limit of 12800000 steps". No headroom is left to ask for, so the width goes: the whole `known`
+    -- record is out and the bound's two ingredients stay -- the step counter's own equation and the
+    -- invariant's third conjunct, which is what puts `k` inside the level at all. The `ℕ` rules are
+    -- named because `only` does not read the file's default ruleset, and a bare `only` list without
+    -- them refuses on arithmetic a greedy call got for free.
+    grind only (known.k.is, np_le, known.loop-k.invariant.1, known.loop-k.invariant.2, known.loop-k-test.is, known.slots.is,
+      known.ceil_div-np.ensures.value, length-pad_pow2 known.loop-i.lev,
+      is_pow2-next_pow2 (length known.loop-i.lev),
       le-next_pow2 (length known.loop-i.lev), pow2-ge-one (log2 (length known.loop-i.lev)),
-      lengths, with_powers) in
+      pow2-ge-one (layer_L known.args.piece_len), lengths, with_powers, with_lists, le_refl,
+      le_trans, lt_of_le_of_lt, lt_irrefl, le_total) steps 12800000 in
   -- The invariant is three conjuncts (proofs/Invariants.antt:214,
   -- "loop-k = λ now. now.out ≡ take now.k now.lev × now.k ≤ now.np × now.k ≤ length now.lev") and
   -- `grind` took its step limit carrying all three at once (`bm33/` of `mk-dev-BJ.log`), so the list
@@ -1975,11 +2010,11 @@ file_piece_layer-loop-k-preserved known =
   -- the push, `at`'s contract and the padding's length in reach. `known.borrow-push`'s one field is
   -- `new` (`bm32/` of `mk-dev-BI.log` printed it), which is the buffer after the push.
   let step : known.borrow-push.new ≡ take known.k.result known.loop-i.lev =
-    grind (known.loop-k.invariant, known.loop-k-test.is, known.at.ensures.value,
+    grind (known.loop-k.invariant.1, known.loop-k.invariant.2, known.loop-k-test.is, known.at.ensures.value,
       known.borrow-push, lt, take-suc-get_or known.loop-i.lev (known.k.result - 1) lt,
       take-suc known.loop-i.lev (known.k.result - 1) zeros32,
       length-pad_pow2 known.loop-i.lev, lengths, with_lists) in
-  grind (known,
+    grind (known, known.k.is, known.push.ensures.value,
     step,
     known.at.ensures.value,
     known.pad_pow2-lev.ensures.value,
@@ -2027,10 +2062,25 @@ file_piece_layer-returns-clause-some known l heq =
   let qe : pow2 (log2 (known.args.piece_len / LEAF)) ≡ known.args.piece_len / LEAF =
     pow2-log2-of-is_pow2 (known.args.piece_len / LEAF)
       (is_pow2-div-LEAF known.args.piece_len ok) in
-  grind (known, heq, ok, e, qe, known.loop-i.invariant, known.loop-k.invariant,
+  -- Same refusal, same raisable budget: "stopped at its own limit of 4000000 steps (`steps n` at the
+  -- end of a call of `grind` sets it, up to 12800000)". The width here is the three clauses' worth of
+  -- branch records, so the budget goes up rather than the fact set being cut blind.
+  -- DU measured the raised budget and it bought nothing: 4000000 became 12800000 and the call still
+  -- stopped at the ceiling the refusal names, so what carries the goal is the whole `known` record,
+  -- not the steps. It comes out. What the three clauses are made of stays by name: the two loop
+  -- invariants read at their exits with the tests that ended them, the branch's own cap and slot
+  -- guards, the four counts with their contract equations, and the padding's length family. The `ℕ`
+  -- and list rules the greedy call got from the default ruleset are cited, because `only` does not
+  -- read that ruleset.
+  grind only (heq, ok, e, qe, known.loop-i.invariant.0, known.loop-i.invariant.1, known.loop-i-test.is,
+    known.loop-k.invariant.1, known.loop-k.invariant.2, known.loop-k-test.is, known.ceil_div-np.ensures.value,
+    known.ceil_div.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value,
+    known.slots.is, known.if-np-slots.is, known.if-np-cap.is, known.new-out.ensures.value,
+    known.next_pow2.ensures.value, known.pow2.ensures.value, known.log2-e.ensures.value,
     bit-and-n-n-1-nonzero known.args.piece_len, pow2-ge-one (layer_L known.args.piece_len),
     length-pad_pow2 known.loop-i.lev, is_pow2-next_pow2 (length known.loop-i.lev),
-    lengths, with_powers)
+    take_of_length-le, length-fold_levels, length-piece_level, block_leaves-length-of)
+    steps 12800000
 -- The three refusals of `ntx_merkle_verify_piece_layer` and its comparison, clause by clause against
 -- `specs.verify_piece_ok` (:106's `memcmp` being the last of them).
 pub verify_piece_layer-returns-then-target-ceil_div-clause-exact {𝓁} :
@@ -2059,7 +2109,7 @@ verify_piece_layer-returns-then-target-ceil_div-clause-exact known =
     next_pow2-le_pow2 (ceil_div (length known.args.piece_data.now) LEAF),
     le-next_pow2 (ceil_div (length known.args.piece_data.now) LEAF), with_powers)
 pub verify_piece_layer-returns-clause-exact {𝓁} : verify_piece_layer-returns-clause-exact-goal {𝓁}
-unfolding RattleSpecs.ThisTarget.usize_bits layer_L blocks_per_piece pow2 log2 next_pow2 pad_pow2 pad_to verify_piece_ok piece_root_of piece_level block_leaves piece_len_ok is_pow2 replicate zip_with
+unfolding RattleSpecs.ThisTarget.usize_bits layer_L blocks_per_piece pow2 log2 next_pow2 pad_pow2 pad_to verify_piece_ok piece_root_of piece_level block_leaves piece_len_ok is_pow2 replicate zip_with hash_eq
 verify_piece_layer-returns-clause-exact known =
   -- The guard, read off the branch (`bm11/` of `mk-dev-AK.log` left `bit_and piece_len (piece_len - 1)`
   -- unexamined: its model answered `is_pow2 piece_len` = true at `piece_len` = 16385). `is_pow2` is the
@@ -2091,8 +2141,29 @@ verify_piece_layer-returns-clause-exact known =
   -- of splits in one case, past which no list or tree is split" (`bm44/` of `mk-dev-BU.log`) and
   -- never prints the goal, so the field list is the only way to learn which of the branch's records
   -- can be cited at all.
-  grind (known, ok, ip, pe, ge, e, qe, log2-pow2, log2-bounds (length known.args.layer.now),
-    lengths, known.hash_eq.ensures.value)
+  -- The refusal named a case-split wall and no budget -- "stopped at its own limit of splits in one
+  -- case, past which no list or tree is split" -- and `At limit` says no flag moves that one. So the
+  -- call gets less, as its own first sentence asks: `only` over the six facts about this piece
+  -- length, the padding's length family and the answer's own `hash_eq` contract, and no whole
+  -- `known` record. Its fields come back by name once the goal says which one the model needed.
+  -- DU's `only` cut paid for itself: the refusal printed its model and named the three terms it had
+  -- not looked into -- `bit_and known.args.piece_len (known.args.piece_len - 1)`, the layer's length
+  -- and the piece's byte count -- asking for a lemma about them. Those three are two counts and the
+  -- mask test, so the records that carry them come in by name: `len` with the branch test that put the
+  -- index inside the layer, `len-2` and `ceil_div` for the byte count, `piece_len_ok` and `is_pow2`
+  -- (closed above as `ok` and `ip`) for the mask, `pow2-target` and `log2-e` for the exponent the
+  -- guard reads. The answer's own identity is the four calls the branch makes, each at its contract
+  -- equation: the subtree hash, the stored slot read by `at`, the two slice borrows and `hash_eq`.
+  -- The `ℕ` rules are named because `only` does not read the file's default ruleset.
+  grind only (ok, ip, pe, ge, e, qe, known.piece_len_ok.ensures.value,
+    known.if-not-piece_len_ok.is, known.len.ensures.value, known.if-len-piece_index.is,
+    known.log2-e.ensures.value, known.pow2-target.ensures.value, known.len-2.ensures.value,
+    known.ceil_div.ensures.value, known.if-target-ceil_div.is, known.requires,
+    known.piece_level_root-root.ensures.value, known.at-stored.ensures.value,
+    known.as_slice.ensures.value, known.as_slice-2.ensures.value, known.hash_eq.ensures.value,
+    log2-bounds (known.args.piece_len / LEAF), log2-le_of_lt-pow2 (known.args.piece_len / LEAF) 33,
+    pow2-mono, pow2-ge-one (layer_L known.args.piece_len), pow2-ge-one 32, log2-pow2,
+    lengths, with_powers, with_lists, le_refl, le_trans, lt_of_le_of_lt, le_total)
 -- `root_from_layer`'s `file_len == 0` arm is not an obligation: the clause that named it now says the
 -- guard comes first (`ensures empty` in `src/lib.rt`, matching src/core/ntx_merkle.c:115, "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;" before src/core/ntx_merkle.c:117, "if (file_len == 0) {"), and
 -- the checker asks for nothing under it.
@@ -2489,7 +2560,44 @@ verify-loop-j-preserved known =
   -- loop's own counter -- `grind` had looked at none of them (`bm17/` of `mk-dev-AR.log`).
   -- `verify`'s record names the two `drop`s and the `at` that read the level on the way to the
   -- fold, and the `next_pow2`/`log2`/`len` calls that fixed `steps` (`bm27/` of `mk-dev-BD.log`).
-  grind (known,
+  -- DU refused the greedy form at "its own limit of depth of case split (each constructor and each
+  -- binder around counts)", which is the unraisable kind, so the call reads less: the whole `known`
+  -- record is out and the frame's own records come in by name instead. The step's two new counters
+  -- (`j`, `ix`) and the fold it just took (`as_slice-4`, `fold_level-padded`) are what the goal names,
+  -- and the turn that made the fold keep going (`if-not-hash_eq`) is the branch's one fact about the
+  -- comparison. The `ℕ` rules are cited because `only` does not read the file's default ruleset.
+  -- The fuel conjunct is the one ask on numbers that no record states outright, and the number
+  -- budget went there.
+  -- The obligation is `verify.loop-j` at the step's substitutions -- the checker printed them for
+  -- this very row (`verdict1.log:740`, "padded = fold_level-padded.result; ix = ix.result; j =
+  -- j.result; padded-initial = pad_pow2-padded.result") -- so its third conjunct reads
+  -- `j.result ≤ log2-steps.result`. Two records are that fact and neither is a `ℕ` law: the
+  -- counter's own equation (`j.is`, "is : j.result ≡ loop-j.j + 1") and the test that let the
+  -- step run at all (`loop-j-test.is`). Stated here, the call is handed the bound instead of
+  -- searching for it, and the four `ℕ` laws and three bare `∀` length lemmas it was reading
+  -- instead come out of the list -- inert as `∀`, and cost as instances.
+  let jl : known.j.result ≤ known.log2-steps.result =
+    grind only (known.j.is, known.loop-j-test.is) in
+  grind only (
+    jl,
+    known.ix.is,
+    known.j.is,
+    known.as_slice-4.ensures.value,
+    known.deref.ensures.value,
+    known.mate_index.ensures.value,
+    known.as_slice-2.ensures.value,
+    known.as_slice-3.ensures.value,
+    known.element-proof.is,
+    known.hash_eq.ensures.value,
+    known.if-not-hash_eq.is,
+    known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.2,
+    known.loop-j.invariant.3, known.loop-j-test.is, known.loop-i.invariant.0,
+    known.loop-i.invariant.1, div-pow2-halve known.args.index known.loop-j.j,
+    known.loop-i-test.is,
+    known.if-n.is,
+    known.if-n-eq0.is,
+    known.if-len-index.is,
+    known.if-len-steps.is,
     known.pad_pow2-padded.ensures.value,
     length-pad_pow2 known.args.leaves.now,
     length-pad_pow2 known.pad_pow2-padded.result,
@@ -2529,7 +2637,7 @@ verify-loop-j-preserved known =
     fold_levels-zero known.pad_pow2-padded.result,
     halves-fold_levels known.j.result (pad_pow2 known.pad_pow2-padded.result),
     get_or-fold_levels-head known.j.result (pad_pow2 known.pad_pow2-padded.result),
-    known.loop-j.invariant,
+    known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3,
     known.fold_level-padded.ensures.value,
     fold_levels-zero (pad_pow2 known.pad_pow2-padded.result),
     known.next_pow2.ensures.value,
@@ -2537,10 +2645,10 @@ verify-loop-j-preserved known =
     known.len.ensures.value,
     known.len-2.ensures.value,
     known.len-n.ensures.value,
-    known.at-mate.ensures.value)
+    known.at-mate.ensures.value) steps 12800000
 pub verify-returns-then-not-hash_eq-clause-exact {𝓁} :
     verify-returns-then-not-hash_eq-clause-exact-goal {𝓁}
-unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 replicate zip_with
+unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 replicate zip_with hash_eq path_at verify_ok path_ok_go fold_levels halves
 verify-returns-then-not-hash_eq-clause-exact known =
   -- The padding's length was free in `grind`'s model (`length known.pad_pow2-padded.result` = 3,
   -- `bm07/verify-returns-clause-sound.txt`): the row cited `length-pad_pow2` and `tree_of-root_go`
@@ -2551,58 +2659,57 @@ verify-returns-then-not-hash_eq-clause-exact known =
   -- The fold from the padding to the level the loop ends on was not in reach: the model put
   -- `known.loop-i.level` at [] beside `length (pad_pow2 …)` = 1 (`bm17/` of `mk-dev-AR.log`).
   -- The loop's own invariant, and `fold_levels` at the two exponents the row reads.
-  grind (known,
-    known.pad_pow2-padded.ensures.value,
+  -- DU refused this call at the split wall -- "stopped at its own limit of splits in one case, past
+  -- which no list or tree is split" -- and its first sentence asks for the parts as lemmas of their
+  -- own. The part is the walk: the branch reached its `return false` because the sibling the level
+  -- really holds at turn `j` is not `proof[j]`, and `path_ok_go-nth` is the one lemma that reads a
+  -- passing walk slot by slot, so read at the loop's own turn it refuses a walk that passed. `hn`
+  -- states that disagreement at the level the invariant names, `pg` the walk it rules out; the call
+  -- left over decides `verify_ok`'s cond from the branch's guards and those two, with no whole
+  -- `known` record. The padding's length family goes with `hn`, whose level is
+  -- `fold_levels j (pad_pow2 leaves)`.
+  let hn : hash_eq (get_or (fold_levels known.loop-j.j (pad_pow2 known.args.leaves.now))
+        (mate_of (known.args.index / pow2 known.loop-j.j)) zeros32)
+        (get_or known.args.proof.now known.loop-j.j zeros32) ≡ false =
+    grind only (known.hash_eq.ensures.value, known.as_slice-2.ensures.value,
+      known.as_slice-3.ensures.value, known.at-mate.ensures.value, known.element-proof.is,
+      known.deref.ensures.value, known.mate_index.ensures.value, known.if-not-hash_eq.is,
+      known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3, known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
+      known.loop-i-test.is, known.len-n.ensures.value,
+      pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+      pad_pow2-idem known.args.leaves.now, length-pad_pow2 known.args.leaves.now,
+      hash_eq-of-get_or, hash_eq-of-diff, get_or-ext, elements, with_elements,
+      lengths, with_powers, le_refl, le_trans, le_total) steps 12800000 in
+  let pg : path_ok_go (log2 (length (pad_pow2 known.args.leaves.now)))
+        (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now ≡ false =
+    grind only (path_ok_go-nth (log2 (length (pad_pow2 known.args.leaves.now)))
+        (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now,
+      hn, known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3, known.loop-j-test.is, known.log2-steps.ensures.value,
+      known.len-n.ensures.value, known.next_pow2.ensures.value,
+      length-pad_pow2 known.args.leaves.now, pow2-log2-next_pow2 (length known.args.leaves.now),
+      lengths, with_powers, le_refl, le_trans, lt_of_le_of_lt, le_total) steps 12800000 in
+  grind only (known.if-n.is, known.if-n-eq0.is, known.if-len-index.is, known.if-len-steps.is,
+    known.len.ensures.value, known.len-2.ensures.value, known.len-n.ensures.value,
+    known.log2-steps.ensures.value, known.next_pow2.ensures.value,
+    known.pad_pow2-padded.ensures.value, known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3, known.loop-j-test.is,
+    known.loop-i.invariant.0, known.loop-i.invariant.1, known.loop-i-test.is, pg, hn,
     length-pad_pow2 known.args.leaves.now,
-    length-pad_pow2 known.pad_pow2-padded.result,
-    -- the padding's *size* is what is missing, not its shape: `pad_pow2 ls` is the spec's own
-    -- (specs/Lib.antt:209, "pad_pow2 ls = pad_to") of `pad_to` at the next power of two
-    -- (specs/Lib.antt:201, "pad_to n ls = ls ++ replicate"), so the goal's
-    -- `length (pad_pow2 leaves)` is `length leaves + (next_pow2 (length leaves) - length leaves)`
-    -- and `grind` had no fact about `next_pow2` of a symbolic length in reach. These are its three,
-    -- at the instance the spec asks for (`bm36/` of `mk-dev-BM.log`), plus the target's `ℕ` rules.
-    le-next_pow2 (length known.args.leaves.now),
-    pow2-ge-one (log2 (length known.args.leaves.now)),
-    with_powers,
-    -- `pad_pow2` is on this row's `unfolding` line, so the goal shows the padding as
-    -- `leaves ++ replicate (next_pow2 (length leaves) - length leaves) zeros32` and the three
-    -- terms grind left alone -- `length known.args.leaves.now`, `pad_pow2 known.args.leaves.now`,
-    -- `replicate {0}` -- are that append's parts (`bm31/` of `mk-dev-BH.log`). The length facts are
-    -- cited at those instances, and `zeros32` is the spec's own zero leaf (specs/Lib.antt:56,
-    -- "zeros32 = replicate 32 0"), so its length is `length-replicate {A = ℕ} 32 0`.
-    -- The branch's own guards were being skipped: the refusing model put
-    -- "`pad_pow2 known.args.leaves.now` = `x3 ∷ x4`, `known.args.proof.now` = `x7 ∷ x8`,
-    -- `known.args.index` = `1`" (`bm35/` of `mk-dev-BL.log`), and the records that say otherwise are
-    -- this branch's `if-n` / `if-n-eq0` / `if-len-index` / `len-n` -- the names the checker prints for
-    -- `verify-known-35`'s fields. They go in bare, whole records: an `if_*` record carries its
-    -- equation as `is`, the way `known.loop-j-test.is` does, and guessing a projection costs a build.
     length-pad_to (next_pow2 (length known.args.leaves.now)) known.args.leaves.now,
     length-append known.args.leaves.now
       (replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32),
     length-replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32,
-    length-replicate {A = ℕ} 32 0,
-    is_pow2-next_pow2 (length known.args.leaves.now),
+    length-replicate {A = ℕ} 32 0, is_pow2-next_pow2 (length known.args.leaves.now),
     pow2-log2-of-is_pow2 (length (pad_pow2 known.args.leaves.now)),
     pow2-ge-one (log2 (length (pad_pow2 known.args.leaves.now))),
     pad_pow2-idem known.args.leaves.now,
     pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
-    tree_of-root_go (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
-    tree_of-root_of (pad_pow2 known.args.leaves.now),
-    fold_levels-zero known.pad_pow2-padded.result,
-    known.loop-j.invariant,
     fold_levels-zero (pad_pow2 known.args.leaves.now),
-    halves-fold_levels (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
-    known.loop-j-test.is,
-    next_pow2-le_pow2 (length known.args.leaves.now) (pow2 (log2 (length known.args.leaves.now))),
-    pow2-log2-of-is_pow2 (length known.args.leaves.now),
-    known.hash_eq.ensures.value,
-    known.next_pow2.ensures.value,
-    known.log2-steps.ensures.value,
-    known.len.ensures.value,
-    known.if-n, known.if-n-eq0, known.if-len-index, known.len-n,
-    known.len-2.ensures.value)
+    halves-fold_levels (log2 (length (pad_pow2 known.args.leaves.now)))
+      (pad_pow2 known.args.leaves.now),
+    le-next_pow2 (length known.args.leaves.now), with_powers, with_lists, le_refl, le_trans,
+    lt_of_le_of_lt, le_total) steps 12800000
 pub verify-returns-clause-exact {𝓁} : verify-returns-clause-exact-goal {𝓁}
-unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 hash_eq path_at replicate zip_with
+unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 hash_eq path_at replicate zip_with verify_ok path_ok_go fold_levels halves
 verify-returns-clause-exact known =
   -- The padding's length was free in `grind`'s model (`length known.pad_pow2-padded.result` = 3,
   -- `bm07/verify-returns-clause-sound.txt`): the row cited `length-pad_pow2` and `tree_of-root_go`
@@ -2617,63 +2724,91 @@ verify-returns-clause-exact known =
   -- the `at-top` read of the level's last row. The `drop_*` fields are not citations: the checker
   -- types `known.drop-padded` as the slice-borrow family `(index : ℕ) → (x : …) → HasAt … → …`,
   -- so `.ensures` does not project from it (`bm29/` of `mk-dev-BF.log`).
-  grind (known,
-    known.pad_pow2-padded.ensures.value,
+  -- Same wall as its soundness sibling: DU refused this call at "splits in one case, past which no
+  -- list or tree is split" and asked for the parts as lemmas of their own. The goal is an equation
+  -- between the answer and `verify_ok`, so both sides have to meet, which rules out proving the
+  -- comparison true: what the loop's invariant gives is that the walk passed, and what the last
+  -- comparison is worth is exactly what the answer says. So `pk` proves the walk and `he` proves the
+  -- comparison *equal to the answer*, and the call left over only has to decide `verify_ok`'s cond
+  -- against them with the branch's own guard records.
+  -- The exponent the two root lemmas speak at is not the one the loop stopped at, and nothing in
+  -- the row joined them: `at-top` reads slot 0 of the *exit* level, which the invariant's first
+  -- conjunct says is `fold_levels loop-j.j (pad_pow2 padded-initial)`
+  -- (proofs/Invariants.antt:229, "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)"), while
+  -- `path_at-root_of` (proofs/Lib.antt:475, "i < length ls → path_at ls i ≡ root_of ls") and
+  -- `get_or-fold_levels-head` (proofs/Lib.antt:1061, "get_or (fold_levels e ls) zero zeros32 ≡ root_of ls") are
+  -- stated at `log2 (length (pad_pow2 leaves))`. The exit test and the invariant's fuel
+  -- conjunct squeeze `loop-j.j` onto `steps` (`verdict1.log:742`, "loop-j-test : { is : log2-steps.result ≤ loop-j.j; }";
+  -- proofs/Invariants.antt:230, "now.j ≤ now.steps"), and three contract equations turn `steps` into
+  -- the exponent the lemmas want (`verdict1.log:697`, "log2-steps : { ... ⟦result ≡ specs.log2 x⟧ where x = next_pow2.result",
+  -- `:695` `next_pow2 ... where n = len-n.result`, `:681` `len-n ... where self = args.leaves`), with the
+  -- padding's length at its instance. Stated here, both calls are handed the exponent instead of
+  -- searching for it, and the `ℕ` and list spray they were reading comes out of the lists.
+  -- Both `let`s name the same gap: the walk and the comparison are stated by the loop at
+  -- `pad_pow2 loop-j.padded-initial`, and the goal speaks at `pad_pow2 args.leaves.now`. The
+  -- padding's own contract equation reaches the outer loop's level, and the outer loop's invariant
+  -- plus its exit test say that level is `take (length leaves) leaves`, so the two are one list.
+  -- `pad_pow2-of-eq`'s instance below already assumes it, which is the sign it was wanted rather
+  -- than free.
+  let pw : pad_pow2 known.pad_pow2-padded.result ≡ pad_pow2 known.args.leaves.now =
+    grind only (known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0,
+      known.loop-i.invariant.1, known.loop-i-test.is, known.len-n.ensures.value,
+      take-length known.args.leaves.now, pad_pow2-idem known.args.leaves.now) in
+
+  let je : known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now)) =
+    grind only (known.loop-j-test.is, known.loop-j.invariant.2, known.log2-steps.ensures.value,
+      known.next_pow2.ensures.value, known.len-n.ensures.value,
+      length-pad_pow2 known.args.leaves.now) in
+  let pk : path_ok_go (log2 (length (pad_pow2 known.args.leaves.now)))
+      (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now ≡ true =
+    grind only (known.loop-j.invariant.3, known.loop-j.invariant.2, known.loop-j-test.is,
+      known.len-2.ensures.value, known.len.ensures.value, known.len-n.ensures.value,
+      known.log2-steps.ensures.value, known.next_pow2.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
+      known.loop-i-test.is, known.pad_pow2-padded.ensures.value, known.if-n.is, known.if-n-eq0.is,
+      known.if-len-index.is, pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+      pad_pow2-idem known.args.leaves.now, length-pad_pow2 known.args.leaves.now,
+      pow2-log2-next_pow2 (length known.args.leaves.now), log2-pow2, is_pow2-next_pow2 (length
+        known.args.leaves.now),
+      path_ok_go-of-first (log2 (length (pad_pow2 known.args.leaves.now)))
+        (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now,
+      pw, je)
+      steps 12800000 in
+  let he : hash_eq (path_at (pad_pow2 known.args.leaves.now) known.args.index)
+      known.args.root.now ≡ known.hash_eq-2.result =
+    grind only (known.hash_eq-2.ensures.value, known.as_slice-5.ensures.value,
+      known.at-top.ensures.value, known.deref-2.ensures.value, known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3,
+      known.loop-j-test.is, known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
+      known.loop-i-test.is, known.len-n.ensures.value, known.log2-steps.ensures.value,
+      known.next_pow2.ensures.value, known.if-n.is, known.if-n-eq0.is, known.if-len-index.is,
+      pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+      pad_pow2-idem known.args.leaves.now, length-pad_pow2 known.args.leaves.now,
+      pow2-log2-next_pow2 (length known.args.leaves.now), log2-pow2, is_pow2-next_pow2 (length
+        known.args.leaves.now), le-next_pow2 (length known.args.leaves.now),
+      get_or-fold_levels-head (log2 (length (pad_pow2 known.args.leaves.now)))
+        (pad_pow2 known.args.leaves.now),
+      path_at-root_of (pad_pow2 known.args.leaves.now) known.args.index
+        (log2 (length (pad_pow2 known.args.leaves.now))),
+      pw, je) steps 12800000 in
+  grind only (pw, pk, he, known.hash_eq-2.ensures.value, known.as_slice-5.ensures.value,
+    known.at-top.ensures.value, known.deref-2.ensures.value, known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3,
+    known.loop-j-test.is, known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
+    known.loop-i-test.is, known.if-n.is, known.if-n-eq0.is, known.if-len-index.is,
+    known.if-len-steps.is, known.len.ensures.value, known.len-2.ensures.value,
+    known.len-n.ensures.value, known.log2-steps.ensures.value, known.next_pow2.ensures.value,
     length-pad_pow2 known.args.leaves.now,
-    length-pad_pow2 known.pad_pow2-padded.result,
-    -- the padding's *size* is what is missing, not its shape: `pad_pow2 ls` is the spec's own
-    -- (specs/Lib.antt:209, "pad_pow2 ls = pad_to") of `pad_to` at the next power of two
-    -- (specs/Lib.antt:201, "pad_to n ls = ls ++ replicate"), so the goal's
-    -- `length (pad_pow2 leaves)` is `length leaves + (next_pow2 (length leaves) - length leaves)`
-    -- and `grind` had no fact about `next_pow2` of a symbolic length in reach. These are its three,
-    -- at the instance the spec asks for (`bm36/` of `mk-dev-BM.log`), plus the target's `ℕ` rules.
-    le-next_pow2 (length known.args.leaves.now),
-    pow2-ge-one (log2 (length known.args.leaves.now)),
-    with_powers,
-    -- `pad_pow2` is on this row's `unfolding` line, so the goal shows the padding as
-    -- `leaves ++ replicate (next_pow2 (length leaves) - length leaves) zeros32` and the three
-    -- terms grind left alone -- `length known.args.leaves.now`, `pad_pow2 known.args.leaves.now`,
-    -- `replicate {0}` -- are that append's parts (`bm31/` of `mk-dev-BH.log`). The length facts are
-    -- cited at those instances, and `zeros32` is the spec's own zero leaf (specs/Lib.antt:56,
-    -- "zeros32 = replicate 32 0"), so its length is `length-replicate {A = ℕ} 32 0`.
-    -- The branch's own guards were being skipped: the refusing model put
-    -- "`pad_pow2 known.args.leaves.now` = `x3 ∷ x4`, `known.args.proof.now` = `x7 ∷ x8`,
-    -- `known.args.index` = `1`" (`bm35/` of `mk-dev-BL.log`), and the records that say otherwise are
-    -- this branch's `if-n` / `if-n-eq0` / `if-len-index` / `len-n` -- the names the checker prints for
-    -- `verify-known-35`'s fields. They go in bare, whole records: an `if_*` record carries its
-    -- equation as `is`, the way `known.loop-j-test.is` does, and guessing a projection costs a build.
     length-pad_to (next_pow2 (length known.args.leaves.now)) known.args.leaves.now,
     length-append known.args.leaves.now
       (replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32),
     length-replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32,
-    length-replicate {A = ℕ} 32 0,
-    is_pow2-next_pow2 (length known.args.leaves.now),
-    pow2-log2-of-is_pow2 (length (pad_pow2 known.args.leaves.now)),
-    pow2-ge-one (log2 (length (pad_pow2 known.args.leaves.now))),
-    pad_pow2-idem known.args.leaves.now,
+    length-replicate {A = ℕ} 32 0, pad_pow2-idem known.args.leaves.now,
     pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
-    tree_of-root_go (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
-    tree_of-root_of (pad_pow2 known.args.leaves.now),
-    fold_levels-zero known.pad_pow2-padded.result,
-    known.loop-j.invariant,
-    fold_levels-zero (pad_pow2 known.args.leaves.now),
-    halves-fold_levels (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
-    known.loop-j-test.is,
-    next_pow2-le_pow2 (length known.args.leaves.now) (pow2 (log2 (length known.args.leaves.now))),
-    pow2-log2-of-is_pow2 (length known.args.leaves.now),
-    known.hash_eq-2.ensures.value,
-    known.next_pow2.ensures.value,
-    known.log2-steps.ensures.value,
-    known.len.ensures.value,
-    known.if-n, known.if-n-eq0, known.if-len-index, known.len-n,
-    known.len-2.ensures.value,
-    known.len-n.ensures.value,
-    known.at-top.ensures.value,
-    known.hash_eq-2.ensures.value)
+    le-next_pow2 (length known.args.leaves.now), pow2-ge-one (log2 (length (pad_pow2
+      known.args.leaves.now))), lengths, with_powers, with_lists, le_refl, le_trans,
+    lt_of_le_of_lt, le_total) steps 12800000
 -- The soundness half: an accepted proof means `root` is the root of the caller's own leaves --
 -- `verify_ok-sound`, once the loop's last slot is known to be the level's root.
 pub verify-returns-clause-sound {𝓁} : verify-returns-clause-sound-goal {𝓁}
-unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 verify_ok path_ok_go path_at replicate zip_with
+unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 verify_ok path_ok_go path_at replicate zip_with hash_eq fold_levels halves
 verify-returns-clause-sound known =
   -- The padding's length was free in `grind`'s model (`length known.pad_pow2-padded.result` = 3,
   -- `bm07/verify-returns-clause-sound.txt`): the row cited `length-pad_pow2` and `tree_of-root_go`
@@ -2699,56 +2834,50 @@ verify-returns-clause-sound known =
     -- `h` is the branch's answer, `known.hash_eq-2.result ≡ true`: the last clause of
     -- `verify_ok` is that very comparison, so the conjunction is the guards (all in `known`), the
     -- two loop facts, and `hash_eq`'s call contract at the answer.
+    -- DU's refusal is the split wall -- "stopped at its own limit of splits in one case, past which no
+    -- list or tree is split" -- and its own first sentence says what to do instead: prove a part of the
+    -- goal as a lemma of its own, with fewer hypotheses in reach. Two steps before `vo`, one per
+    -- conjunct of `verify_ok`'s comparison: the walk, which the loop's invariant hands over as
+    -- `path_ok_first` and `path_ok_go-of-first` turns into `path_ok_go` once the proof's length is the
+    -- walk's length, and the final comparison, which is `hash_eq-2`'s own answer read back through the
+    -- two borrows and `at`'s contract. The padding's length family goes where the level it names is
+    -- used. `ℕ` and list rules are named because `only` does not read the file's default ruleset.
+    let pk : path_ok_go (log2 (length (pad_pow2 known.args.leaves.now)))
+        (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now ≡ true =
+      grind only (known.loop-j.invariant.3, known.loop-j.invariant.2, known.loop-j-test.is,
+        known.len-2.ensures.value, known.len.ensures.value, known.len-n.ensures.value,
+        known.log2-steps.ensures.value, known.next_pow2.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
+        known.loop-i-test.is, known.pad_pow2-padded.ensures.value, known.if-n.is, known.if-n-eq0.is,
+        known.if-len-index.is, pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+        pad_pow2-idem known.args.leaves.now, length-pad_pow2 known.args.leaves.now,
+        pow2-log2-next_pow2 (length known.args.leaves.now), log2-pow2, is_pow2-next_pow2 (length
+          known.args.leaves.now),
+        path_ok_go-of-first (log2 (length (pad_pow2 known.args.leaves.now)))
+          (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now)
+        steps 12800000 in
+    let he : hash_eq (path_at (pad_pow2 known.args.leaves.now) known.args.index)
+        known.args.root.now ≡ true =
+      grind only (h, known.hash_eq-2.ensures.value, known.as_slice-5.ensures.value,
+        known.at-top.ensures.value, known.deref-2.ensures.value, known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3,
+        known.loop-j-test.is, known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
+        known.loop-i-test.is, known.len-n.ensures.value, known.log2-steps.ensures.value,
+        known.next_pow2.ensures.value, known.if-n.is, known.if-n-eq0.is, known.if-len-index.is,
+        pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+        pad_pow2-idem known.args.leaves.now, length-pad_pow2 known.args.leaves.now,
+        pow2-log2-next_pow2 (length known.args.leaves.now), log2-pow2, is_pow2-next_pow2 (length
+          known.args.leaves.now), le-next_pow2 (length known.args.leaves.now),
+        get_or-fold_levels-head (log2 (length (pad_pow2 known.args.leaves.now)))
+          (pad_pow2 known.args.leaves.now),
+        path_at-root_of (pad_pow2 known.args.leaves.now) known.args.index
+          (log2 (length (pad_pow2 known.args.leaves.now)))
+        )
+        steps 12800000 in
     let vo : verify_ok known.args.leaves.now known.args.index known.args.proof.now
         known.args.root.now ≡ true =
-      grind (known,
-        known.pad_pow2-padded.ensures.value,
-        length-pad_pow2 known.args.leaves.now,
-        length-pad_pow2 known.pad_pow2-padded.result,
-    -- the padding's *size* is what is missing, not its shape: `pad_pow2 ls` is the spec's own
-    -- (specs/Lib.antt:209, "pad_pow2 ls = pad_to") of `pad_to` at the next power of two
-    -- (specs/Lib.antt:201, "pad_to n ls = ls ++ replicate"), so the goal's
-    -- `length (pad_pow2 leaves)` is `length leaves + (next_pow2 (length leaves) - length leaves)`
-    -- and `grind` had no fact about `next_pow2` of a symbolic length in reach. These are its three,
-    -- at the instance the spec asks for (`bm36/` of `mk-dev-BM.log`), plus the target's `ℕ` rules.
-    le-next_pow2 (length known.args.leaves.now),
-    pow2-ge-one (log2 (length known.args.leaves.now)),
-    with_powers,
-    -- `pad_pow2` is on this row's `unfolding` line, so the goal shows the padding as
-    -- `leaves ++ replicate (next_pow2 (length leaves) - length leaves) zeros32` and the three
-    -- terms grind left alone -- `length known.args.leaves.now`, `pad_pow2 known.args.leaves.now`,
-    -- `replicate {0}` -- are that append's parts (`bm31/` of `mk-dev-BH.log`). The length facts are
-    -- cited at those instances, and `zeros32` is the spec's own zero leaf (specs/Lib.antt:56,
-    -- "zeros32 = replicate 32 0"), so its length is `length-replicate {A = ℕ} 32 0`.
-    -- The branch's own guards were being skipped: the refusing model put
-    -- "`pad_pow2 known.args.leaves.now` = `x3 ∷ x4`, `known.args.proof.now` = `x7 ∷ x8`,
-    -- `known.args.index` = `1`" (`bm35/` of `mk-dev-BL.log`), and the records that say otherwise are
-    -- this branch's `if-n` / `if-n-eq0` / `if-len-index` / `len-n` -- the names the checker prints for
-    -- `verify-known-35`'s fields. They go in bare, whole records: an `if_*` record carries its
-    -- equation as `is`, the way `known.loop-j-test.is` does, and guessing a projection costs a build.
-    length-pad_to (next_pow2 (length known.args.leaves.now)) known.args.leaves.now,
-    length-append known.args.leaves.now
-      (replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32),
-    length-replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32,
-    length-replicate {A = ℕ} 32 0,
-        is_pow2-next_pow2 (length known.args.leaves.now),
-        pow2-log2-of-is_pow2 (length (pad_pow2 known.args.leaves.now)),
-        pow2-ge-one (log2 (length (pad_pow2 known.args.leaves.now))),
-        pad_pow2-idem known.args.leaves.now,
-        pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
-        known.loop-j.invariant,
-        known.loop-j-test.is,
-        fold_levels-zero (pad_pow2 known.args.leaves.now),
-        halves-fold_levels (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
-        h,
-        known.hash_eq-2.ensures.value,
-        known.next_pow2.ensures.value,
-        known.log2-steps.ensures.value,
-        known.len.ensures.value,
-    known.if-n, known.if-n-eq0, known.if-len-index, known.len-n,
-        known.len-2.ensures.value,
-        known.len-n.ensures.value,
-        known.at-top.ensures.value,
-        known.as_slice-5, known.deref-2) in
+      grind only (known.if-n.is, known.if-n-eq0.is, known.if-len-index.is, known.if-len-steps.is,
+        known.len.ensures.value, known.len-2.ensures.value, known.len-n.ensures.value,
+        known.log2-steps.ensures.value, known.next_pow2.ensures.value, pk, he,
+        length-pad_pow2 known.args.leaves.now, le-next_pow2 (length known.args.leaves.now),
+        lengths, with_powers, with_lists, le_refl, le_trans, lt_of_le_of_lt, le_total) in
     verify_ok-sound known.args.leaves.now known.args.index known.args.proof.now
       known.args.root.now vo
