@@ -476,6 +476,46 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 01:35-02:30: the crate's last error was inside a helper a worker wrote, and the file already said it was false
+
+**`rows_go-all_files` is proved.** `H` spent its ten builds and the empty-key arms closed (`228/3`, `cite_check`
+475 / 0 bad / 301 unverified, `needs_check` 442 / 0 missing). What remained is `verdict: found 1 error` with
+`rows.py` blaming **one declaration: `tree_child_ok-pred`** — a helper `H` had added itself (`0` occurrences in
+HEAD, `4` in the worktree), whose statement is
+`tree_child_ok (suc fuel) v ≡ true → tree_child_ok fuel v ≡ true`.
+
+**Device 36: a helper you wrote is a row you must prove, and the file may already contain its negation.** The
+same file carries a **proved `tree_child_ok-monotone`**, used at `:5475` and `:5487` as
+`tree_child_ok-monotone small large v (omega hle) t` — the provable direction is *smaller fuel ⇒ larger fuel*,
+i.e. fuel is a budget, so the downward statement `H` needed is the direction the file has never got. `H` then
+produced the falsifier by reading, not by building: `dir_ok zero _ = false` (`specs/Lib.antt:534`) with
+`tree_child_ok (suc fuel) v = cond (has_empty_key v) (leaf_ok v) (cond (is_dict v) (dir_ok fuel v) false)`
+(`:547-548`) makes a depth-2 dict pass at `suc (suc zero)` and fail at `suc zero`. **`-pred` is false, not hard**
+— and its K10/K11 refusal stopped exactly where `every_child_ok` at the smaller fuel would have to be invented,
+which is the same place. I stopped `H` before K12: the checker's own hint (`` if `dm` was meant for it, write
+`(omega dm)` ``) was real but irrelevant, because no `grind` list proves a false proposition. **The habit that
+earned it: before spending a build on a helper, read the direction of the nearest proved lemma about the same
+predicate.** A worker adding a lemma whose direction contradicts a proved one is not close to a proof; it is
+close to a counterexample.
+**Device 37: a mutant the crate cannot express is a mutant moved, not waived.** Task 11's second sabotage is
+"accept a `piece` with `begin` past the torrent", and no codec here can refuse it: `Piece i o d` reads `o` from
+the frame (`specs/Lib.antt:209`) and never bounds it, because the torrent size is not a parameter — the C bounds
+it at the *use site* (`ntx_peer_request_match(&s->peers[pi], pidx, poff, …)`, `src/core/ntx_session_peer.c:1009`).
+So the recorded mutant is the gate that makes `o` readable at all (`if need < 8 {`), and the begin-past-torrent
+mutant is now written down as owed by the crate that owns `ntx_peer_request_match`. This is the fourth of this
+plan's own prescriptions overturned by measurement (after the magnet `btmh` cite, `merkle_root`'s odd-node rule
+and the fast-extension 6/13/14).
+
+**`ntx_merkle` went the other way, and the numbers show it.** Its writer built twice (`mk-dev-DU`,
+`mk-dev-DV`) and the crate moved from `found 7 errors` to **`found 8 errors` with `unresolved-name errors: 4`**
+and **`rows that are open obligations: 17 of 21 blocks`** — roughly ten declarations it added are refusing
+alongside the seven. Both defects are the two rules this repo keeps re-learning: a dashed name parsed as
+subtraction (`` `hash_eq-2` is not in scope: it was read as one name; if the `-` in it belongs to the operator``),
+and projecting a field a contract record does not carry (``record `…needs.verify-known-32` has no field `i``),
+which is what citing an atom with the wrong field looks like. Ordered: fix elaboration first (a file that does
+not elaborate does not have a block count), stop adding helpers and prove the cheapest row end to end, and state
+a needed fact as a typed `let` inside its row rather than a new declaration, so a failure is local.
+
 ## 01:10-01:35: three mutants caught, `make sabotage` stops being a stub, and a replaced writer had to be reverted twice
 
 **Task 11 Step 7 measured.** `ntx_btmsg`'s three mutants, each against the CLEAN baseline (`bt-dev-F7.log`), all
