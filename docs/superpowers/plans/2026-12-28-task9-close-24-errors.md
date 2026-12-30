@@ -1505,3 +1505,13 @@ audit for a citation now has three questions, not two: is each hypothesis deriva
 list is shape-competent for its slot, AND does the slot need an explicit argument to stop the competition.
 Gate discipline proved its worth again: gate_stats printed NOT A VERDICT (`type errors in a contract 2`,
 "No proof obligation was reached … not a verdict") before anyone could read `found 7` as a measurement.
+
+**A guard that RE-CALLS a method has its `known.STEP.FIELD` bound over the fresh call's result — the float is
+the signature.** Sound `he`'s `hi` refused with `known.len.result = 1` floating free while
+`length leaves.now = 0`: the guard `(src/lib.rt:820, "if leaves.len() <= index {")` re-invokes `.len()`
+instead of reusing the `let n`, so `if-len-index.is` is over `len.result`, and the list's
+`len-n.ensures.value` only pins `len-n.result`. Two same-shaped contract equations over different steps are
+NOT interchangeable; the carrier/argument list needs the equation whose STEP matches the fact it is
+feeding. Read it from the print (a value pinned nowhere = the withheld fact), and when fixing, add the
+equation INSIDE the typed carrier/argument — the pool stays byte-identical and no NG-class mis-commit is
+possible. The carrier family paid for itself the same build it was ruled.
