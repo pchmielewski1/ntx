@@ -476,6 +476,29 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 07:15-07:40: device 54 -- a fact that dies as a `let` can prove as a lemma, because the context is the cost, not the fact
+
+L17 (`tm-dev-L17.log`): `found 2 errors` (from 3), **`proof declarations that failed: 0`** (from 1), `failed local let`s: 1`, blame
+`tree-files-all_files :6449:40` and `:6457:14`. Three new declarations -- `tree-ok-root-every_child_ok`, `tree-ok-root-not-nilp`,
+`tree-ok-root-any_row` (`proofs/Lib.antt:6402/6408/6413`), non-`pub`, at variables, one `grind (h, hp, tree_ok, dir_ok, is_dict)` each --
+**all three proved**. The identical fact as a typed `let` in the row (`hid : is_dict p.0 ≡ true`) died at the depth limit in the same build.
+
+**Device 54: the difference is where the fact is proved.** A lemma proves in its own context, which is two hypotheses wide; a `let` proves in
+the row's context, which carries nineteen opened names, the whole v1/v2 validator chain and `all_files`'s fold. This is the mechanism behind
+the sentence the checker has repeated since L12 (*"prove a part of the goal as a lemma of its own, with fewer hypotheses in reach"*), and it is
+the same lever that broke a sixteen-build stalemate in `ntx_merkle` an hour earlier -- there the lemma proved and the row stayed unreachable;
+here the lemmas proved **and** the row kept moving. Operational form: **when a `let` dies at the depth limit, do not feed it hypotheses -- move
+it out and cite it.** The fourth lemma (`is_dict`) is that rule applied to a refusal, not a guess.
+
+**Device 53 recurred immediately** (two refusals, one `let` label), which is the point of writing it down: the counter read `1` where there were
+two, and only the carets told the truth.
+
+**Honest ledger for the row.** Seven builds have not closed `tree-files-all_files`. They closed everything around it: the `*-all_files` family,
+four-clause `rows_go-root-all_files`, `nilp-clean_key`, three root lemmas. The refusal went from a demanded `not (nilp []) ≡ true` -- which made
+the row look unprovable and nearly got it deleted -- to two depth stops, one with a named fix in flight. Held behind that: the row's
+`unfolding` line (keep six named-with-reasons, drop thirteen). If it refuses after both, **the row is beyond `grind` as configured and the
+honest end is the finding** -- this crate does not get to spend seventeen builds to prove that.
+
 ## 06:50-07:15: device 53 -- a `failed local let`s` count undercounts, and a depth wall named three times is still one wall
 
 L16 (`tm-dev-L16.log`): `found 3 errors` against L15's 1. The split of one `grind` into named terms is what I ordered and what I paid for,
