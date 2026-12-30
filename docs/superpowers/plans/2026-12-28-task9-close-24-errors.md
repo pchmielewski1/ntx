@@ -1464,3 +1464,13 @@ hypothesis" — same pre-build discipline, one build cheaper. The zero-build art
 per-hypothesis kills quoted, `hj`-as-literal-instance alternative also killed: same missing direction) is
 what makes the STOP a ruling-input, not a shrug: it showed the gap is a FACT (`j ≤ steps`, the unlisted
 `loop-j.invariant.2`), not an encoding — so the next build is one entry, not a guess.
+
+**Device 54's exit ISOLATES; it discharges only when the FACT was the problem — byte-identity tells you
+which you have before spending the next build.** The move-out to a declaration was seven-for-seven until
+L33: five hypotheses instead of eight, own elaboration scope, kept-30 list riding unchanged — and the model
+came back BYTE-IDENTICAL (hidden 56 = 56, same witnesses, same two classes). The wall had moved with the
+text, not shrunk: the instance budget is consumed by the LIST ENTRIES, so changing whose context runs them
+changes nothing. The exit still earned its build (sole blame relocated to the declaration's own scope —
+cleaner control surface), but the general rule is the TEST, not the lever: run the byte-identity comparison
+before claiming "context is the cost"; when it holds, the lever that pays is fewer instances PER SEARCH
+(split the search — typed steps, each with its own budget), not fewer facts in scope.
