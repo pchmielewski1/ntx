@@ -1490,3 +1490,18 @@ witness is an EXAMPLE, not a hypothesis: before a fork call or a step statement 
 ask what the binder's own clauses force — the two-kinds-of-ℕ discipline applies to model numerals too.
 Pre-launch ground tests are what paid for this: the countermodel hunt on the STEP level caught what four
 build-level model readings missed.
+
+**Derivability is not assignability: under `only`, every list entry is a CANDIDATE for every hypothesis
+metavariable, and a shape-competent wrong candidate is a hard TypeMismatch, not a silent skip.** Build 27's
+re-walk proved `hj` derivable from six facts (correct — the checker never got to test it) and never asked
+what ELSE those facts could be. `known.loop-j.invariant.2`'s type, `known.loop-j.j ≤ known.log2-steps.result`
+(the frame form of `Invariants.antt:230` — `now.steps` materialises as `log2-steps.result`), is shape-competent
+for the lemma's `hn` slot (`1 ≤ length …`); the elaborator committed it there and died on the spot. MF's
+precedent had travelled with an unstated third thing: our row carried EXACT-TYPE carriers (`je` names `hj`'s
+statement verbatim; `if-n`/`len-n` carry `hn` exactly), so no bare `≤` fact could be mis-taken. The rule:
+a premise a call must pass lives in a TYPED CARRIER (a `let hX : <the slot's statement verbatim> = grind only
+(…)`), where its type cannot compete — the same family that produced `pw`, `je`, `pk`. And the pre-build
+audit for a citation now has three questions, not two: is each hypothesis derivable, AND what else in the
+list is shape-competent for its slot, AND does the slot need an explicit argument to stop the competition.
+Gate discipline proved its worth again: gate_stats printed NOT A VERDICT (`type errors in a contract 2`,
+"No proof obligation was reached … not a verdict") before anyone could read `found 7` as a measurement.
