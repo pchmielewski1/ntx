@@ -6765,7 +6765,18 @@ acceptable-v1-arm-count-np-files-zero : (rows : List SpecFile) (ps : ℕ) →
 acceptable-v1-arm-count-np-files-zero [] ps hyp =
   grind only (np_files)
 acceptable-v1-arm-count-np-files-zero (f ∷ rest) ps hyp =
-  let h-zero : spec_length f ≡ zero = grind only (hyp) in
+  -- L36 (controller ruling: apply the checker's dictation verbatim, the refusal's words are the
+  -- license). tm-dev-L35.log:12 said: "list the instance that you need, `grind (h a)`; list the
+  -- hypothesis that the call needs, or take `only` out — under `only` the hypotheses are just
+  -- those that the goal binds", and :18 "the first search took no instance of `hyp` (if the goal
+  -- needs one, list it with its arguments)". Side by side: its form `grind (h a)`, mine
+  -- `grind (hyp f zero mem)`. The side-proof is the cons clause of (proofs/Lib.antt:16, "get_elem?")
+  -- verbatim: `get_elem? (a ∷ l) zero = some a` -- an abbrev pub in native.List, so refl checks
+  -- it by reduction, no unfolding line needed. The second refusal block was byte-identical to the
+  -- first (same caret 6768:39, theorem vs .tests action), NOT the rest-IH asking, so h-rest and
+  -- the cons grind below stay byte-frozen per the ruling's condition 2.
+  let mem : get_elem? (f ∷ rest) zero ≡ Some f = refl in
+  let h-zero : spec_length f ≡ zero = grind (hyp f zero mem) in
   let h-rest : (r : SpecFile) (i : ℕ) → get_elem? rest i ≡ Some r → spec_length r ≡ zero =
     λ r i e. hyp r (suc i) e in
   grind only (np_files, ceil_div, div-eq_of_lt, div-zero, h-zero, h-rest,
@@ -6811,7 +6822,7 @@ acceptable-v1-arm-count-np-files-zero (f ∷ rest) ps hyp =
 -- (proofs/Lib.antt:145, "pub get-lookup : (v : Value) (k : List ℕ) → get v k ≡ lookup (entries_of v) k")
 -- rewrites, supplies no value). tables_agree stays off-list: hybrid_ok's gate case-splits free and
 -- its alignment internals name nothing t1 needs. The walk names enter licensed by the L24
--- hand-chain note (proofs/Lib.antt:6879, "UNSATISFIABLE -- root_shape") -- each owns exactly one
+-- hand-chain note (proofs/Lib.antt:6890, "UNSATISFIABLE -- root_shape") -- each owns exactly one
 -- refutation step, quoted clause by clause above.
 acceptable-v1-arm-count-v1-equation : (info whole : Value) (m : TorrentMeta) (bs : List ℕ) (ps : ℕ) →
   acceptable info whole ≡ true →
@@ -6893,7 +6904,7 @@ acceptable-v1-arm-count-v1-equation info whole m bs ps ok plc pc gb xr hr nb md 
 -- contain NO row comparing `m.piece_length` against spec-side ℕ (grep of `u32`/`cast` outside comments:
 -- empty), so no in-lemma cast derivation has precedent; the nameable route it is -- the literal
 -- `piece_length: ps as u32` (src/lib.rt:1581, "piece_length: ps as u32,") sits in the `let meta` binding and its frame is
--- `known.at-cast-meta`, which the row already cites (proofs/Lib.antt:7518, "together are what the free `m` was missing"), and `piece_length_of`'s cond (specs/Lib.antt:829,
+-- `known.at-cast-meta`, which the row already cites (proofs/Lib.antt:7529, "together are what the free `m` was missing"), and `piece_length_of`'s cond (specs/Lib.antt:829,
 -- "cond (ltb zero ps && leb ps MAX_PIECE) (Some ps) None") with MAX_PIECE (specs/Lib.antt:123, "MAX_PIECE = 67108864") is
 -- far under 2^32, so `plc` and `pc` are readable there together. `ps` is a parameter so the row
 -- instantiates it at `known.in-Some-piece_length.field-0` and the conclusion keeps the arm's verbatim
@@ -6917,8 +6928,8 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (the MISSING-FACT fork). The elim walk over `info`'s keys needs the bounded family the row's own
   -- `:7318` list carries, mirrored -- same keys, same shape -- instantiated here at the lemma's own
   -- `info`/`whole`, since `known.args.*.now` has no meaning at variables. Row's `get-lookup` family:
-  -- (proofs/Lib.antt:7619-7622, "get-lookup known.args.info.now k_piece_length") and the L22 pair
-  -- (proofs/Lib.antt:7635, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
+  -- (proofs/Lib.antt:7630-7633, "get-lookup known.args.info.now k_piece_length") and the L22 pair
+  -- (proofs/Lib.antt:7646, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
   -- condition (L25; superseded for the `get-Dict` pair at these two keys by L27 at the list -- the bare
   -- claim stands: no `get-lookup` here names a term the row's list does not already carry an instance of -- in
   -- particular NO `get-lookup … k_length` / `… k_files` (absent from the row's list, though
@@ -6931,7 +6942,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (specs/Lib.antt:421-422, "cond (some (get info k_length) && some (get info k_files)) None") is the
   -- gate `v1_files_of` answers through, and (specs/Lib.antt:423, "elim (get_nat info k_length)") is the
   -- `k_length` read -- file's precedent for THAT shape, same value type, is green: the row's own
-  -- `get-lookup … k_piece_length` (proofs/Lib.antt:7619, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
+  -- `get-lookup … k_piece_length` (proofs/Lib.antt:7630, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
   -- and (proofs/Lib.antt:1437, "get-lookup known.args.info.now k_length") is a green `let` at this key.
   -- `k_files`: (specs/Lib.antt:428-429, "elim (get info k_files)") is the read, VList-valued, same shape
   -- as the row's green (proofs/Lib.antt:1438, "get-lookup known.args.info.now k_files") -- direct `get`
@@ -6942,7 +6953,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- L27 (controller ruling, one lever, this list only): the PAIR form at the two ungrounded keys --
   -- `get-Dict-view _ k_length`, `get-Dict-back _ k_length`, `get-Dict-view _ k_files`,
   -- `get-Dict-back _ k_files` -- each pair pinned at its literal key exactly as L22 pinned the green
-  -- pair at k_meta_version, (proofs/Lib.antt:7635, "get-Dict-view _ k_meta_version"). L22's greenness
+  -- pair at k_meta_version, (proofs/Lib.antt:7646, "get-Dict-view _ k_meta_version"). L22's greenness
   -- came from the PAIR (the view half was never tested alone; testing an untested half-form under a
   -- three-run-ungrounded model is how a second burn gets bought), and the pair forces the one shape
   -- choice `info ≡ Dict <rows>` that grounds the `v1_files_of` walk the goal's spine runs through
@@ -6978,7 +6989,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- s3 (xr, pc, hr + transfer instance): sum arm, (specs/Lib.antt:681, "sum_files fs = sum_go fs zero")
   -- and (specs/Lib.antt:932, "ceil_total fs ps = ceil_div"), with pc; has_root arm vs hr, (specs/Lib.antt:1207,
   -- "cond (some (spec_root f)) true"). FINAL composes s1, s2, s3; eqb congruence is pool.
-  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:9039, "Class: `usize_bits`
+  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:9050, "Class: `usize_bits`
   -- non-computable (Ask 4)"), code-side record statement, its rounds notes follow it verbatim.
   let s1 : length bs / HASH_LEN ≡ n_hashes info =
     grind (gb, nb, md, n_hashes, get_bytes, some) in
@@ -7631,7 +7642,7 @@ validate-returns-clause-shape known m eq =
   -- (proofs/Lib.antt:240-241, "get (Dict (Value-Dict-pair-list-back rows)) k ≡ lookup rows k")
   -- both instantiated at `k ≡ k_meta_version`; the hypothesis each needs to match at all is
   -- `known.args.info.now ≡ Dict <rows>`, nameable at `known.ranges-value-field-0` per this row's
-  -- own note, (proofs/Lib.antt:7175, "that record is the info dictionary's own `field-0`").
+  -- own note, (proofs/Lib.antt:7186, "that record is the info dictionary's own `field-0`").
     get-Dict-view _ k_meta_version,
     get-Dict-back _ k_meta_version,
     opt_bytes_eqb-name_of known.args.info.now,
