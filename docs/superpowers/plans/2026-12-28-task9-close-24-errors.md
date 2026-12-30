@@ -476,6 +476,46 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 08:35-09:10: devices 59-61 -- from the merkle triage: blame columns disagree, a probe can be disproved before it is bought, and I mis-sent a model
+
+G2's zero-build triage of `ntx_merkle`'s nine blocks (`/tmp/opencode/ntx/prop/G2-merkle-9.md`, 424 lines, every verbatim cell copied out of
+the log by python at generation time, `--self-check` agreeing on 191 log lines / 18 blocks / 0 ownerless coordinates) produced three rules and
+corrected **me** twice, both in writing, both with counts.
+
+**Device 59: `unattributed: 0` does not mean the name is the row -- and 5 of 9 coordinates disagreed between the two blame columns.**
+`rows.py` prints the nearest declaration text above the coordinate, which is often a lemma named in a **comment** (`pow2-layer_L`,
+`pow2-log2-of-is_pow2`, `length-pad_pow2`, `pad_pow2-idem`), while the obligation found by scanning back to column 0 is a different row
+(`:2103:3` is `file_piece_layer-returns-clause-some`, not `pow2-layer_L`; `:2186:3` is `verify_piece_layer-returns-clause-exact`, not
+`pow2-log2-of-is_pow2`). This is the same failure as device 47 wearing different clothes and it reaches a **stop rule**: "a stopped row reopens
+only on a fact its own printed model named" is a rule about an *obligation*, so a name read out of the blame column alone can send the next
+build at the wrong row. Standing change: report both -- `rows.py`'s name **and** the column-0 enclosing declaration.
+
+**Device 60: a probe can be disproved from source before it is bought, and then it is not owed.** I had been holding `steps 25600000` as "the
+only priced untried lever". G2 killed it with five source lines: `most = MOST_STEPS × min(usual, CEILING) / CEILING = 32_000_000 ×
+min(4_000_000, 10_000_000) / 10_000_000 = 12_800_000` (`task.rs:258`), so `asked` **saturates** at exactly the value those rows already write,
+course one is clamped to `MOST` either way (`courses.rs:597`, `:28`), and the second course runs at the **default** because the second run
+resets the written value (`task.rs:522-524`). `steps 25600000` is the same call as `steps 12800000` down to the number the refusal prints. The
+honest entry for `A`, `B`, `C` is `none`, and the build I was about to authorise would have re-printed a string. What **is** budget-shaped is the
+opposite case: `:2186:3` writes no `steps`, so it has had one 4M course -- a real 3.2x and a two-course flip live there, which is precisely why
+that block got the build. **Rule: before authorising any budget raise, compute the clamp.**
+
+**Device 61 (mine, corrected by a worker with counts): I attributed a model to the wrong block.** The brief put `known.args.piece_len = 32768`,
+`piece_len / 16384 = 2`, `piece_len_ok … = true` on `E` at `:2712:5` and asked for the hard read. Counts: `piece_len` x0, `32768` x0, `16384` x0
+in that 12-line block; every one of the log's 2 occurrences of `32768` and 6 of `piece_len_ok` is in **`D` at `:2186:3`**. So the
+device-42 reading (real values ⇒ the model accuses the hypothesis, not the claim) belongs to `D`, and `E` is a `Count::Distance` block with a
+`j = 0` / `index = 0` degenerate one-step tree. Had I released the build on my attribution, `D`'s one live candidate would have stayed unpriced
+and I would have called `E` hypothesis-indicted on evidence that was not in its block. **Rule: before a model is quoted in an instruction, count
+the terms over that block's own lines and give the count.**
+
+**What the triage bought, priced.** `D`: one name, in the file, never tried -- `is_pow2-div-LEAF known.args.piece_len` (`proofs/Lib.antt:1173`,
+`piece_len_ok n ≡ true → is_pow2 (n / LEAF) ≡ true`), premise printed `true` by the model, absent from the call's list at `:2186-2194`
+(verified by me at the bytes). `E`: two hops, both identified from the file's own comment (`:2785-2790` says the gap out loud) and F's already
+proved `pw` (`:2791-2794`, `grind only (…, take-length known.args.leaves.now, pad_pow2-idem …)`), with hop 1 settled without a build by the
+checker's own printed substitution quoted at `:2601` (`padded-initial = pad_pow2-padded.result`) and testable as `refl`. `E`'s list has **no
+`take` name at all** -- that is why F's `pw` proves and E's `pad_pow2-of-eq` cannot: a rule whose premise *is* the equation to be had is not a
+lever. Held for its own build: E's `unfolding` line lacks `at`/`get_or`/`mate_of` (`SKILL.md:215`, "does not unfold here" → add the names), the
+one edit family that cannot make a name inert.
+
 ## 08:05-08:35: devices 57-58 -- a lever can be spent for a negative, and a falsifier can prove a hypothesis is load-bearing
 
 L19 (`tm-dev-L19.log`, `3388f411e5fdbe6d301a89141412ca70`): `found 1 error`, all five silence counters 0,
