@@ -476,6 +476,27 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 06:50-07:15: device 53 -- a `failed local let`s` count undercounts, and a depth wall named three times is still one wall
+
+L16 (`tm-dev-L16.log`): `found 3 errors` against L15's 1. The split of one `grind` into named terms is what I ordered and what I paid for,
+so both halves get said: it bought **names** (`hdir` and `hfu` prove; `hec`, `hne` and the guard die separately at `:6418:11`, `:6419:54`,
+`:6424:14`) and it bought **two more errors than yesterday**. All three refusals are the same first sentence and the same model sentence --
+`` `grind` stopped at its own limit of depth in what it computes (no option changes that), so the goal may hold`` -- with no counterexample, no
+demanded equation, no `field-0`. One wall, three carets.
+
+**Device 53: `failed local let`s` counts what the checker labels as a failed binding, and nothing else.** `hne` was counted, `hec` was refused at
+its own caret and counted as a block, so the counter read `1` for two failed bindings. Read the carets; never let that number answer "how many of
+my `let`s failed". Same family as device 47: a counter is only evidence for the question the checker itself answered.
+
+**What the split also proved, which is the part that compounds.** The shallow extraction works and the deep one does not:
+`dir_ok FUEL p.0 ≡ true` and `FUEL ≡ suc (FUEL - 1) = refl` both close, while both conjuncts of
+`dir_ok (suc f) t = is_dict t && not (nilp (get_rows t)) && every_child_ok f (get_rows t)` (`specs/Lib.antt:535`) die at the depth limit, along
+with the guard `any_row (get_rows p.0) ≡ false` that is `tree_ok`'s own `not (has_empty_key t)`. So the next release is the shape the refusal has
+been asking for since L12 -- three single-conclusion lemmas over `info`, `t` and `f`, non-`pub`, above the row, each carrying its own
+`unfolding` line: `tree_ok (suc f) info ≡ true → get info k_file_tree ≡ Some t →` the one fact. **Three, not one conjunctive record**: no field
+names to misname, which is what the other crate paid four builds for. And the worker caught a bug in *my* sketch before it cost anything -- the
+hypothesis must say `info : Value`, not `v`, because `tree_ok` takes the *info* while `get_rows` reads the tree value out of `p.1`.
+
 ## 06:20-06:50: devices 50-52 -- a patterned argument cannot be a bare variable, an inferred motive is not your text, and a `refl` true for the wrong reason is not a pin
 
 Three builds on the new root lemma (`tm-dev-L12/L13/L14.log`), all three read by me through `gate_stats`: L12 and L13 `found 1 error`,
