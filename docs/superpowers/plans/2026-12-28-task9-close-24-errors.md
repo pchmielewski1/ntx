@@ -1401,3 +1401,22 @@ k-builds-for-k-names blind probe while SEVEN other rows still refuse with unexam
 this file has come from guard-DECISION lemmas read off a model (HA, E's pw), not from grinding one row's
 wall. Route the ledger by which row's refusal a positive-result family fits, and return to D only when the
 only-audit can actually run.
+
+**A differential audit is only as honest as its premise, and `rows.py` owns "closed".** Build-26's ruling called
+the `verify-returns-clause-sound` row "closed, zero blocks" from roster memory. It is not closed: `rows.py
+--self-check` in the very log being audited names TWO of the seven open blocks on it (`2983:7`, `3008:7`) —
+and its `he` refuses with the IDENTICAL unlooked triple the audited row faces. The writer checked the premise
+against the arbiter before relying on it, which converted the candidate set from "evidence of load-bearing"
+to "witnesses of inertness": every name the sound row carries beyond ours (`h`, `hh`, `known.if-len-steps.is`,
+`known.len/len-2.ensures.value`) was killed by its own quoted clause — `h` is not even bindable outside
+`λ h.` (a name is visible only below its declaration), and `h, hh` sit in the sound row's `he` while it
+refuses the same triple, measured by the checker on the sibling. Controller premises about row status must be
+read from the arbiter's current output before a ruling quotes them; a roster is a summary, not a verifier.
+
+**The build-22 refutation does not travel from argument to loop output.** There, `layer` was a function
+ARGUMENT the guard never opened, so a stored-slot ≡ computed-root lemma forced all slots equal. Here the
+stored side is `get_or (fold_levels j …) 0` — a loop OUTPUT whose invariants (`loop-j.invariant.0/.1/.3`)
+are already in the row's list and relate it to `leaves`. Same SYNTAX, different epistemics: an equation over
+loop outputs is statable and ground-testable precisely because the invariants constrain the content; over
+an unopened argument it is dead on sight. When two claims "look like" the dead shape, name which side is
+constrained by what before invoking — or sparing — the refutation.
