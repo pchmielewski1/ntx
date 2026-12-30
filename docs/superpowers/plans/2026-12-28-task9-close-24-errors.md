@@ -476,6 +476,47 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 03:00-04:00: three refusals that were never tactics, and the tools that lied about them
+
+**The merkle crate's five `code-side summaries` were not weak tactics either.** `falsify_hashes32_*` called
+`root_of_leaves` / `root_from_layer` with a deliberately torn argument — a 31-byte slot, a 33-byte row — while the
+callee carries `requires { specs.hashes32 level }` (`src/lib.rt:431-437`; `hashes32` at `specs/Lib.antt:68-69` asks
+every row to be exactly 32 bytes). The obligation was `…-assert!root_of_leaves-requires`: **"you are calling a total
+function outside its precondition"**. No tactic answers that, and while they stood, `CLEAN` was unreachable for the
+crate — which is why a writer spending twelve builds on proof rows could never have greenlit it. The fix
+(`fb5aa2c`) routes each falsifier through `fold_level` / `layer_level_of`, which have no `requires`, and asserts the
+port's own output against ground terms; the claims in the doc comments survive verbatim, `requires { specs.hashes32
+level }` does not move, and the test author rewrote the section note that had cited the `-requires` goals as
+evidence, because after the fix that note would have been a lie. **Device 39: a falsifier that cannot elaborate
+falsifies nothing, and a falsifier whose two sides are definitionally equal falsifies nothing either** — the check on
+a re-expressed falsifier is "what would make this assertion fail?", here: message length 63 vs 64, and a dropped
+33rd byte `0xaa`.
+
+**Device 40: a field name is admissible only with the frame it was printed in.** Four refusals tonight were the same
+class — `i`, then bare `as_slice`, then `push`, then `pad_pow2-lev` — and **all four were names I had passed on** in
+a handoff or an authorisation, three of them from `G`'s notes, none checked against the record the caller actually
+holds. `pad_pow2-lev` was the near-miss: I authorised it by name for A, and the writer checked the printed frame
+(`verdict1.log:496-529`) first, found no such field, and came back with the real bridge (`length-fold_levels` `:318`
++ `length-pad_pow2` `:334` at the instances, plus the level identity from `proofs/Invariants.antt:212`) instead of
+spending a build on an `unresolved-name` regression. A cited contract record is an **atom**: the wrong field does not
+warn, it proves nothing.
+
+**Device 41: a guard that reports 1270 defects on an unmodified HEAD file is worse than no guard.** `let_check.py`
+counted 1270 "unterminated `let` bindings" in `src/tests.rt` — at HEAD too — because it reads AnTT binders
+(`let x : T = e in`) and `.rt` is Rust, where `let` ends in `;`. The worker reported it honestly as "pre-existing at
+HEAD", which is the right instinct, but the fix is the tool's: it now skips non-`.antt` files and says why, so an
+absence of output is an explained absence. Same class as the sabotage script that called a silent mutant log
+"inconclusive" when silence-plus-executed-actions **is** the finding: a measuring tool that cannot tell "clean" from
+"inapplicable" from "did not run" eventually certifies a lie.
+
+**Two protocol facts worth keeping.** The merkle writer ran a build before reporting the previous one, then
+disclosed it unprompted along with the reason (the earlier build had reintroduced `unresolved-name errors: 2`, which
+must not sit overnight) — noted, no penalty, and the pin/snapshot habit that exposed it stays. And `cite_check` is a
+**crate**-wide measure, so my `313 → 305` accusation was partly another writer's `tests.rt` moving under it; the
+writer's per-file account (112 → 108 cite lines, nine occurrences gone = three sentences each written three times,
+all three still present, distinct coordinates **64 → 68**) shows nothing was silenced. **When I accuse a worker of
+removing evidence, I owe it the per-file number, not the crate number.**
+
 ## 02:30-03:00: the last error is in a lemma family that nothing outside itself calls
 
 **`tree_child_ok-pred` is gone** — rewired and deleted with the comment block that had argued the downward
