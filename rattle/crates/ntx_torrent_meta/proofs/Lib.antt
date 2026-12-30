@@ -6435,8 +6435,27 @@ tree-ok-root-is_dict f info t h hp =
 tree-files-all_files : (info : Value) → tree_ok FUEL info ≡ true →
     sum_files (elim (tree_files_of FUEL info) [ None ↦ [] | Some fs ↦ fs ]) ≢ None →
     all_files (elim (tree_files_of FUEL info) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
-unfolding tree_files_of tree_ok walk rows_go walk_child walk_child_zero get the dir_ok every_row_ok tree_child_ok
-  child_ok_zero some nilp all_files spec_files all_components_ok sum_files sum_go FUEL
+-- Nineteen names opened the whole validator inside the same call that had to carry the file table, and that
+-- is `grind`'s own limit of depth (tm-dev-L15.log, tm-dev-L16.log, tm-dev-L17.log, tm-dev-L18.log all say it
+-- and no option changes it). Eight names stay, each because a branch asks for that reduction and nothing
+-- else: `tree_files_of` because `h` and both arms speak `elim (tree_files_of FUEL info)`, and opening it is
+-- one clause, `cond (tree_ok FUEL info) (walk FUEL (get info k_file_tree) []) None`; `tree_ok` and `the`
+-- because the `None` arm at the `elim` below closes only by absurdity -- `e : get info k_file_tree ≡ None`
+-- contradicts `ok : tree_ok FUEL info ≡ true` once `tree_ok` unfolds to
+-- "elim (get info k_file_tree) [ None ↦ false | Some t ↦ … ]" (specs/Lib.antt), and `the` is cited in that
+-- arm, a shut name being compared as an atom otherwise; `walk` because the row's whole route is the one
+-- step `walk FUEL (Some p.0) [] ≡ rows_go (FUEL - 1) (get_rows p.0) []`, its dictionary `cond` settled by
+-- `tree-ok-root-is_dict` rather than by opening `dir_ok` here; `sum_files` and `sum_go` because `h` says
+-- `sum_files … ≢ None` while the row below asks `sum_go … zero ≢ None` (specs/Lib.antt,
+-- "sum_files fs = sum_go fs zero"); `FUEL` because it is the closed 64-bit numeral every one of those
+-- reduces against. Twelve names go, every one of them a servant of the `walk-all_files` route this row no
+-- longer has: `dir_ok`, `rows_go`, `walk_child`, `walk_child_zero`, `every_row_ok`, `tree_child_ok`,
+-- `child_ok_zero`, `some`, `nilp`, `all_files`, `spec_files`, `all_components_ok`. The validation unfolds
+-- in the four `tree-ok-root-*` declarations' own contexts instead, and the table and the fold are matched
+-- syntactically against those lemmas' conclusions -- which is why `rows_go` and `all_files` need nothing
+-- opened here at all. `tree_ok` opens to a term that merely MENTIONS `dir_ok` as an atom: keeping one
+-- without the other is what makes this line cheap.
+unfolding tree_ok tree_files_of walk sum_files sum_go FUEL get the
 tree-files-all_files info ok h =
   let d = Option-decide (get info k_file_tree) in
   elim d
