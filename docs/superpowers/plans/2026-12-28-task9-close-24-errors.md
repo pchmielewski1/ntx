@@ -1474,3 +1474,19 @@ changes nothing. The exit still earned its build (sole blame relocated to the de
 cleaner control surface), but the general rule is the TEST, not the lever: run the byte-identity comparison
 before claiming "context is the cost"; when it holds, the lever that pays is fewer instances PER SEARCH
 (split the search — typed steps, each with its own budget), not fewer facts in scope.
+
+**The model's numerals are not binder facts — re-run the device-54 fork call under the GENERAL BINDER before
+any lever built on a witness value.** L33's missing-fact call ("the mv≡2 arm is refused at S1068 because
+ps ≡ 16385 is non-pow2") was model-contaminated: at the declaration's general binder, `plc` constrains ps
+only to 0 < ps ≤ MAX_PIECE (specs:827-829), and `get-lookup` is a get→lookup REWRITE, not a value supplier.
+At ps ≡ 16384 (= MIN_PIECE, pow2 — specs:118/892/885) `v2_piece_len` passes, the hybrid dispatch is legal,
+and `mv0-both-table` (file:2571, kept green by the file itself) witnesses the family's existence. So t1
+(¬mv≡2) was FALSE while all five hypotheses held, the split chain collapsed to the L33 bytes, and launching
+would have bought a byte-identity the writer could already prove on paper — the STOP was the correct build.
+Two consequences written: (1) the L32 partition's S1068-cutoff (dropping `hr` and the v2-walk names) was
+justified by the same contaminated read — the mv≡2 refutation genuinely needs L24's hand-chain, which runs
+through `hr` + `xr` (rootlessness transferred) + `root_shape`/`np_files`, not through a numeral; (2) a
+witness is an EXAMPLE, not a hypothesis: before a fork call or a step statement leans on a printed value,
+ask what the binder's own clauses force — the two-kinds-of-ℕ discipline applies to model numerals too.
+Pre-launch ground tests are what paid for this: the countermodel hunt on the STEP level caught what four
+build-level model readings missed.
