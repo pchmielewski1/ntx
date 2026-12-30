@@ -482,6 +482,22 @@ path_at-root_of ls i f h hp hlt =
     root_go-stable (log2 (length ls)) (length ls) ls h hle (le-pow2 (length ls)) in
   pa ∙ ap top_of st
 
+-- The same fact one step further, at the shape `verify`'s two rows actually ask for. `path_at-root_of`
+-- (proofs/Lib.antt:474-475, "1 ≤ length ls → length ls ≡ pow2 f → i < length ls →
+-- path_at ls i ≡ root_of ls") hands the walk's answer as `root_of ls`; a row then still has to connect
+-- that to `hash_eq … root ≡ true`, and `grind` never took the rewrite -- the `he` block of
+-- mk-dev-EI.log printed `path_at` three times and neither `path_at_go` nor `root_of` once. So the step
+-- goes here, over the level, the index and the root rather than over one step's `known.…` records, once,
+-- with hypotheses the rows can each discharge: premise two is the padding's length (`length-pad_pow2`
+-- with `pow2-log2-next_pow2`, proofs/Lib.antt:1165, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n") and
+-- premise four is the branch's own hash answer. Plain `grind`, not `grind only`: an unused name here is
+-- cost, not error, and this is a lemma of two facts.
+path_at-root_of-hash : (ls : List (List ℕ)) (i : ℕ) (root : List ℕ) →
+  1 ≤ length ls → length ls ≡ pow2 (log2 (length ls)) → i < length ls →
+  hash_eq (root_of ls) root ≡ true → hash_eq (path_at ls i) root ≡ true
+path_at-root_of-hash ls i root h1 h2 h3 h4 =
+  grind (path_at-root_of ls i (log2 (length ls)) h1 h2 h3, h4)
+
 -- So an honest proof -- one that is the level's own siblings at every step, which is what `path_ok_go`
 -- says, against the pair `ntx_fold_once` reads at `lev + j * 2 * 32` and `lev + (j * 2 + 1) * 32`
 -- (src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);") -- can only end at the tree's root. This half of `verify`'s contract
@@ -2758,7 +2774,7 @@ verify-returns-clause-exact known =
   -- conjunct says is `fold_levels loop-j.j (pad_pow2 padded-initial)`
   -- (proofs/Invariants.antt:229, "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)"), while
   -- `path_at-root_of` (proofs/Lib.antt:475, "i < length ls → path_at ls i ≡ root_of ls") and
-  -- `get_or-fold_levels-head` (proofs/Lib.antt:1061, "get_or (fold_levels e ls) zero zeros32 ≡ root_of ls") are
+  -- `get_or-fold_levels-head` (proofs/Lib.antt:1076-1077, "get_or (fold_levels e ls) zero zeros32 ≡ root_of ls") are
   -- stated at `log2 (length (pad_pow2 leaves))`. The exit test and the invariant's fuel
   -- conjunct squeeze `loop-j.j` onto `steps` (`verdict1.log:742`, "loop-j-test : { is : log2-steps.result ≤ loop-j.j; }";
   -- proofs/Invariants.antt:230, "now.j ≤ now.steps"), and three contract equations turn `steps` into
@@ -2808,8 +2824,13 @@ verify-returns-clause-exact known =
         known.args.leaves.now), le-next_pow2 (length known.args.leaves.now),
       get_or-fold_levels-head (log2 (length (pad_pow2 known.args.leaves.now)))
         (pad_pow2 known.args.leaves.now),
-      path_at-root_of (pad_pow2 known.args.leaves.now) known.args.index
-        (log2 (length (pad_pow2 known.args.leaves.now))),
+-- `path_at-root_of-hash` replaces the `path_at-root_of` instance that sat here: with the lemma in the
+-- list the old one cannot fire, and under `only` a name that never fires is an error. Its conclusion,
+-- read from its statement above, is "hash_eq (root_of ls) root ≡ true → hash_eq (path_at ls i) root ≡
+-- true" at exactly the goal's terms; premise two stays discharged by `length-pad_pow2` with
+-- `pow2-log2-next_pow2` (proofs/Lib.antt:1165, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n").
+      path_at-root_of-hash (pad_pow2 known.args.leaves.now) known.args.index
+        known.args.root.now,
       pw, je) steps 12800000 in
   grind only (pw, pk, he, known.hash_eq-2.ensures.value, known.as_slice-5.ensures.value,
     known.at-top.ensures.value, known.deref-2.ensures.value, known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3,
@@ -2866,7 +2887,7 @@ verify-returns-clause-sound known =
     -- used. `ℕ` and list rules are named because `only` does not read the file's default ruleset.
     -- one name, and the refusal itself handed it over: the model printed that the call
     -- `did not look into … length known.args.proof.now`, and the only declaration that reads that
-    -- term is `path_ok_go-of-first` (proofs/Lib.antt:1296,
+    -- term is `path_ok_go-of-first` (proofs/Lib.antt:1311-1312,
     -- "path_ok_first f ls i proof ≡ true → length proof ≡ f → path_ok_go f ls i proof ≡ true")
     -- cited at the instance below, whose second premise nothing here could supply. That premise is
     -- the branch's guard record: `if-len-steps` at this program point is the positive variant
@@ -2912,8 +2933,13 @@ verify-returns-clause-sound known =
           known.args.leaves.now), le-next_pow2 (length known.args.leaves.now),
         get_or-fold_levels-head (log2 (length (pad_pow2 known.args.leaves.now)))
           (pad_pow2 known.args.leaves.now),
-        path_at-root_of (pad_pow2 known.args.leaves.now) known.args.index
-          (log2 (length (pad_pow2 known.args.leaves.now)))
+-- `path_at-root_of-hash` replaces the `path_at-root_of` instance that sat here: with the lemma in the
+-- list the old one cannot fire, and under `only` a name that never fires is an error. Its conclusion,
+-- read from its statement above, is "hash_eq (root_of ls) root ≡ true → hash_eq (path_at ls i) root ≡
+-- true" at exactly the goal's terms; premise two stays discharged by `length-pad_pow2` with
+-- `pow2-log2-next_pow2` (proofs/Lib.antt:1165, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n").
+        path_at-root_of-hash (pad_pow2 known.args.leaves.now) known.args.index
+          known.args.root.now
         )
         steps 12800000 in
     let vo : verify_ok known.args.leaves.now known.args.index known.args.proof.now
