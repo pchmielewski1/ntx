@@ -1420,3 +1420,14 @@ are already in the row's list and relate it to `leaves`. Same SYNTAX, different 
 loop outputs is statable and ground-testable precisely because the invariants constrain the content; over
 an unopened argument it is dead on sight. When two claims "look like" the dead shape, name which side is
 constrained by what before invoking — or sparing — the refutation.
+
+**A term the model already printed is an unfolding already reachable — entering its name moves zero pool.**
+L30 added `meta_version_of` to the wall's grind list; the model came back byte-identical, hidden 62 = 62,
+pool moved zero terms (against L28's −4, the genuine deletion signature). The L29 print had ALREADY printed
+`meta_version_of info = Some x19` — grind reached the unfolding without the name; every printed arm of it is
+an arm of the elim over the value grind chose for `get info k_meta_version`. The split that survives is a
+CONSTRUCTOR-SHAPE gap (is the read `Some (Int z)`? which `cond` answers?), not an availability gap, and the
+I-stopped rule says `Some x11`/`Some x19` are unknowns, not a refutation. Before entering a definition name
+to reach a term, check whether the prior model already PRINTED that term: printed ⇒ the name is already
+there in effect, and the entry is inert by construction. The inventory diff asks "is the name present?"; this
+asks "is the EFFECT present?" — the second is the one that predicts pool movement.
