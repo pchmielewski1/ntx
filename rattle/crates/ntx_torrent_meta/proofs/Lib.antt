@@ -6241,6 +6241,151 @@ mutual
                walk-all_files fuel (Some v) prefix acc (grind (ht, eh)) hp
                  (grind (h, walk_child, is_dict))) ] ]
 
+-- The one fact about a cleaned key that the walk's prefixes depend on: `clean_key` never DELETES a byte.
+-- `clean_key c = cond (is_dot c) (0x5f ∷ []) (cond (is_dotdot c) (0x5f ∷ 0x5f ∷ []) (map slash_under c))`
+-- (specs/Lib.antt) and `slash_under c = cond (eqb c 0x2f) 0x5f c` (specs/Lib.antt), so a `/` becomes `_` and a
+-- key cleans empty exactly when it was empty to begin with. This is why the row below needs a premise about
+-- EMPTY keys and not about slashes: `key_ok c = not (has_byte c zero)` (specs/Lib.antt) says nothing about
+-- emptiness -- `key_ok [] ≡ true` -- so the emptiness has to come from the guard, which is where `tree_ok`
+-- puts it. Both clauses are ground once the definitions are read: `is_dot [] = eqb (length []) 1 && … = false`
+-- and `is_dotdot [] = false` (specs/Lib.antt), and `nilp (map slash_under (c ∷ k))` asks only the first
+-- element, which is the constructor `slash_under c ∷ …`.
+nilp-clean_key : (k : List ℕ) → nilp (clean_key k) ≡ nilp k
+nilp-clean_key [] = grind (clean_key, is_dot, is_dotdot, nilp, map)
+nilp-clean_key (c ∷ k) = grind (clean_key, is_dot, is_dotdot, nilp, map)
+
+-- The tree's own file table, at the STARTING prefix. The `*-all_files` family above carries
+-- `all_components_ok prefix` and `not (nilp prefix)`, and at `prefix := []` the second of them is `false`
+-- (`nilp [] = true`, specs/Lib.antt) -- the pair is the family's proxy for "the leaf's path
+-- `drop_empty (reverse prefix)` has a first component", and at the starting prefix the walk has pushed
+-- nothing, so the proxy is simply untrue there even though every file is safe. The files are safe for a
+-- different reason, and this row is that reason stated: with the guard, no row of the list has an empty key,
+-- so every emission happens under `clean_key k ∷ []` with `clean_key k` NON-EMPTY, and a leaf's path is
+-- `drop_empty (reverse (clean_key k ∷ [])) = clean_key k ≢ []`. The guard is not decoration -- the falsifier
+-- is a one-row tree `[ ( [] , leaf-of ) ]`, whose validation is entirely `true` (`key_ok [] ≡ true`, and
+-- `tree_child_ok-leaf-of-at-one : tree_child_ok 1 leaf-of ≡ true` is already a `refl`) while
+-- `walk_child zero leaf-of []` emits `leaf_file leaf-of [[]]`, whose path is
+-- `drop_empty (reverse [[]]) ≡ []` (`drop_empty [] = []`, `drop_empty (c ∷ rest) = cond (nilp c) (drop_empty
+-- rest) …`), and `components_ok [] = false` (specs/Lib.antt, "components_ok [] = false"). Without the guard
+-- this row is FALSE, and `all_files (elim (walk_child zero leaf-of [ [] ]) [ None ↦ [] | Some fs ↦ fs ]) ≡ false`
+-- says so in one line.
+-- The guard is spelled as `any_row rows ≡ false` rather than as the has_empty_key of a value for one reason:
+-- it is the same sentence, since specs/Lib.antt says "has_empty_key v = any_row (get_rows v)", stated of the
+-- row LIST this row quantifies over. Nothing then has to reduce the rows of a constructed dictionary back into
+-- a cons pattern, and dict_of sorts its entries, so the head of that list is not textually k. The caller
+-- supplies it at rows := get_rows p.0 straight from tree_ok's root arm.
+-- The fuel is `(suc fuel)` and not `fuel` because the row speaks the table that `tree_files_of` reads:
+-- `tree_files_of fuel info = cond (tree_ok fuel info) (walk fuel (get info k_file_tree) []) None` and
+-- `walk (suc fuel) v prefix = elim v [ None ↦ … | Some w ↦ cond (is_dict w) (rows_go fuel (get_rows w) prefix)
+-- None ]` (specs/Lib.antt), so the root's rows are walked one fuel BELOW the fuel `tree_ok` is stated at. The
+-- head is paid for by the two-fuel family -- `walk_child-all_files-le fuel (suc fuel) v (clean_key k ∷ [])` --
+-- so no `mutual` block is needed; the recursion is on the strict subterm `rest` and never through a `let`.
+rows_go-root-all_files : (fuel : ℕ) (rows : List (List ℕ × Value)) (acc : ℕ) →
+    every_row_ok fuel rows ≡ true → any_row rows ≡ false →
+    sum_go (elim (rows_go fuel rows []) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
+    all_files (elim (rows_go fuel rows []) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+rows_go-root-all_files zero [] acc ht hg h =
+  -- `rows_go _ [] _ = Some []` and `all_files [] = true` (specs/Lib.antt), so `h` reads `Some [] ≢ None` and
+  -- the answer is a clause of the fold. `rows_go` is a def that PATTERNS on its fuel, so the two clauses below
+  -- split `fuel` rather than leave it a variable: at a bare `fuel` the cons clause cannot fire and the whole
+  -- table stays an atom, which is the difference between this row and `rows_go-all_files-le` above.
+  grind (h, rows_go, all_files)
+rows_go-root-all_files (suc fuel) [] acc ht hg h =
+  grind (h, rows_go, all_files)
+rows_go-root-all_files zero ((k , v) ∷ rest) acc ht hg h =
+  -- THE split, and with the guard it is one arm, not two: the cons clause
+  -- `any_row ((k , _) ∷ rest) = cond (nilp k) true (any_row rest)` (specs/Lib.antt) read at `false` forbids an
+  -- empty `k`, and `nilp-clean_key` carries that across `clean_key`, whose other two branches answer `_ ∷ _`.
+  -- `acc` is `zero` here only in spirit -- it is whatever the fold reached -- so the sum equation cites
+  -- `sum_go-app` at `acc`, unlike `rows_go-all_files-le zero`, whose fuel-zero clause the fold also starts at.
+  let hn : nilp k ≡ false = grind (hg, any_row) in
+  let hc : nilp (clean_key k) ≡ false = grind (nilp-clean_key k, hn) in
+  let hr : any_row rest ≡ false = grind (hg, hn, any_row) in
+  let dn = Bool-decide (nilp (clean_key k)) in
+  elim dn
+    [ inl e ↦ grind (e, hc, hn, nilp-clean_key k, hg, any_row)
+    | inr e ↦
+        let tl = elim (rows_go zero rest []) as (λ x. List SpecFile) [ None ↦ [] | Some fs ↦ fs ] in
+        let d1 = Option-decide (walk_child_zero v (clean_key k ∷ [])) in
+        elim d1
+          [ inl e1 ↦ grind (h, e1, ht, e, rows_go, rows_go_join, all_files)
+          | inr p ↦
+              let d2 = Option-decide (rows_go zero rest []) in
+              elim d2
+                [ inl e2 ↦ grind (h, p.1, e2, ht, e, rows_go, rows_go_join, all_files)
+                | inr q ↦
+                    let ds = Option-decide (sum_go p.0 acc) in
+                    elim ds
+                      [ inl e3 ↦ grind (h, p.1, q.1, e3, ht, e, rows_go, rows_go_join,
+                          sum_go-app p.0 tl acc)
+                      | inr st ↦
+                          -- Spent fuel: the head answered `Some`, so it had a key left to emit -- `p.1` is the
+                          -- only term that forces `has_empty_key v` -- and at that shape
+                          -- `tree_child_ok zero v` IS the fuel-free `child_ok_zero v` (specs/Lib.antt,
+                          -- "tree_child_ok zero v = child_ok_zero v"), which is the premise
+                          -- `walk_child_zero-all_files` asks. Stated as terms, not left to `grind`, which in
+                          -- `rows_go-all_files-le zero` was handed the pair and looked into neither.
+                          let hk : has_empty_key v ≡ true =
+                            grind (p.1, walk_child_zero, leaf_file, has_empty_key) in
+                          let hc0 : child_ok_zero v ≡ true =
+                            grind (hk, every_row_ok-cons-head zero k v rest ht, tree_child_ok, child_ok_zero,
+                              leaf_ok, has_empty_key) in
+                          grind (h, p.1, q.1, st.1, ht, e, all_files-app,
+                            walk_child_zero-all_files v (clean_key k ∷ []) acc
+                              hc0
+                              (all_components_ok-clean_key-cons k []
+                                (grind (ht, every_row_ok, key_ok)) hc refl)
+                              refl
+                              (grind (h, p.1, q.1, e, st.1, rows_go, rows_go_join, sum_go-app p.0 tl acc)),
+                            rows_go-root-all_files zero rest st.0
+                              (every_row_ok-cons-tail zero k v rest ht) hr
+                              (grind (h, p.1, q.1, e, st.1, rows_go, rows_go_join,
+                                sum_go-app p.0 tl acc))) ] ] ] ]
+rows_go-root-all_files (suc fuel) ((k , v) ∷ rest) acc ht hg h =
+  let hn : nilp k ≡ false = grind (hg, any_row) in
+  let hc : nilp (clean_key k) ≡ false = grind (nilp-clean_key k, hn) in
+  let hr : any_row rest ≡ false = grind (hg, hn, any_row) in
+  let dn = Bool-decide (nilp (clean_key k)) in
+  elim dn
+    [ inl e ↦ grind (e, hc, hn, nilp-clean_key k, hg, any_row)
+    | inr e ↦
+        let tl = elim (rows_go (suc fuel) rest []) as (λ x. List SpecFile) [ None ↦ [] | Some fs ↦ fs ] in
+        let d1 = Option-decide (walk_child fuel v (clean_key k ∷ [])) in
+        elim d1
+          [ inl e1 ↦ grind (h, e1, ht, e, rows_go, rows_go_join, all_files)
+          | inr p ↦
+              let d2 = Option-decide (rows_go (suc fuel) rest []) in
+              elim d2
+                [ inl e2 ↦ grind (h, p.1, e2, ht, e, rows_go, rows_go_join, all_files)
+                | inr q ↦
+                    let ds = Option-decide (sum_go p.0 acc) in
+                    elim ds
+                      [ inl e3 ↦ grind (h, p.1, q.1, e3, ht, e, rows_go, rows_go_join,
+                          sum_go-app p.0 tl acc)
+                      | inr st ↦
+                          -- The head's files are clean because the pushed prefix is the one component the guard
+                          -- guarantees is non-empty: `all_components_ok-clean_key-cons`' premises are `key_ok k`
+                          -- (the first conjunct of
+                          -- `every_row_ok fuel ((k , v) ∷ rest) = (key_ok k && (tree_child_ok fuel v && …))`,
+                          -- specs/Lib.antt), `nilp (clean_key k) ≡ false` above, and `all_components_ok [] = true`,
+                          -- a `refl`; `not (nilp (clean_key k ∷ [])) ≡ true` is a `refl` by the clause
+                          -- `nilp (_ ∷ _) = false` (specs/Lib.antt). The join is `all_files-app` over
+                          -- `rows_go_join (Some a) (Some b) = Some (a ++ b)`, and the tail is this row at the
+                          -- strict subterm `rest` with the fold's own accumulator `st.0`.
+                          grind (h, p.1, q.1, st.1, ht, e, all_files-app,
+                            walk_child-all_files-le fuel (suc fuel) v (clean_key k ∷ []) acc
+                              (omega)
+                              (every_row_ok-cons-head (suc fuel) k v rest ht)
+                              (all_components_ok-clean_key-cons k []
+                                (grind (ht, every_row_ok, key_ok)) hc refl)
+                              refl
+                              (grind (h, p.1, q.1, e, st.1, rows_go, rows_go_join,
+                                sum_go-app p.0 tl acc)),
+                            rows_go-root-all_files (suc fuel) rest st.0
+                              (every_row_ok-cons-tail (suc fuel) k v rest ht) hr
+                              (grind (h, p.1, q.1, e, st.1, rows_go, rows_go_join,
+                                sum_go-app p.0 tl acc))) ] ] ] ]
+
 -- The tree, at the fuel `files_of` and `acceptable` both use. `tree_ok` (specs/Lib.antt:563-564,
 -- "tree_ok fuel info = elim (get info k_file_tree)") is what refuses
 -- a `None` tree and a top-level empty key and asks `dir_ok` of the dictionary, so one cut on `get info k_file_tree`
@@ -6255,9 +6400,13 @@ tree-files-all_files info ok h =
   let d = Option-decide (get info k_file_tree) in
   elim d
     [ inl e ↦ grind (ok, e, tree_ok, tree_files_of, the)
-    | inr p ↦ grind (ok, h, p.1,
-        walk-all_files FUEL (Some p.0) [] zero (grind (ok, p.1, tree_ok)) refl
-          (grind (ok, tree_ok)) (grind (h, p.1, tree_files_of, tree_ok, walk, sum_files))) ]
+    | inr p ↦ grind (ok, h, p.1, tree_ok, tree_files_of, walk, rows_go, rows_go_join, sum_files, sum_go,
+        any_row, has_empty_key, all_files, nilp,
+        rows_go-root-all_files (FUEL - 1) (get_rows p.0) zero
+          (every_child_ok-then-every_row_ok (FUEL - 1) (get_rows p.0)
+            (grind (ok, p.1, tree_ok, dir_ok, every_child_ok, is_dict)))
+          (grind (ok, p.1, tree_ok, has_empty_key, any_row))
+          (grind (h, ok, p.1, tree_files_of, tree_ok, walk, rows_go, rows_go_join, sum_files, sum_go))) ]
 
 -- The v2 arm of `files_of`. `v2_body` (specs/Lib.antt:1043-1052, "elim (tree_files_of FUEL info)") puts the
 -- tree's own table in front of
