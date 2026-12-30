@@ -3054,6 +3054,26 @@ verify-returns-clause-sound known =
       grind only (known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0,
         known.loop-i.invariant.1, known.loop-i-test.is, known.len-n.ensures.value,
         take-length known.args.leaves.now, pad_pow2-idem known.args.leaves.now) in
+    -- ruling 33 (UC), premise 2: the `hjx` pattern at the slot -- typed carrier whose
+    -- statement IS the slot type as the refusal printed it,
+    -- (mk-dev-SL.log:51, "length known.args.proof.now ≡ known.loop-j.j"),
+    -- proven squeeze passed BY NAME: the inline grind is REPLACED, not wrapped.
+    -- Four entries, all from this grind's own list: `known.len-2.ensures.value` and
+    -- (verdict1.log:701, "if-len-steps : { is : len-2.result ≡ log2-steps.result; }")
+    -- join `length known.args.proof.now` to `known.log2-steps.result`; the ≤-pair
+    -- squeezes `known.loop-j.j` onto that same term: (verdict1.log:742, "loop-j-test : { is : log2-steps.result ≤ loop-j.j; }")
+    -- below, (proofs/Invariants.antt:230, "now.j ≤ now.steps") above, with
+    -- (verdict1.log:717, "steps = log2-steps.result") substituting `steps` by the given record. The row's
+    -- own comment above (`len-2.ensures.value` plus `log2-steps.ensures.value` turn
+    -- it into the length equation) already licensed exactly this squeeze. No-duty
+    -- drops: the expansion family (log2-steps/next_pow2/len-n/length-pad_pow2) has
+    -- no duty here -- both sides meet at `known.log2-steps.result` directly.
+    -- Pool audit: `hs` sits with the other carriers, cited only as the argument,
+    -- never in the outer list; `≤` components live INSIDE the carrier where their
+    -- types cannot compete with any slot (NG device).
+    let hs : length known.args.proof.now ≡ known.loop-j.j =
+      grind only (known.if-len-steps.is, known.len-2.ensures.value,
+        known.loop-j-test.is, known.loop-j.invariant.2) in
     let pk : path_ok_go (log2 (length (pad_pow2 known.args.leaves.now)))
         (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now ≡ true =
       grind only (known.loop-j.invariant.3, known.loop-j.invariant.2, known.loop-j-test.is,
@@ -3071,7 +3091,7 @@ verify-returns-clause-sound known =
             known.loop-i.invariant.0, known.loop-i.invariant.1, known.loop-i-test.is,
             known.len-n.ensures.value, pad_pow2-idem known.args.leaves.now,
             pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now))
-          (grind only (known.if-len-steps.is, known.len-2.ensures.value, known.log2-steps.ensures.value)))
+          hs)
         steps 12800000 in
     -- the answer read back at the terms the goal binds: under `only` a hypothesis is read only for
     -- those terms, and `known.hash_eq-2.result` is not one of them, which is why the model printed
