@@ -41,10 +41,12 @@ import argparse
 import collections
 import contextlib
 import io
+import os
 import pathlib
 import re
 import sys
 import tempfile
+import time
 
 KIND = re.compile(r"^error:\s*(.*)")
 LOC = re.compile(r"--> (\S+?):(\d+):(\d+)")
@@ -487,6 +489,12 @@ def report(log, root):
     if stale:
         print(f"   STALE: this log predates the current text of {', '.join(stale)} -- the numbers above describe"
               " a file that has since been edited. Rebuild before quoting any of them.")
+        print("   STALE detail: blame is mapped by caret against the LIVE file, so every caret below an edited"
+              " line is now attributed to the wrong declaration -- `proof declarations that failed` and"
+              " `unattributed` will disagree with the verdict this log actually produced (a real case:"
+              " `proof declarations that failed: 7, unattributed: 0` re-read as `4` and `5` after an 11-line"
+              " insertion). Quote the numbers taken while the log was fresh, and compare two logs by BLOCK BYTES"
+              " (kind + first sentence + model, coordinates ignored), never by re-adjudicating an old log.")
     for k, n in kinds.most_common():
         print(f"   {n:>4}  {k}")
     print(f"   parse aborts {len(parse)}   unresolved-name errors {len(unres)}"
@@ -778,6 +786,32 @@ def self_check():
                                        "INFO: 1 process: 1 internal.\n"
                                        "INFO: Build completed successfully, 1 total action\n"), \
             "a build that executed no action proved nothing, however green its last line reads"
+
+    # A stale log must explain itself, not silently disagree with its own verdict line. Measured 2026-12-30:
+    # `mk-dev-EK.log` said `proof declarations that failed: 7, unattributed: 0` when fresh, and re-read after
+    # an 11-line insertion in the file it describes it said `4` and `5` -- blame is mapped by caret against the
+    # LIVE file, so every caret below the edit points at the wrong declaration. An agent that trusts the
+    # re-read either "discovers" three closed rows or starts chasing five phantom unattributed blocks.
+    with tempfile.TemporaryDirectory() as td:
+        d = pathlib.Path(td)
+        (d / "crates/x/proofs").mkdir(parents=True)
+        (d / "crates/x/proofs/Lib.antt").write_text("x" * 600 + "\n", encoding="utf-8")  # 1 line, caret 9 is gone
+        out = io.StringIO()
+        # The log names its file by a repo-RELATIVE path, exactly as Bazel prints it, and the staleness check
+        # resolves that path against the CWD -- so this case has to run from the temporary repo it built.
+        here = pathlib.Path.cwd()
+        os.chdir(d)
+        f = d / "old.log"
+        f.write_text("--> crates/x/proofs/Lib.antt:9:4\n\n   Something that was true when this log was written\n"
+                     "\nfound 1 error\n", encoding="utf-8")
+        os.utime(f, (time.time() - 3600, time.time() - 3600))   # staleness is by mtime: the log must really
+                                                                 # predate the file it describes
+        with contextlib.redirect_stdout(out):
+            report(str(f), str(d / "crates/x"))
+        assert "STALE" in out.getvalue(), "a log whose file has moved must be marked stale"
+        assert "STALE detail" in out.getvalue() and "BLOCK BYTES" in out.getvalue(), \
+            "stale must say WHY the counters differ from the verdict and what to compare instead"
+        os.chdir(here)
 
     print("self-check ok")
 

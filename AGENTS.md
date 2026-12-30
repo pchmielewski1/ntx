@@ -12,7 +12,10 @@ from; a report that does not is rejected. Skill sources live in `~/.agents/skill
 Builds go through `bash /tmp/opencode/ntx/bz.sh <log> build --keep_going --jobs=6 //crates/<X>:<X>` and
 nothing else. `rattle/tools/acquire-lock.sh` is the ONLY implementation of the Bazel lock and
 `bz.sh`/`tools/gate.sh` source it; never create, write, or remove anything at `/tmp/opencode/ntx/BAZEL.LOCK`
-by hand — a hand-made file there is a denial of service on every other agent (2026-12-30). Verdicts come
+by hand — a hand-made file there is a denial of service on every other agent (2026-12-30). **Never edit `/tmp/opencode/ntx/bz.sh` while a build is in flight**: bash reads a running script
+incrementally, so editing it under a live wrapper corrupts that build mid-stream (it printed none of the
+wrapper's own verdict lines and wrote no log, 2026-12-30 17:19). Edit a copy and move it into place when the
+lock is free. Verdicts come
 only from `rattle/tools/gate_stats.py` and blame only from `rattle/tools/rows.py … --self-check`, run from
 `rattle/tools/`, never from a copy in `/tmp`.
 
