@@ -2898,6 +2898,30 @@ verify-returns-clause-exact known =
     grind only (known.loop-j-test.is, known.loop-j.invariant.2, known.log2-steps.ensures.value,
       known.next_pow2.ensures.value, known.len-n.ensures.value,
       length-pad_pow2 known.args.leaves.now) in
+  -- ruling 31 (RK), wall 1 of the fold-twin pair: the checker's own sentence at 2929:5 --
+  -- "prove part goal lemma its own, fewer hypotheses reach" -- executed at the
+  -- `path_at-root_of-hash` premise boundaries. `hp2` is the equation (proofs/Lib.antt:492, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n")
+  -- licensed; `hp4` the fold chain:
+  -- (verdict1.log:744, "⟦result ≡ get_or xs.now i specs.zeros32⟧ where xs = deref-2.result, i = 0, result = at-top.result; };")
+  -- (verdict1.log:745, "⟦result.now ≡ self.now⟧ where self = { now = at-top.result; },")
+  -- (proofs/Invariants.antt:229, "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)"), the fold-head lemma
+  -- (proofs/Lib.antt:1077, "get_or (fold_levels e ls) zero zeros32 ≡ root_of ls") + `pw` + `je`.
+  -- Pool audit: both carriers cited-only, zero new pool entries; outer list byte-unchanged.
+  let hp2 : length (pad_pow2 known.args.leaves.now) ≡ pow2 (log2 (length (pad_pow2 known.args.leaves.now))) =
+    grind only (length-pad_pow2 known.args.leaves.now, pow2-log2-next_pow2 (length
+      known.args.leaves.now)) in
+  let hp4 : hash_eq (root_of (pad_pow2 known.args.leaves.now)) known.args.root.now ≡ true =
+    grind only (h, known.hash_eq-2.ensures.value, known.as_slice-5.ensures.value,
+      known.at-top.ensures.value, known.deref-2.ensures.value, known.loop-j.invariant.0,
+      known.loop-j.invariant.1, known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0,
+      known.loop-i.invariant.1, known.loop-i-test.is, known.len-n.ensures.value,
+      known.log2-steps.ensures.value, known.next_pow2.ensures.value, pw, je,
+      get_or-fold_levels-head (log2 (length (pad_pow2 known.args.leaves.now)))
+        (pad_pow2 known.args.leaves.now), length-pad_pow2 known.args.leaves.now,
+      pow2-log2-next_pow2 (length known.args.leaves.now), log2-pow2, is_pow2-next_pow2 (length
+        known.args.leaves.now), le-next_pow2 (length known.args.leaves.now),
+      pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+      pad_pow2-idem known.args.leaves.now) in
   let pk : path_ok_go (log2 (length (pad_pow2 known.args.leaves.now)))
       (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now ≡ true =
     grind only (known.loop-j.invariant.3, known.loop-j.invariant.2, known.loop-j-test.is,
@@ -2943,7 +2967,11 @@ verify-returns-clause-exact known =
 -- true" at exactly the goal's terms; premise two stays discharged by `length-pad_pow2` with
 -- `pow2-log2-next_pow2` (proofs/Lib.antt:1165, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n").
       path_at-root_of-hash (pad_pow2 known.args.leaves.now) known.args.index
-        known.args.root.now,
+        known.args.root.now
+        (grind only (known.if-n.is, known.if-n-eq0.is, known.len-n.ensures.value))
+        hp2
+        (grind only (known.if-len-index.is, known.len-n.ensures.value))
+        hp4,
 -- the ruling's link, cited at the loop's count: `je` is its first premise, the two
 -- passed guards above this list give the other two through `len-n.ensures.value`.
       top-of-padding-is-path known.args.leaves.now known.loop-j.j known.args.index,
@@ -3011,6 +3039,18 @@ verify-returns-clause-sound known =
     -- negation at :699 belongs to the other point, and this row's own `let vo` cites the field and
     -- prints no block), and `len-2.ensures.value` plus `log2-steps.ensures.value`, both already in
     -- this list, turn it into `length proof.now ≡ log2 (length (pad_pow2 leaves))`.
+    -- ruling 31 (RK), wall 2 of the fold-twin pair: same sentence at 3016:7; the fold is
+    -- `path_ok_go`'s recursion at the symbolic fuel. The instance's three equations become
+    -- typed steps: `kj` = the twice-executed squeeze (je/hjx bytes, all six entries in THIS
+    -- list already); premise 1 inline -- (specs/Lib.antt:457, "path_ok_first zero _ _ proof = true") ignores ls, so
+    -- (proofs/Invariants.antt:229, "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)")-style transport over the padding family
+    -- suffices; premise 2 inline = the guard chain (verdict1.log:701, "{ is : len-2.result ≡ log2-steps.result")
+    -- plus the two contract equations, this block's comment already licensing it.
+    -- Pool audit: cited-only carriers, zero new pool entries; outer list byte-unchanged.
+    let kj : known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now)) =
+      grind only (known.loop-j-test.is, known.loop-j.invariant.2, known.log2-steps.ensures.value,
+        known.next_pow2.ensures.value, known.len-n.ensures.value,
+        length-pad_pow2 known.args.leaves.now) in
     let pk : path_ok_go (log2 (length (pad_pow2 known.args.leaves.now)))
         (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now ≡ true =
       grind only (known.loop-j.invariant.3, known.loop-j.invariant.2, known.loop-j-test.is,
@@ -3022,8 +3062,13 @@ verify-returns-clause-sound known =
         pad_pow2-idem known.args.leaves.now, length-pad_pow2 known.args.leaves.now,
         pow2-log2-next_pow2 (length known.args.leaves.now), log2-pow2, is_pow2-next_pow2 (length
           known.args.leaves.now),
-        path_ok_go-of-first (log2 (length (pad_pow2 known.args.leaves.now)))
-          (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now)
+        path_ok_go-of-first known.loop-j.j
+          (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now
+          (grind only (known.loop-j.invariant.3, known.pad_pow2-padded.ensures.value,
+            known.loop-i.invariant.0, known.loop-i.invariant.1, known.loop-i-test.is,
+            known.len-n.ensures.value, pad_pow2-idem known.args.leaves.now,
+            pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now))
+          (grind only (known.if-len-steps.is, known.len-2.ensures.value, known.log2-steps.ensures.value)))
         steps 12800000 in
     -- the answer read back at the terms the goal binds: under `only` a hypothesis is read only for
     -- those terms, and `known.hash_eq-2.result` is not one of them, which is why the model printed
