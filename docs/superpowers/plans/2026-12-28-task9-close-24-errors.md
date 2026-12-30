@@ -1538,3 +1538,13 @@ caller's hypotheses to the lemma's premises, not the lemma. Price the bridge as 
 re-list, re-split, or suspect the proved base. Pair it with the elaboration test for citation health: a
 resource-limit refusal AFTER a named-in-list citation with `failed local lets: 0` means the citation
 elaborated — `poison: none` is then a real none, unlike the never-elaborated flavor.
+
+**An assembled carrier gets a free-name audit before the build — a name that is legal in the NEIGHBOURING
+row is the cheapest way to kill a row before its wall.** RK's twin-pair split died half-tested: `hp4`'s grind
+list opened with `h`, bound only by the sound row's binder, imported from the rendering of the row the chain
+was copied from; unresolved-name killed the declaration before the wall, and the wall's silence must NOT be
+read as budget-wall evidence. Rule: for every carrier assembled from parts, enumerate the free names of the
+statement and of the proof list and assert each is bound by the HOST row's binders — the q()-computed-slice
+discipline that catches coordinates catches tokens too. Companion rule: a declared-but-never-cited carrier
+(dangling) is deleted under the subsumed-entry rule, not kept "for later" — a fuel carrier whose instance was
+written with the raw term is a comment with a type.
