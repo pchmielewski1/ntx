@@ -2155,6 +2155,12 @@ verify_piece_layer-returns-clause-exact known =
   let e : pow2 (layer_L known.args.piece_len) * LEAF ≡ known.args.piece_len = pow2-layer_L known.args.piece_len ok in
   let qe : pow2 (log2 (known.args.piece_len / LEAF)) ≡ known.args.piece_len / LEAF =
     pow2-log2-of-is_pow2 (known.args.piece_len / LEAF) (is_pow2-div-LEAF known.args.piece_len ok) in
+  -- nl copied byte for byte from the sibling row below at 2223, from hypotheses this row owns:
+  -- qe above and the definitions its own unfolding line already names. The guard in the model at
+  -- 2186 spells this exact equation, and a closed let instantiates nothing, which is the budget
+  -- this row's refusal counts -- grind stopped at its own limit of instances of lemmas.
+  let nl : pow2 (layer_L known.args.piece_len) ≡ known.args.piece_len / LEAF =
+    grind (qe, pow2, layer_L, blocks_per_piece, LEAF, lengths) in
   -- The spec's own names are on the `unfolding` line, not in the list: `grind` stopped at its own limit of
   -- instances of lemmas with them listed here (`bm15/` of `mk-dev-AP.log`). What is left are the six facts
   -- about this piece length and the two `next_pow2` instances the `target` test reads.
@@ -2183,7 +2189,7 @@ verify_piece_layer-returns-clause-exact known =
   -- guard reads. The answer's own identity is the four calls the branch makes, each at its contract
   -- equation: the subtree hash, the stored slot read by `at`, the two slice borrows and `hash_eq`.
   -- The `ℕ` rules are named because `only` does not read the file's default ruleset.
-  grind only (ok, ip, pe, ge, e, qe, known.piece_len_ok.ensures.value,
+  grind only (ok, ip, pe, ge, e, qe, nl, known.piece_len_ok.ensures.value,
     known.if-not-piece_len_ok.is, known.len.ensures.value, known.if-len-piece_index.is,
     known.log2-e.ensures.value, known.pow2-target.ensures.value, known.len-2.ensures.value,
     known.ceil_div.ensures.value, known.if-target-ceil_div.is, known.requires,
@@ -2706,10 +2712,20 @@ verify-returns-then-not-hash_eq-clause-exact known =
   -- left over decides `verify_ok`'s cond from the branch's guards and those two, with no whole
   -- `known` record. The padding's length family goes with `hn`, whose level is
   -- `fold_levels j (pad_pow2 leaves)`.
+  -- The two hops this file already says the row needs (`:2785-2790`; hop 2 is `pw` two rows below,
+  -- copied verbatim, not rewritten). Hop 1 is the checker's own naming of the loop's initialiser:
+  -- the substitution printed for this row reads `padded = fold_level-padded.result; ix = ix.result;
+  -- j = j.result; padded-initial = pad_pow2-padded.result` (`:2601`, from `verdict1.log:740`). If it
+  -- is definitional `refl` closes it; if the projection does not resolve, the field is not
+  -- reachable from this file and the lever is the wrong one -- both are answers.
+  let pw : pad_pow2 known.pad_pow2-padded.result ≡ pad_pow2 known.args.leaves.now =
+    grind only (known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0,
+      known.loop-i.invariant.1, known.loop-i-test.is, known.len-n.ensures.value,
+      take-length known.args.leaves.now, pad_pow2-idem known.args.leaves.now) in
   let hn : hash_eq (get_or (fold_levels known.loop-j.j (pad_pow2 known.args.leaves.now))
         (mate_of (known.args.index / pow2 known.loop-j.j)) zeros32)
         (get_or known.args.proof.now known.loop-j.j zeros32) ≡ false =
-    grind only (known.hash_eq.ensures.value, known.as_slice-2.ensures.value,
+    grind only (pw, known.hash_eq.ensures.value, known.as_slice-2.ensures.value,
       known.as_slice-3.ensures.value, known.at-mate.ensures.value, known.element-proof.is,
       known.deref.ensures.value, known.mate_index.ensures.value, known.if-not-hash_eq.is,
       known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3, known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
