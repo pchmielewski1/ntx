@@ -1361,3 +1361,20 @@ condition precisely so the writer can refuse it; a refusal that quotes reducing 
 (`piece_len_ok :265/:262`, `layer_L :271/:226/:186/:183`, `ceil_div :143`, `zeros32 :56`, `replicate :56-57`)
 is the highest-value report shape that exists — the ledger shows `21 → 21`, nothing consumed, and the same
 18 minutes stay available for a claim that survives contact with the spec.
+
+**A green precedent travels only as far as its context — a frame record is a context.** The L26 lever added
+`get-lookup info k_length` / `get-lookup info k_files` to a lemma over RAW variables, licensed by green
+lets at the same keys (`:1437`, `:1438`, `:2473`). Burn: model byte-identical by `diff`, hidden terms
+139 → 139 — nothing consumed. Those lets sit on a **frame record** (`known.args.info.now`) whose
+`ranges`-family facts make the `entries_of` side land; at raw variables the file's own note
+(`proofs:226-228`) says grind keeps `get <record> k` in its own class and never reaches `lookup`. Before
+citing a green precedent for an instantiation FORM, compare the host context (record vs variable, what
+facts name its subterms), not just the key and the shape. The licensed alternative at raw variables is
+the partial that FORCES the shape — the L22 `get-Dict-view`/`get-Dict-back` pair making one
+`info ≡ Dict <rows>` choice — which is also what a model that prints nothing info-side for three runs is
+asking for.
+
+**Byte-identity of the MODEL (diff, not impression) is the consumption test, and the hidden-term count is
+its cheap proxy.** L24→L25: 80→139 = instances consumed, walk went further. L25→L26: 139→139 with the
+model block diff-empty = nothing consumed, whatever wall-clock the action took (83s vs 40s — elapsed time
+is not evidence, the printed pool is). Report both when claiming a burn.
