@@ -6730,6 +6730,62 @@ files_meta_eqb-sum-and-has_root (x ∷ xs) (fm ∷ rest) acc xfer =
   grind (xfer, l, r,
     files_meta_eqb-sum-and-has_root xs rest (acc + spec_length x) tail-xfer)
 
+-- L24 (campaign item 2 NARROWED, controller ruling, `tm-dev-L24.log`): the thirteenth ask's last hop. The
+-- `if_v1 m` ask's `Some bs` arm ends in one comparison (specs/Lib.antt:1211-1224,
+-- "eqb ((length bs) / HASH_LEN) (ceil_total (meta_files m) m.piece_length)"), and L23's stable residue said
+-- nothing in the pool derives it. This declaration states JUST that arm's decision -- NOT the bridge that
+-- claims `if_v1 m ≡ true` (that needs the align_go/end_go stock that exists nowhere; ruled against) -- with
+-- the hypothesis set fixed by quoting, every antecedent nameable at the row. The spine, clause by clause:
+-- (specs/Lib.antt:919-924, "n_hashes info = elim (get_bytes info k_pieces) [ None ↦ zero | Some bs ↦
+-- cond (nilp bs) zero (cond (eqb ((length bs) % HASH_LEN) zero) ((length bs) / HASH_LEN) zero) ]") -- under
+-- the two Bool antecedents that reads `length bs / HASH_LEN`; (specs/Lib.antt:938-946, v1_body's second
+-- cond, "cond (eqb (n_hashes info) (ceil_total fs ps))") with `fs` the `Some` payload of
+-- (specs/Lib.antt:419-431, "v1_files_of info name") -- and `files_of` at (specs/Lib.antt:910-914,
+-- "elim (meta_version_of info) [ None ↦ None | Some mv ↦ cond (eqb mv 2) (tree_files_of FUEL info)
+-- (v1_files_of info name) ]") dispatches on the SAME term `acceptable` dispatches on
+-- (specs/Lib.antt:1079-1081, "cond (eqb mv 2) (v2_body info whole name ps) (v1_body info ps)"), so
+-- `spec_files (files_of info (name_or info)) ≡ fs` is congruence, not a lemma; the sum then moves by the
+-- declaration above at `acc ≡ zero`, and `ps` reaches `m.piece_length` through `pc` below. GROUND TEST,
+-- both families, before writing: v1 family the chain above forces the comparison; v2 family with
+-- `not (has_root (meta_files m)) ≡ true` is UNSATISFIABLE -- (specs/Lib.antt:479-486, root_shape:
+-- "cond (eqb len zero) (not (some (get props k_pieces_root)))" with the positive-length arm demanding a
+-- 32-byte root) makes every rootless leaf zero-length, so (specs/Lib.antt:689-691,
+-- "np_files (f ∷ rest) ps = ceil_div (spec_length f) ps + np_files rest ps") gives zero and
+-- (specs/Lib.antt:1022, "cond (eqb n (np_files treefiles ps))") contradicts `nilp bs ≡ false` +
+-- "% 20 ≡ zero" (`length bs ≥ 20` ⇒ `n ≥ 1`). The padding-row falsifier candidate is dead for the same
+-- reason: zero-length rows cannot misalign a sum. `not (has_root (meta_files m))` is LOAD-BEARING --
+-- without it the aligned hybrid (two 20-byte files at `ps = 16384`, padding row, two hashes) satisfies
+-- every other antecedent and answers `eqb 2 1` `false`; it is one of `if_v1`'s own three guard conjuncts
+-- (specs/Lib.antt:1213) which the row's model already prints `true`. The other two guard facts are NOT
+-- taken: `some m.v1_pieces` is derivable from `gb`, `opt_none m.v2_file_tree_root` names no term in the
+-- conclusion. Nothing else is taken either: no contract blocks, no `known`, no `all_files` machinery, no
+-- align_go/end_go -- those stay the caller's, and the `v1_body` conjuncts `nilp fs ≡ false` and
+-- `total ≠ 0` are internal to `ok`. CAST LINK, probed before ruling the shape in: this crate's proofs
+-- contain NO row comparing `m.piece_length` against spec-side ℕ (grep of `u32`/`cast` outside comments:
+-- empty), so no in-lemma cast derivation has precedent; the nameable route it is -- the literal
+-- `piece_length: ps as u32` (src/lib.rt:1581) sits in the `let meta` binding and its frame is
+-- `known.at-cast-meta`, which the row already cites (proofs/Lib.antt:7231-7232,
+-- "`in-Some-files_of` together are what the free `m` was missing"), and `piece_length_of`'s cond (specs/Lib.antt:829,
+-- "cond (ltb zero ps && leb ps MAX_PIECE) (Some ps) None") with MAX_PIECE = 2^26 (specs/Lib.antt:123) is
+-- far under 2^32, so `plc` and `pc` are readable there together. `ps` is a parameter so the row
+-- instantiates it at `known.in-Some-piece_length.field-0` and the conclusion keeps the arm's verbatim
+-- term `ceil_total (meta_files m) m.piece_length`. If the build refuses HERE on the v2 refutation's
+-- distance, that is the priced split (tree-walk stock), not a thing to patch in this build.
+acceptable-v1-arm-count : (info whole : Value) (m : TorrentMeta) (bs : List ℕ) (ps : ℕ) →
+    acceptable info whole ≡ true →
+    piece_length_of info ≡ Some ps →
+    m.piece_length ≡ ps →
+    get_bytes info k_pieces ≡ Some bs →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    not (has_root (meta_files m)) ≡ true →
+    nilp bs ≡ false →
+    eqb (length bs % HASH_LEN) zero ≡ true →
+    eqb (length bs / HASH_LEN) (ceil_total (meta_files m) m.piece_length) ≡ true
+unfolding acceptable v1_body n_hashes piece_length_of files_of name_or get_bytes some meta_files file_metas_of
+acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
+  grind (ok, plc, pc, gb, xr, hr, nb, md,
+    files_meta_eqb-sum-and-has_root (spec_files (files_of info (name_or info))) m.files zero xr)
+
 -- THE ROW WAS ASKING FOR A FALSE THING, and the falsity was in `specs/`, not in this file. The conjunct is
 -- `valid_meta`'s third (specs/Lib.antt:1274, "× (all_files (meta_files m) ≡ true)"), and until this round
 -- `all_files` was a conjunctive fold over a `false` base: `all_files [] = false` with a step ending
@@ -7265,6 +7321,8 @@ validate-returns-clause-shape known m eq =
       m.files xfer (all_files-of-acceptable-table known.args.info.now known.args.whole.now ok),
     files_meta_eqb-sum-and-has_root (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
       m.files zero xfer,
+    acceptable-v1-arm-count known.args.info.now known.args.whole.now m known.dict_bytes.result
+      known.in-Some-piece_length.field-0,
     known.in-Some.is, known.in-Some-files_of.is, known.in-Some-piece_length.is,
     known.dict_bytes-name.ensures.value, known.dict_bytes.ensures.value,
     known.dict_bytes-2.ensures.value, known.as_slice.ensures.value,
@@ -7287,7 +7345,7 @@ validate-returns-clause-shape known m eq =
   -- (proofs/Lib.antt:240-241, "get (Dict (Value-Dict-pair-list-back rows)) k ≡ lookup rows k")
   -- both instantiated at `k ≡ k_meta_version`; the hypothesis each needs to match at all is
   -- `known.args.info.now ≡ Dict <rows>`, nameable at `known.ranges-value-field-0` per this row's
-  -- own note, (proofs/Lib.antt:6833, "that record is the info dictionary's own `field-0`").
+  -- own note, (proofs/Lib.antt:6889, "that record is the info dictionary's own `field-0`").
     get-Dict-view _ k_meta_version,
     get-Dict-back _ k_meta_version,
     opt_bytes_eqb-name_of known.args.info.now,
