@@ -2817,6 +2817,36 @@ verify-returns-then-not-hash_eq-clause-exact known =
       (pad_pow2 known.args.leaves.now),
     le-next_pow2 (length known.args.leaves.now), with_powers, with_lists, le_refl, le_trans,
     lt_of_le_of_lt, le_total) steps 12800000
+-- Build 26 ruling: `he`'s ask, read through the callee contract (src/lib.rt:237, "ensures { result ≡ specs.hash_eq a.now b.now }"),
+-- is a congruence, and one link is missing. `known.loop-j.invariant.0` (proofs/Invariants.antt:229,
+-- "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)") hands slot 0 at the loop's own count `j`,
+-- but `get_or-fold_levels-head` (proofs/Lib.antt:1076-1077, "get_or-fold_levels-head : (e : ℕ) → (ls : List (List ℕ)) → length ls ≡ pow2 e →     get_or (fold_levels e ls) zero zeros32 ≡ root_of ls")
+-- fires only at the LITERAL `log2 (length …)`, never at symbolic `j`, and the hash-shaped
+-- sibling's premise is the stored-vs-computed wall this file froze for `D`. The link, once,
+-- over variables, in the shape of the row's own `je` (proofs/Lib.antt:2897, "known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now))"):
+-- the slot side is a loop-output term and nothing else -- no check, no `hash_eq`, so not
+-- a decided question wearing a lemma's clothes. Ground test on its own variables: drop the
+-- fuel equation and four slots with `j = 0` break it; drop the index bound and the walk
+-- lemma's premise (proofs/Lib.antt:474-475, "path_at-root_of : (ls : List (List ℕ)) (i f : ℕ) → 1 ≤ length ls → length ls ≡ pow2 f →     i < length ls → path_at ls i ≡ root_of ls")
+-- goes unsatisfied; drop `hn` and `1 ≤ length pad_pow2 leaves` must be built for that
+-- premise, `next_pow2` being opaque to `grind`. All three held, a falsifier would falsify
+-- those two proved donors. Fewer hypotheses, literally: three variables, three spec-side
+-- propositions; no record, no `known`, none of the row's list. The row discharges them:
+-- `je` itself, and the passed guards (src/lib.rt:817, "if n == 0 || MAX_LEAVES < n {") plus
+-- (src/lib.rt:820, "if leaves.len() <= index {") read through `len-n.ensures.value`.
+top-of-padding-is-path : (leaves : List (List ℕ)) (j index : ℕ) →
+  j ≡ log2 (length (pad_pow2 leaves)) → 1 ≤ length leaves → index < length leaves →
+  get_or (fold_levels j (pad_pow2 leaves)) zero zeros32 ≡ path_at (pad_pow2 leaves) index
+top-of-padding-is-path leaves j index hj hn hi =
+  let pad : List (List ℕ) = pad_pow2 leaves in
+  let hl : length pad ≡ pow2 j =
+    grind (hj, length-pad_pow2 leaves, pow2-log2-next_pow2 (length leaves)) in
+  let h1 : 1 ≤ length pad =
+    grind (hn, length-pad_pow2 leaves, le-next_pow2 (length leaves)) in
+  let hlt : index < length pad =
+    grind (hi, length-pad_pow2 leaves, le-next_pow2 (length leaves)) in
+  get_or-fold_levels-head j pad hl ∙ sym (path_at-root_of pad index j h1 hl hlt)
+
 pub verify-returns-clause-exact {𝓁} : verify-returns-clause-exact-goal {𝓁}
 unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 hash_eq path_at replicate zip_with verify_ok path_ok_go fold_levels halves
 verify-returns-clause-exact known =
@@ -2914,6 +2944,9 @@ verify-returns-clause-exact known =
 -- `pow2-log2-next_pow2` (proofs/Lib.antt:1165, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n").
       path_at-root_of-hash (pad_pow2 known.args.leaves.now) known.args.index
         known.args.root.now,
+-- the ruling's link, cited at the loop's count: `je` is its first premise, the two
+-- passed guards above this list give the other two through `len-n.ensures.value`.
+      top-of-padding-is-path known.args.leaves.now known.loop-j.j known.args.index,
       pw, je) steps 12800000 in
   grind only (pw, pk, he, known.hash_eq-2.ensures.value, known.as_slice-5.ensures.value,
     known.at-top.ensures.value, known.deref-2.ensures.value, known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3,
