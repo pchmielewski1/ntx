@@ -1337,3 +1337,27 @@ was reported for the leak that was actually present. Same shape as the `poison` 
 line at a time: **a tool that reads a fraction of what it claims reports is the reason the report was green.**
 The check that catches this class is to assert the failure mode is *detectable* — case 7 demands
 `child-inherits=yes` in the leak arm before it accepts `no` in the fixed arm.
+
+**A ruled lever that a ground test refutes was averted, not failed — and a check cannot be a lemma.** The merkle
+controller ruled `get_or layer piece_index zeros32 ≡ piece_root_of piece_data (layer_L piece_len)` as build 22's
+declaration-out. The writer ran the standing ground test BEFORE launching and refuted it: at `piece_len = 16384`
+every guard conjunct decides (`piece_len_ok` true, `leb 1 (length layer)` true, `layer_L = log2 1 = 0`,
+`not (ltb 1 1)` true) and the guard **never looks inside `layer`** — so the claim yields `s ≡ R` for every slot
+`s`, and `zeros32 ≡ 1 ∷ replicate 31 0` follows, contradicting `replicate`'s head clause. No `sha256` property
+was used, so the countermodel is not a hash stand-in artifact. The structural device: **`verify_piece_ok` is a
+check — an equality between the stored slot and the computed root is exactly what it decides, so it can never
+be a theorem with the guard as hypothesis.** What a decision function decides is available only as its
+returns-true assumption itself. The charitable reading of the ruling (the three code↔spec identifications) was
+also dead: `known.at-stored.ensures.value` and `known.piece_level_root-root.ensures.value` were already cited
+at D's list — the FL-style inventory diff applied to a controller's ruling is what caught the duplication.
+
+**Falsifiers of written claims go in the file as `refl`; falsifiers of never-written claims go in the chronicle.**
+The file-refl rule exists so a believed-true declaration cannot be believed again; a claim that never entered
+the file has no coordinates to pin. Its permanent home is this chronicle, quoted with its clauses, because the
+watchdog makes every writer read it. Do not spend a build elaborating a `refl` of a refutation no file contains.
+
+**A controller's ruling is a hypothesis with a stop branch.** Every build authorisation carries the ground-test
+condition precisely so the writer can refuse it; a refusal that quotes reducing clauses for every step
+(`piece_len_ok :265/:262`, `layer_L :271/:226/:186/:183`, `ceil_div :143`, `zeros32 :56`, `replicate :56-57`)
+is the highest-value report shape that exists — the ledger shows `21 → 21`, nothing consumed, and the same
+18 minutes stay available for a claim that survives contact with the spec.
