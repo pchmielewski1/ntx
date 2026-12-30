@@ -1451,3 +1451,16 @@ three calibrated reads, not a flip, authorize it. The pre-registered cost model:
 load-bearing, the refusal names it, and that names the load-bearing set at the cost of one build; if the
 model comes back byte-identical a third time, the list is NOT the bottleneck and the lever is spent —
 next move is device 54's exit (a fact that dies in one grind's context moves out to a declaration).
+
+**A vacuously-true spec clause makes its predicate worthless as a bound — and derivability is checked like a
+name, before the build.** Build 27's ruling expected the sound row's `he` to discharge the proved lemma's
+three hypotheses; two discharged, one died in the SPEC's own text: `path_ok_first (suc f) ls i [] = true`
+(specs:458) passes vacuously for fuel past the proof's length, so `loop-j.invariant.3` (`path_ok_first j …
+≡ true`) bounds `j` NOWHERE ABOVE — arbitrarily large `j` satisfies it. That is exactly why the proved
+`path_ok_go-of-first` carries `length proof ≡ f` as an explicit premise: fuel facts never come free from a
+`first` predicate. Before using any predicate-as-fact to bound a variable, read its reducing clauses for a
+vacuous-true arm; a list-membership check asks "is the name there", this asks "can what's there DERIVE the
+hypothesis" — same pre-build discipline, one build cheaper. The zero-build artifact (full discharge table,
+per-hypothesis kills quoted, `hj`-as-literal-instance alternative also killed: same missing direction) is
+what makes the STOP a ruling-input, not a shrug: it showed the gap is a FACT (`j ≤ steps`, the unlisted
+`loop-j.invariant.2`), not an encoding — so the next build is one entry, not a guess.
