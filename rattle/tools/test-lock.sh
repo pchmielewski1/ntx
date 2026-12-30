@@ -132,6 +132,49 @@ say "case 6 bounded wait: rc=$rc after ${dt}s"
 [ "$dt" -le 15 ] || { say "  FAIL the wait was not bounded by the requested 1s (took ${dt}s)"; fail=1; }
 grep -q 'holder-6' <<<"$out" || { say "  FAIL the refusal did not name the holder: $out"; fail=1; }
 
+# 7. A child must NOT inherit the lock. The fd is inherited (an OS fact, not a bug), so anything the holder
+#    spawns keeps the lock alive after the holder exits -- and the child that matters here outlives everything:
+#    the Bazel SERVER daemon. Measured 2026-12-30 16:52: one crashed build left `bazel(rattle)` holding fd 9
+#    for 30+ minutes, its wrapper long dead, while two other agents' `bz.sh` sat blocked in `flock -w` behind a
+#    daemon that does not know it owns anything. Not a stale lock you can reason about -- a deadlock you find
+#    only with `readlink /proc/*/fd/9`. So every caller closes fd 9 on its children (`cmd 9>&-`). Both halves
+#    are asserted: that the leak is real (or the fix is untestable) and that closing the fd removes it (or the
+#    fix is decoration).
+spawn_daemon() { # $1 = lock path, $2 = "close" | "inherit", $3 = file to record the child's pid
+  local redir=""; [ "$2" = close ] && redir=" 9>&-"
+  # `\$\$` is escaped ON PURPOSE: unescaped, the outer printf expands `$$` to THIS script's pid, the note
+  # records the wrong process, and the case then kills the wrong one -- the daemon keeps the lock, the next
+  # acquire returns rc=3, and the leak this case exists to detect reads as a pass. Escapes in a printf format
+  # string are the same trap as `"$HOLDER_CMD"` above: a harness that lies is worse than no harness.
+  printf 'set -u\n. "%s" "$1" daemon 5\necho "holder pid \$\$"\nsleep 120%s &\nchild=$!\necho "$child" > "$3"\nwait "$child"\nexit 0\n' \
+    "$acq" "$redir" > "$tmp/daemon.$2.sh"
+  setsid --wait bash "$tmp/daemon.$2.sh" "$1" "$3" >/dev/null 2>&1 &
+}
+for mode in inherit close; do
+  want=yes; [ "$mode" = close ] && want=no
+  spawn_daemon "$tmp/$mode/lock" "$mode" "$tmp/$mode.child"
+  d7=$!
+  start=$SECONDS; while [ ! -s "$tmp/$mode/lock.info" ] && [ $((SECONDS - start)) -lt 30 ]; do sleep 0.2; done
+  hpid=$(awk '{print $1}' "$tmp/$mode/lock.info" 2>/dev/null)
+  kill -9 "$hpid" 2>/dev/null; wait "$d7" 2>/dev/null
+  sleep 0.3
+  child=$(cat "$tmp/$mode.child" 2>/dev/null)
+  inheriting=no
+  if [ -n "$child" ] && readlink "/proc/$child/fd/9" 2>/dev/null | grep -q "/$mode/lock"; then inheriting=yes; fi
+  out=$(holder "$tmp/$mode/lock" "after-$mode" 2 0 2>&1); rc=$?
+  say "case 7 ($mode): child-inherits=$inheriting next-acquire rc=$rc"
+  [ "$inheriting" = "$want" ] || { say "  FAIL expected child-inherits=$want, got $inheriting -- the harness or the 9>&- stopped meaning what it says"; fail=1; }
+  if [ "$inheriting" = yes ]; then
+    # With the leak present the next acquire can only succeed once the leaked child is removed -- the manual
+    # step `bz.sh` must never need. Asserted, not hidden.
+    [ "$rc" = 3 ] || say "  note: the leaked child exited before the next acquire -- that weakens this case, it is not a pass"
+    kill -9 "$child" 2>/dev/null
+    out=$(holder "$tmp/$mode/lock" "after-$mode-killed" 2 0 2>&1); rc=$?
+  fi
+  [ "$rc" = 0 ] || { say "  FAIL the lock was unreclaimable even with the leaked child gone: $out"; fail=1; }
+  [ -n "$child" ] && kill -9 "$child" 2>/dev/null
+done
+
 rm -rf "$tmp"
 [ "$fail" = 0 ] && say "LOCK GUARDS OK" || say "LOCK GUARDS FAILED"
 exit "$fail"

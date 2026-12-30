@@ -38,7 +38,9 @@ say "let scanner" ok
 # 1. both targets, one verdict, --keep_going: the checker's own count is the only work measure.
 #    `--keep_going` is a BAZEL flag: after `--` it reaches the checker, which rejects it and the log
 #    ends with "Build completed successfully" and no `found N errors` line at all.
-./fex.sh build --jobs=6 --keep_going //crates/$CRATE:$CRATE \
+# `9>&-` on every Bazel child: the lock is an inherited fd, and the daemon the client starts outlives
+# this gate -- a leaked fd is a deadlock owned by a process that never releases it (see acquire-lock.sh).
+./fex.sh build --jobs=6 --keep_going //crates/$CRATE:$CRATE 9>&- \
     //crates/$CRATE:$CRATE.tests //crates/$CRATE:${CRATE}_test > "$O/$CRATE-final-$T.log" 2>&1
 rc=$?
 n=$(grep -oE 'found [0-9]+ errors?' "$O/$CRATE-final-$T.log" | tail -1)
@@ -74,7 +76,7 @@ python3 tools/needs_check.py > "$O/needs-$T.txt" 2>&1
 say "needs_check" "$(grep -E "$CRATE" "$O/needs-$T.txt" | tail -1 | tr -s ' ')"
 
 # 4. the runtime tests, on the proved target.
-make -C . test CRATE=$CRATE > "$O/test-$T.log" 2>&1
+make -C . test CRATE=$CRATE 9>&- > "$O/test-$T.log" 2>&1
 say "make test" "$([ $? -eq 0 ] && echo ok || echo FAILED)"
 
 # 5. the vector table: 96 torrent rows, each compared against the C reference.

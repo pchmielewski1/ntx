@@ -53,8 +53,16 @@ if ! flock -w "$acq_wait" 9; then
   echo "Refusing to run Bazel unqueued. Find the live holder; the kernel releases the lock when it exits."
   exit 3
 fi
-# Held from this line on. Release is automatic (fd closes when the sourcing shell exits, by any route
+# Held from this line on. Release is automatic (the fd closes when the sourcing shell exits, by any route
 # including a signal), so there is no trap to forget and no `owner` file to clean up.
+#
+# **Close fd 9 on every child you spawn: `cmd 9>&-`.** The fd is inherited, and the child that survives your
+# wrapper is not the client but the daemon it starts -- so a leaked fd is not a nuisance, it is a PERMANENT
+# deadlock: the owner dies, the `.info` note reads like a stale claim, and the lock stays held by a server
+# process that has no idea it holds anything and will not exit for hours. Measured 2026-12-30 16:52: a crashed
+# build left `bazel(rattle)` holding fd 9 for 30+ minutes while two other agents' `bz.sh` sat blocked in
+# `flock -w`. Diagnosed with:
+#   python3 -c 'import glob,os; [print(p.split("/")[2], os.readlink(p)) for p in glob.glob("/proc/[0-9]*/fd/*") if "BAZEL.LOCK" in (os.readlink(p) if os.path.exists(p) else "")]'
 echo "$$ $acq_label $(date -Is)" > "$acq_lock.info" 2>/dev/null
 if busy; then
   echo "note: $acq_label holds the flock but a build client is also running: $(pgrep -f 'FEXBash|fex\.sh ' | tr '\n' ' ')"
