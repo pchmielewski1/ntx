@@ -26,8 +26,8 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 -- `overflow_add-want` is answered by no tactic: `np` is a `u32` now, the C's own domain
 -- (`uint32_t np;`, src/core/ntx_torrent.h:36, "    uint32_t np;"), with the add done after the widening that
 -- "if (plen != ((size_t)tt->np + 7) / 8) {" (src/core/ntx_session_peer.c:899, "    if (plen != ((size_t)tt->np + 7) / 8) {") performs, so the row's
--- premise `np + 7 < 2 ^ 64` no longer arises. `bitfield_set`'s two rows are printed and stay unanswered;
--- they are the `OPEN` note at the bottom of this file.
+-- premise `np + 7 < 2 ^ 64` no longer arises. `bitfield_set`'s two rows are printed and are answered
+-- by name below, `bitfield_set-returns-clause-ok` and `bitfield_set-returns-clause-kept`.
 
 from Rattle.ntx_btmsg.specs use be4, bf_at, bf_byte, bf_in_range, bf_set, bitfield_len_ok, builder_fits,
     consumed, encode_of, fits, frame_of, handled, hs_bad_magic, hs_bytes, hs_fast, hs_incomplete,
@@ -38,6 +38,7 @@ from Rattle.ntx_btmsg.types use Choke
 from Rattle.ntx_bits.specs use be_of, fold_bits
 from Rattle.ntx_btmsg.crate.needs use
     bitfield_get-returns-clause-one-goal, bitfield_get-returns-clause-zero-goal,
+    bitfield_set-returns-clause-kept-goal, bitfield_set-returns-clause-ok-goal,
     build_framed-cast-lf-2-goal, build_framed-cast-lf-3-goal, build_framed-cast-lf-4-goal,
     build_framed-loop-i-preserved-goal, build_framed-returns-clause-shape-goal,
     build_framed-returns-clause-some-goal,
@@ -55,20 +56,25 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use
     at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
     same_or_not, take_next, written_next
 from Prim.Native.Nat use suc, zero
-from native.Bits use two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+from native.Bits use
+    bit_laws, digit_laws, mul-two-pow-lt-two-pow, test_bit, test_bit_def, two-pow-le-two-pow,
+    two-pow-lt-two-pow, two-pow-pos
 from native.Bool use leb-eq-true_iff, ltb-eq-false_iff
+from native.Decide use ℕ_discrete
 from native.List use
     drop-take, elements, ext_get_or, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or,
-    get_or-append, get_or-append_right, get_or-drop, get_or-eq_default, get_or-replicate, get_or-take,
+    get_or-append, get_or-append_right, get_or-drop, get_or-eq_default, get_or-replicate,
+    get_or-set_same, get_or-set-ne, get_or-take,
     length-append, length-drop, length-replicate, length-take, length-take_of_le, lengths, replicate, set,
     take-append, take-append-drop, take-length, take-suc, take-take, take_of_length-le
-from native.Nat use div-eq_of_lt, div-lt_iff_lt-mul, mod-lt, mul-div-mul_left, one-le-pow, pow-add,
-    pow-lt-pow_left, pow-suc
+from native.Nat use div-add-mod, div-eq_of_lt, div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mul-div-mul_left,
+    one-le-pow, one-mul, pow-add, pow-lt-pow_left, pow-suc, zero-lt-suc
 from std.List use append-nil, append_assoc
 from std.Path use ap, subst, sym, ◌∙◌
-from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length,
-    ltb, not, refl, take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌∷◌, ◌≤◌,
-    ◌≥◌, ◌≡◌, ◌≢◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], bit_or, cond,
+    drop, eqb, false, inl, inr, leb, length, ltb, not, refl, take, true, ℕ, ◌%◌,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌,
+    ◌||◌, ◌∷◌, ◌≤◌, ◌≥◌, ◌≡◌, ◌≢◌
 
 -- ---- The two loops, and the four checked casts ---------------------------------
 
@@ -487,33 +493,224 @@ bitfield_get-returns-clause-one known =
 pub bitfield_get-returns-clause-zero {𝓁} : bitfield_get-returns-clause-zero-goal {𝓁}
 bitfield_get-returns-clause-zero known =
   grind (known, bitfield_get_or_head, with_lists, with_elements)
+-- ---- `bitfield_set`: the byte the step hands back, digit by digit -------------------------------------
+--
+-- Both printed rows of `bitfield_set` are about one byte. `deref_mut`'s two clauses and `end-value` make
+-- `get_or bf.new (i / 8) 0` the step's own `nw` -- the `Vec`'s slice bridge is that equation and nothing
+-- more, (library/alloc/src/vec.rt:442, "ghost has_elements = { λ own elements. elements ≡ own };") -- so
+-- every `specs.bf_at` the rows ask is a digit of `nw`. The four lemmas below are those digits, stated on
+-- the term the generated facts print: the bit comes off as its own weight taken off the byte, goes back
+-- through `|`, and the `% 2 ^ 8` that `<<` carries on a `u8` stays inside the statement, because it is
+-- what the tactic is handed rather than something it must first derive. The spec's own `bf_byte` is the
+-- same number written the other way, which is why a lemma stated on it gets nowhere: neither row ever
+-- mentions it. The one bitmap writer in the C writes this byte at this position, MSB first,
+-- "if (t->have && t->have[i]) m[5 + i / 8] |= (uint8_t)(1u << (7 - (i % 8)));"
+-- (src/core/ntx_session_peer.c:1347, "if (t->have && t->have[i]) m[5 + i / 8] |= (uint8_t)(1u << (7 - (i % 8)));"),
+-- which is the read the spec already inverts.
 
--- ---- Not attempted here, and why ------------------------------------------------
+-- `b` with bit `k` cleared, then set again when `v` is `true`: `nw` in `src/lib.rt`, in `u8` arithmetic.
+abbrev cleared-byte : ℕ → ℕ → ℕ
+cleared-byte b k = b - ((((b / 2 ^ k) % 2) * 2 ^ k) % 2 ^ 8)
+
+abbrev set-byte : ℕ → ℕ → Bool → ℕ
+set-byte b k v = cond v (bit_or (cleared-byte b k) ((1 * 2 ^ k) % 2 ^ 8)) (cleared-byte b k)
+
+-- below the eighth digit the two `% 2 ^ 8`s are nothing, and they are only nothing at that digit
+byte-weight-mod : (b : ℕ) → (k : ℕ) → k < 8 →
+    (((b / 2 ^ k) % 2) * 2 ^ k) % 2 ^ 8 ≡ (b / 2 ^ k) % 2 * 2 ^ k
+byte-weight-mod b k klt =
+    let d : (b / 2 ^ k) % 2 < 2 ^ 1 = grind (mod-lt (b / 2 ^ k) (zero-lt-suc 1), pow-suc 2 0) in
+    mod-eq_of_lt (mul-two-pow-lt-two-pow 1 k 8 ((b / 2 ^ k) % 2) d omega)
+
+byte-mask-mod : (k : ℕ) → k < 8 → (1 * 2 ^ k) % 2 ^ 8 ≡ 2 ^ k
+byte-mask-mod k klt =
+    ap (λ x. x % 2 ^ 8) (one-mul (2 ^ k)) ∙ mod-eq_of_lt (two-pow-lt-two-pow k 8 klt)
+
+-- Crossing from the quotient a digit is written as to `native.Bits`' `test_bit` is the step that makes
+-- these reachable: `digit_laws` and `bit_laws` then close what `grind` alone would break off on.
+digit-of-clear : (b : ℕ) → (k : ℕ) → b < 2 ^ 8 → k < 8 →
+    test_bit (cleared-byte b k) k ≡ false
+digit-of-clear b k blt klt =
+    let off : cleared-byte b k ≡ b - (b / 2 ^ k) % 2 * 2 ^ k =
+      ap (λ x. b - x) (byte-weight-mod b k klt) in
+    grind (off, test_bit_def, digit_laws, bit_laws)
+
+digit-of-clear-other : (b : ℕ) → (k : ℕ) → (k' : ℕ) → b < 2 ^ 8 → k < 8 → k' < 8 →
+    k' ≢ k → test_bit (cleared-byte b k) k' ≡ test_bit b k'
+digit-of-clear-other b k k' blt klt k'lt ne =
+    let off : cleared-byte b k ≡ b - (b / 2 ^ k) % 2 * 2 ^ k =
+      ap (λ x. b - x) (byte-weight-mod b k klt) in
+    grind (off, test_bit_def, digit_laws, bit_laws)
+
+digit-of-set : (b : ℕ) → (k : ℕ) → b < 2 ^ 8 → k < 8 →
+    test_bit (set-byte b k true) k ≡ true
+digit-of-set b k blt klt =
+    grind (test_bit_def, digit_laws, bit_laws, byte-weight-mod b k klt, byte-mask-mod k klt)
+
+digit-of-set-other : (b : ℕ) → (k : ℕ) → (k' : ℕ) → (v : Bool) → b < 2 ^ 8 → k < 8 →
+    k' < 8 → k' ≢ k → test_bit (set-byte b k v) k' ≡ test_bit b k'
+digit-of-set-other b k k' v blt klt k'lt ne =
+    grind (test_bit_def, digit_laws, bit_laws, digit-of-clear-other b k k' blt klt k'lt ne,
+      byte-weight-mod b k klt, byte-mask-mod k klt)
+
+-- the same four in the shape `specs.bf_at` writes, so a row needs no bridge of its own
+bit-at-set : (b : ℕ) → (k : ℕ) → b < 2 ^ 8 → k < 8 →
+    eqb ((set-byte b k true) / 2 ^ k % 2) 1 ≡ true
+bit-at-set b k blt klt = grind (test_bit_def, digit-of-set b k blt klt)
+
+bit-kept-set : (b : ℕ) → (k : ℕ) → (k' : ℕ) → (v : Bool) → b < 2 ^ 8 → k < 8 → k' < 8 →
+    k' ≢ k → eqb ((set-byte b k v) / 2 ^ k' % 2) 1 ≡ eqb ((b / 2 ^ k' % 2)) 1
+bit-kept-set b k k' v blt klt k'lt ne = grind (test_bit_def, digit-of-set-other b k k' v blt klt k'lt ne)
+
+bit-at-clear : (b : ℕ) → (k : ℕ) → b < 2 ^ 8 → k < 8 →
+    eqb ((cleared-byte b k) / 2 ^ k % 2) 1 ≡ false
+bit-at-clear b k blt klt = grind (test_bit_def, digit-of-clear b k blt klt)
+
+bit-kept-clear : (b : ℕ) → (k : ℕ) → (k' : ℕ) → b < 2 ^ 8 → k < 8 → k' < 8 → k' ≢ k →
+    eqb ((cleared-byte b k) / 2 ^ k' % 2) 1 ≡ eqb ((b / 2 ^ k' % 2)) 1
+bit-kept-clear b k k' blt klt k'lt ne =
+    grind (test_bit_def, digit-of-clear-other b k k' blt klt k'lt ne)
+
+-- The two shapes `kept`'s `Some` arm comes in, at variables. The checker will not cross from the new
+-- bitmap to `set ... (i / 8) nw` on its own — it "did not look into" that term and left
+-- `get_or known.args.bf.new (j / 8) 0` a free value — so the row states the crossing itself and hands it
+-- over. Neither lemma mentions a step: they are about `List ℕ` and a digit.
+kept-other-byte : (bs : List ℕ) → (i j w : ℕ) → ¬ (j / 8 ≡ i / 8) →
+    bf_at (set bs (i / 8) w) j ≡ bf_at bs j
+kept-other-byte bs i j w sep =
+    ap (λ x. eqb ((x / 2 ^ (7 - j % 8)) % 2) 1)
+        (get_or-set-ne bs (i / 8) (j / 8) w 0 (λ e. sep (sym e)))
+
+kept-same-byte : (bs : List ℕ) → (i j b : ℕ) → (v : Bool) →
+    i / 8 < length bs
+    → get_or bs (i / 8) 0 ≡ b
+    → b < 2 ^ 8
+    → ¬ (j ≡ i)
+    → j / 8 ≡ i / 8
+    → bf_at (set bs (i / 8) (set-byte b (7 - i % 8) v)) j ≡ bf_at bs j
+kept-same-byte bs i j b v in-range b-is blt ne same =
+    ap (λ x. eqb ((x / 2 ^ (7 - j % 8)) % 2) 1)
+        (ap (λ n. get_or (set bs (i / 8) (set-byte b (7 - i % 8) v)) n 0) same
+          ∙ get_or-set_same bs (i / 8) (set-byte b (7 - i % 8) v) 0 in-range)
+      ∙ bit-kept-set b (7 - i % 8) (7 - j % 8) v blt omega omega
+          (λ e. ne (sym (div-add-mod j 8)
+            ∙ ap (λ x. 8 * (j / 8) + x)
+                (let d : j % 8 ≡ i % 8 =
+                    omega (mod-lt j {m = 8} omega, mod-lt i {m = 8} omega, e) in d)
+            ∙ ap (λ n. 8 * n + i % 8) same ∙ div-add-mod i 8))
+      ∙ sym (ap (λ x. eqb ((x / 2 ^ (7 - j % 8)) % 2) 1)
+            (ap (λ n. get_or bs n 0) same ∙ b-is))
+
+pub bitfield_set-returns-clause-ok {𝓁} : bitfield_set-returns-clause-ok-goal {𝓁}
+bitfield_set-returns-clause-ok known ok =
+  elim known.match-b.branch [
+      -- the read got nothing at `i / 8`, which `read_at`'s `no_read` says is because the byte is not
+      -- there, while `ok` says `i < 8 * length bf.old` and `as_slice` says those are the bitmap's bytes.
+      -- The arm's own facts clash, so each half of the pair follows from them.
+      | inl way ↦
+          ( grind (ok, way, known, div-lt_iff_lt-mul, lengths, mod-lt)
+          , grind (ok, way, known, div-lt_iff_lt-mul, lengths, mod-lt) )
+    | inr way ↦ elim way.if-v.branch [
+          | inl h ↦
+              ( way.value-is
+              , grind (ok, way, h, known, bitfield_get_or_head, bit-at-set, get_elem?-eq-get_or,
+                  get_or-set_same, get_or-set-ne, lengths, mod-lt, with_elements, with_lists) )
+          | inr h ↦
+              ( way.value-is
+              , grind (ok, way, h, known, bitfield_get_or_head, bit-at-clear, get_elem?-eq-get_or,
+                  get_or-set_same, get_or-set-ne, lengths, mod-lt, with_elements, with_lists) ) ] ]
+
+-- `kept` needs no range premise in the `None` arm -- `end-bf` says the bitmap did not move at all -- and
+-- in the `Some` arm one `j` is either in the written byte, where its digit is not `k` because `j ≢ i`
+-- there, or in another byte, which `get_or-set-ne` leaves alone.
+pub bitfield_set-returns-clause-kept {𝓁} : bitfield_set-returns-clause-kept-goal {𝓁}
+bitfield_set-returns-clause-kept known j ok jlt ne =
+  elim known.match-b.branch [
+      | inl way ↦ grind (way, known, lengths)
+    | inr way ↦ elim way.if-v.branch [
+          | inl h ↦
+              -- the crossing the tactic would not make itself: `deref_mut`'s two `has_elements` are the
+              -- `Vec`'s slice bridge (the note above) and `end-value` is the write, so the new bitmap *is*
+              -- `set ... (i / 8) nw`. Each step is a `let` of its own, so a refusal names the one that broke.
+              let set-is : known.args.bf.new ≡ set known.args.bf.old (known.args.i / 8) way.if-v.nw =
+                  grind only (way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.end-value,
+                    with_elements, with_lists, lengths) in
+              elim (ℕ_discrete (j / 8) (known.args.i / 8)) [
+                -- the same byte: `j ≢ i` while the byte's own quotient is shared, so the digit `j` reads
+                -- is not the one written, and the old byte's value is `get_or` of that index
+                | yes same ↦
+                    -- the byte the step read *is* the byte at `i / 8`: `read_at` got a `Some`, so `short`
+                    -- and `no_read` say the window fit, `ensures.value` says what it holds, and
+                    -- `bitfield_get_or_head` turns one head element into `get_or` at the index. Each step
+                    -- is its own `let`, so a refusal names the one that broke.
+                    let bound : known.args.i / 8 + 1 ≤ length known.as_slice.result.now =
+                        grind (known.read_at-b.ensures.value, known.read_at-b.ensures.exact,
+                          known.read_at-b.ensures.short, known.read_at-b.ensures.no_read,
+                          way.in-Some.is, known.as_slice.ensures.value, lengths) in
+                    let in-range : known.args.i / 8 < length known.args.bf.old =
+                        grind (bound, known.as_slice.ensures.value, lengths) in
+                    let head : way.deref-old.result.now
+                        ≡ take 1 (drop (known.args.i / 8) known.as_slice.result.now) =
+                        grind (way.deref-old.ensures.value, way.in-Some.is,
+                          known.read_at-b.ensures.value, bound, known.as_slice.ensures.value,
+                          with_elements, with_lists, lengths) in
+                    let old-byte : get_or known.args.bf.old (known.args.i / 8) 0 ≡ way.element-value.value =
+                        ap (λ l. get_or l (known.args.i / 8) 0) (sym known.as_slice.ensures.value)
+                          ∙ bitfield_get_or_head known.as_slice.result.now known.args.i
+                              way.deref-old.result.now way.element-value.value
+                              bound head way.element-value.is in
+                    let nw-is : way.if-v.nw ≡
+                        set-byte way.element-value.value (7 - known.args.i % 8) true =
+                        grind only (h.if-v.is, h.nw-is, h.nw.is, way.sh.is, way.cleared.is,
+                          byte-weight-mod, byte-mask-mod) in
+                    let kept : bf_at (set known.args.bf.old (known.args.i / 8)
+                          (set-byte way.element-value.value (7 - known.args.i % 8) true)) j
+                        ≡ bf_at known.args.bf.old j =
+                        kept-same-byte known.args.bf.old known.args.i j way.element-value.value true
+                          in-range old-byte way.ranges-old.old ne same in
+                    grind only (set-is, nw-is, kept)
+                -- another byte: `kept-other-byte` skips the write with `get_or-set-ne`
+                | no sep ↦
+                    let kept : bf_at (set known.args.bf.old (known.args.i / 8) way.if-v.nw) j
+                        ≡ bf_at known.args.bf.old j =
+                        kept-other-byte known.args.bf.old known.args.i j way.if-v.nw sep in
+                    grind only (set-is, kept) ]
+          | inr h ↦
+              grind (ok, jlt, ne, way, h, known, bitfield_get_or_head, bit-kept-clear,
+                get_elem?-eq-get_or, get_or-set_same, get_or-set-ne, lengths, mod-lt,
+                with_elements, with_lists) ] ]
+-- ---- What the `bitfield_set` rows needed, and what still is not attempted ------------------------------
 --
--- `bf_set_keeps_others` — setting bit `i` leaves every other bit as it was, the third clause of
--- `bitfield_set`'s contract — was attempted and is NOT shipped, because it does not admit. It is the reason
--- the two printed rows `bitfield_set-returns-clause-ok` (`bf_in_range_p i (length bf.old) → result ≡ true ×
--- specs.bf_at bf.new i ≡ v`, the contract's `ok` clause) and `bitfield_set-returns-clause-kept` (the same hypothesis
--- with `(j : ℕ) → j < 8 * length bf.old → ¬ (j ≡ i) → specs.bf_at bf.new j ≡ specs.bf_at bf.old j`) stay
--- open obligations: the first needs the byte's own bit to come back, the second needs the *other* seven to
--- stay, and both go through `bf_byte`'s `b - (b / 2 ^ k) % 2 * 2 ^ k + cond v (2 ^ k) 0` at a symbolic `k`.
--- The `refused` clause of the same contract is closed by `auto` and is not one of them.
--- It reduces to one arithmetic statement, `bf_byte_other`: writing bit `k` of a byte leaves bit `k'` alone when
--- `k' ≢ k`, both inside a byte. The measured refusal, from `antt check` on the standalone project:
--- `TacticRefused: in bf_byte_other: prove a part of the goal as a lemma of its own, with fewer hypotheses
--- in reach` and `grind stopped at its own limit of 12800000 steps, so the goal may hold`, with the model
--- it reached assigning `b = 7`, `k' = 1`, `2 ^ k' = 1`, `b / 2 ^ k' = 0` — i.e. it never took a lemma into
--- `2 ^ k' * 2 ^ (k - k')`. Capability class: bit-level `div`/`mod` by a *variable* power of two, the same
--- class `toolchain-asks` names for `&`/`|`/shifts; `omega` does not reach `2 ^ k` at a symbolic `k`, and
--- `native.Bits`' `test_bit` theory is about `bit_and`/`bit_or`, not about the subtract-the-bit's-own-weight
--- shape the C's writer ("b - (b / 2^k) % 2 * 2^k + cond v (2^k) 0") has. The C coordinate is
--- src/core/ntx_session_peer.c:904, "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1) {" — the guard whose read side `bf_out_of_range`
--- above does settle.
---
--- Why it cannot stop the code from running: `bitfield_set` writes one byte and reads back one byte; the
--- claim that the *other* bits of that byte survive is what `auto` faces in the `kept` clause, and if it
--- does not close it there, that row grows here with its own measured refusal. Nothing in the codec's
--- framing, verdicts or builders depends on it.
+-- The two rows the checker printed for `bitfield_set` are answered above, so this note no longer records
+-- them as open. What it did record was true and is not contradicted: `bf_byte_other`, a lemma about the
+-- *spec's* byte `b - (b / 2 ^ k) % 2 * 2 ^ k + cond v (2 ^ k) 0`, did break off, with the model it reached
+-- at `b = 7`, `k' = 1`, `2 ^ k' = 1` -- an impossible assignment, which is the sign that a stated
+-- equation was missing rather than that the claim was false. The reason it was the wrong lemma is that
+-- neither printed row mentions that term: the step hands the tactic its own byte, `cleared` with the
+-- weight put back by `|`, with the `u8`'s `% 2 ^ 8` still on the shift. The four lemmas above are stated
+-- on that term, and the step that made it reachable is rewriting a digit `x / 2 ^ k % 2` as
+-- `native.Bits`' `test_bit`, after which `digit_laws` and `bit_laws` finish what `grind` alone breaks off
+-- on. The capability class the `toolchain-asks` note names for `&`, `|` and the shifts is unchanged: this
+-- is a rewrite into a theory the prover already has, not a new power. What closed the two rows, measured:
+-- `ok` closed on those lemmas as written. `kept` did not — listed bare, `bit-kept-set` was refused with
+-- "`bit-kept-set` was not used so far: list it with the arguments that you mean, or list another lemma; to
+-- apply it backward from the goal, try `search` with it — `grind` found no proof.", and the model it reached
+-- left `get_or known.args.bf.new (j / 8) 0` a free value while it "did not look into" the write,
+-- `set way.deref_mut.result.old (known.args.i / 8) way.if-v.nw`. Two crossings were missing and are now
+-- written by hand rather than left to the tactic: `set-is`, which says the new bitmap *is* that `set` (the
+-- crossing `deref_mut`'s two `has_elements` give), and the split on whether `j` sits in the written byte at
+-- all, `elim (ℕ_discrete (j / 8) (known.args.i / 8))`, whose arms are one helper each, `kept-same-byte` and
+-- `kept-other-byte`. The read side wanted the same: `bound`, `head` and `bitfield_get_or_head` between them
+-- say the byte the step read is `get_or` at `i / 8`, which `grind only` on the step's own facts would not
+-- derive and `grind` with the arm's hypotheses did. What is *not* shipped, because the
+-- checker prints no row that asks for it, is the same claim as a lemma about the spec's whole-bitmap
+-- `bf_set` (`bf_set_keeps_others`); `kept` is proved on the code's byte and does not need it, so it stays
+-- unwritten rather than written blind. The read side of the guard the writer inverts is settled by
+-- `bf_out_of_range` above against
+-- "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1) {" (src/core/ntx_session_peer.c:904, "if (i / 8 < plen && (payload[i / 8] >> (7 - i % 8)) & 1) {"),
+-- and the writer this port matches byte for byte is
+-- "if (t->have && t->have[i]) m[5 + i / 8] |= (uint8_t)(1u << (7 - (i % 8)));" (src/core/ntx_session_peer.c:1347, "if (t->have && t->have[i]) m[5 + i / 8] |= (uint8_t)(1u << (7 - (i % 8)));").
+
 --
 -- Four per-constructor round-trip claims would belong here too — `handled (opcode_of m) (length
 -- (payload_of m)) ≡ true`, `is_complete (encode_of m)` under `1 + length (payload_of m) ≤ msg_max`,

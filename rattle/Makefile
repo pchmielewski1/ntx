@@ -42,9 +42,16 @@ katest:
 test:
 	$(FEX) test --test_output=all //crates/$(CRATE):$(CRATE)_test
 
+# A crate's mutant is recorded, not improvised: the script must fail, so a lie in the code or in the spec is
+# caught by the contract or by a pin. `gate_stats` decides CAUGHT / CAUGHT-WEAKLY / SURVIVED / INCONCLUSIVE,
+# and a mutant compared against a baseline that is not itself a verdict is a no-op, so the script builds one.
+# `ntx_merkle`'s mutants move spec and code together; `ntx_btmsg`'s are code-only, where only the contract can
+# refuse. Both rewrite source files and take the build wrapper's lock, so run them when nobody else is building.
 sabotage:
-	@echo "sabotage CRATE=$(CRATE): apply the crate's recorded mutant, then make prove (must fail)"
-	@exit 2
+	@bash -euo pipefail -c '\
+	  s=tools/sabotage/$(CRATE).sh; \
+	  if [ -f $$s ]; then bash $$s; \
+	  else echo "sabotage CRATE=$(CRATE): no recorded mutant at $$s -- write one; this target must fail on a lie"; exit 2; fi'
 
 # Every name a crate imports from `...crate.needs` must have an inhabitant in its proofs/, or the checker
 # never checks that obligation and a contract that looks proved is not (Task 9 found two this way).

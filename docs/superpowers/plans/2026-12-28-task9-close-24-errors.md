@@ -476,6 +476,45 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 01:10-01:35: three mutants caught, `make sabotage` stops being a stub, and a replaced writer had to be reverted twice
+
+**Task 11 Step 7 measured.** `ntx_btmsg`'s three mutants, each against the CLEAN baseline (`bt-dev-F7.log`), all
+**CAUGHT** with the checker's own words:
+- LSB-first bitfield (`7 - (i % 8)` → `i % 8`): ``list a lemma about the terms that it did not look into, or the
+  instance that you need, `grind (h a)` — `grind` found no proof`` at `bitfield_get-returns-clause-one` and
+  `-zero` — the bit order is pinned by the contract, not by luck.
+- floor instead of ceil (`(np + 7) / 8` → `np / 8`): ``` `bitfield_len_ok` has goals that its tactic doesn't prove ```.
+- the plan's own mutant (accept a `piece` frame the C skips: `if need < 8 {` → `if need < 1 {`): ``` `frame` has
+  goals that its tactic doesn't prove ``` **and** ``module `Rattle.ntx_btmsg.crate.needs` has no
+  `frame-returns-then-need-lt8-clause-bad-goal` that can be named from here`` — the eight-byte gate has a *named,
+  inhabited* obligation, so removing the gate breaks a `needs` name. `needs_check` and the mutant agree.
+
+**Device 34: a replaced worker is not stopped by being replaced.** `G` was replaced at 00:20 for 70 silent minutes,
+then woke and ran `/tmp/opencode/ntx/patch_rows.py` over `crates/ntx_merkle/proofs/Lib.antt` at 00:49 and again at
+01:10 — five minutes after a written stand-down order — clobbering the new writer's rows both times. The writer's
+instinct was right both times: it stopped, reported the md5s, and **refused to build on text it had not written**.
+That refusal is what saved the crate, because the foreign rewrite failed the gate: `cite_check` went to
+**3 bad / 17 unverified** (three comments quoting `ensures { e ≤ 32 → result ≡ specs.pow2 e }` at a
+`src/lib.rt:146` that is blank, and 15 citations carrying **line numbers inside `proofs/Lib.antt`**, the form the
+crate forbids because they rot). Reverted to the writer's verified state (`544e0f46`, `12/4`, 313/0/0). The rule
+this yields: **replacement must be an order to the replaced session and a hash the owner re-checks before every
+edit and every build**, because a verdict on a file you did not write is a claim about someone else's text. Device
+35: the read-only tools (`cite_check`, `let_check`) are the cheapest defence in the repo — the writer caught a
+22 000-byte foreign rewrite with a read-only check instead of a build.
+
+**`make sabotage` was a stub that always exited 2** ("apply the crate's recorded mutant") with nothing recorded,
+so the plan's Step 5/7 could be satisfied by nobody. It now dispatches to `tools/sabotage/<CRATE>.sh`, and the two
+recorded mutants live in the repo where the evidence can be re-run: `ntx_btmsg.sh` (three code-only mutants, where
+only the contract can refuse) and `ntx_merkle.sh` (padding leaf hashed instead of zeroed, and a leaf that ignores
+its data, each with **spec and code moved together** so the `ensures … ≡ specs.foo` identification is not what
+catches it — only a pin or a vector can). `tools/rows.py` is committed with them: `gate_stats` counts, this names
+which declaration a refusal blames, which is the difference between working on the right row and working on the
+neighbour. Both scripts classify CAUGHT / CAUGHT-WEAKLY / SURVIVED / INCONCLUSIVE from the arbiter, die on a
+non-unique anchor so a mutant cannot be a silent no-op, and **refuse to run against a baseline that is not itself a
+verdict** — comparing a mutant to a broken baseline makes every mutant look caught. `ntx_btmsg.sh`'s mutation text
+is byte-identical to the run that produced the three results above (`diff` of the `mutate` blocks empty);
+`ntx_merkle.sh` has **not been run** — it runs when the seven rows close, and until then it is an untested claim.
+
 ## 00:00-01:10: `ntx_btmsg` is CLEAN on its first real verdict, a stalled writer replaced, and the sabotage scripts lose their invented anchors
 
 **The first measurement of a second crate.** `bt-build-baseline.log` (a `build --keep_going`, not a trial) is the first
