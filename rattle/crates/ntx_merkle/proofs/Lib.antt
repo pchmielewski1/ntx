@@ -2136,8 +2136,28 @@ verify_piece_layer-returns-then-target-ceil_div-clause-exact known =
     log2-pow2, log2-bounds (length known.args.layer.now), bit_and, ceil_div, LEAF, lengths,
     next_pow2-le_pow2 (ceil_div (length known.args.piece_data.now) LEAF),
     le-next_pow2 (ceil_div (length known.args.piece_data.now) LEAF), with_powers)
+-- The guard's decision, moved out of the row into a context three hypotheses wide, which is what the
+-- checker's own first sentence for this row asks for: prove a part of the goal as a lemma of its own,
+-- with fewer hypotheses in reach. The obligation it decides is
+-- (src/lib.rt:651, "result ≡ specs.verify_piece_ok layer.now piece_len piece_index (length piece_data.now)"), and the term it must land on is
+-- (specs/Lib.antt:338, "(hash_eq (get_or layer piece_index zeros32) (piece_root_of piece_data e))"); the guard's third conjunct is
+-- (specs/Lib.antt:337, "not (ltb (pow2 e) (ceil_div piece_nbytes LEAF))"), which is why the third hypothesis below is
+-- that equation and not a bare inequality -- the spec's own zero-divisor cond makes the comparison a
+-- Bool, not an order. No record, no as_slice, at or hash_eq call field, no instantiated log2 or pow2
+-- lemma and none of the row's seven own facts go in: this proves over a layer, a length, an index and
+-- the bytes, and nothing else is in reach.
+verify_piece_ok-branch-true : (layer : List (List ℕ)) → (piece_len : ℕ) → (piece_index : ℕ) →
+    (piece_data : List ℕ) →
+    piece_len_ok piece_len ≡ true →
+    leb (suc piece_index) (length layer) ≡ true →
+    not (ltb (pow2 (layer_L piece_len)) (ceil_div (length piece_data) LEAF)) ≡ true →
+    verify_piece_ok layer piece_len piece_index (length piece_data) piece_data
+      ≡ hash_eq (get_or layer piece_index zeros32) (piece_root_of piece_data (layer_L piece_len))
+unfolding verify_piece_ok
+verify_piece_ok-branch-true layer piece_len piece_index piece_data h1 h2 h3 =
+  grind (h1, h2, h3, verify_piece_ok, cond, lengths)
 pub verify_piece_layer-returns-clause-exact {𝓁} : verify_piece_layer-returns-clause-exact-goal {𝓁}
-unfolding RattleSpecs.ThisTarget.usize_bits layer_L blocks_per_piece pow2 log2 next_pow2 pad_pow2 pad_to verify_piece_ok piece_root_of piece_level block_leaves piece_len_ok is_pow2 replicate zip_with hash_eq
+unfolding RattleSpecs.ThisTarget.usize_bits layer_L blocks_per_piece pow2 log2 next_pow2 pad_pow2 pad_to verify_piece_ok piece_root_of piece_level block_leaves piece_len_ok is_pow2 replicate zip_with hash_eq ceil_div get_or root_of
 verify_piece_layer-returns-clause-exact known =
   -- The guard, read off the branch (`bm11/` of `mk-dev-AK.log` left `bit_and piece_len (piece_len - 1)`
   -- unexamined: its model answered `is_pow2 piece_len` = true at `piece_len` = 16385). `is_pow2` is the
@@ -2189,7 +2209,7 @@ verify_piece_layer-returns-clause-exact known =
   -- guard reads. The answer's own identity is the four calls the branch makes, each at its contract
   -- equation: the subtree hash, the stored slot read by `at`, the two slice borrows and `hash_eq`.
   -- The `ℕ` rules are named because `only` does not read the file's default ruleset.
-  grind only (ok, ip, pe, ge, e, qe, nl, known.piece_len_ok.ensures.value,
+  grind only (ok, ip, pe, ge, e, qe, nl, verify_piece_ok-branch-true known.args.layer.now known.args.piece_len known.args.piece_index known.args.piece_data.now, known.piece_len_ok.ensures.value,
     known.if-not-piece_len_ok.is, known.len.ensures.value, known.if-len-piece_index.is,
     known.log2-e.ensures.value, known.pow2-target.ensures.value, known.len-2.ensures.value,
     known.ceil_div.ensures.value, known.if-target-ceil_div.is, known.requires,
