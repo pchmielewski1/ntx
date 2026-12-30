@@ -476,6 +476,52 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 02:30-03:00: the last error is in a lemma family that nothing outside itself calls
+
+**`tree_child_ok-pred` is gone** — rewired and deleted with the comment block that had argued the downward
+direction was safe (`202/3`, `unterminated let`s 0`, `cite_check` 475 / 0 bad / 301 unverified, `needs_check`
+442 / 0 missing). K13 then reported `verdict: found 1 error` with `proof declarations that failed: 0`, and
+`rows.py` blamed one row: **`rows_go-all_files` at `5891:34`**, the suc-fuel empty-key arm, refusing to fund the
+callee's `tree_child_ok fuel v ≡ true` (`grind`'s model: `fuel = 4`, `k = []`, `prefix = x31 ∷ x32`,
+`tree_child_ok fuel v = false`). The writer stopped at thirteen builds on its own.
+
+**What the file says about that family — measured, so the next decision is not a guess.**
+
+| fact | how measured |
+|---|---|
+| every `*-all_files` declaration is in HEAD, private | `git show HEAD:…/proofs/Lib.antt \| grep -n "walk-all_files\|rows_go-all_files\|walk_child-all_files\|tree-files-all_files"` → `:5645 :5680 :5733` |
+| cited only **inside the family** (`walk-all_files:5670` → `rows_go`, `rows_go:5733` → `walk_child`) | same grep, and the worktree search below |
+| **nothing** outside `proofs/Lib.antt` mentions `all_files` at all | `grep -rn "all_files" rattle/crates/ntx_torrent_meta/` excluding that file → empty, so **no `src/` file imports them as a `needs` name** and `needs_check`'s 442 do not include them |
+| the crate's headline `all_files` claim is separate and proved | `all_files-of-acceptable-table`, which does not rest on this family |
+
+So the crate's single remaining error is a **dead, self-citing lemma family**, and the missing premise is not a
+tactic gap: `D`'s falsifier shows validation is a depth budget (`tree_child_ok n (deep-tree d) ≡ true` iff
+`n ≥ 2d`, falsifier `tree_child_ok 2 (deep-tree 1) ≡ true` vs `tree_child_ok 1 (deep-tree 1) ≡ false` via
+`dir_ok zero _ = false`, `specs/Lib.antt:534`), and `rows_go` **never checks `key_ok`** (`specs:653-658`) where
+`every_child_ok` does (`specs:538-541`) — a walk can emit a row the callee's fuel never demanded, which is why
+`p.1` cannot be rewritten into the premise (`listing hz, p.1 changed the refusal zero bytes`).
+
+**The three exits, and the rule that picks between them.** (1) *True but under-specified* → strengthen the mutual
+statement (a hand-written private lemma is not an `ensures`, so this is legitimate here). (2) *False as written* →
+ground `refl` falsifier plus a restated row. (3) *Dead and unfundable* → delete the family, with the refusal
+quoted and this table as the justification. What is **not** an exit is weakening a contract or deleting a `needs`
+name, and none of the three may be chosen before an analyst answers which of them is true: an analyst is reading
+the arm's truth and `D`'s proposed `*-all_files-le` generalisation now, with no build, and the decision is mine
+after that, not before.
+
+**Device 38: give the log, not the memory.** The merkle writer's discipline answer quoted refusals from
+`mk-dev-DV.log` while its own newest log was `mk-dev-DW.log`; when I put the number to it, it corrected me with
+its own third build and the checker's printed field list (``the fields that can be named here are `as_slice-4`,
+…, `j`, `ix`, …``), which is how `hash_eq-2` turned out not to be a name at all (`abbrev pub hash_eq`,
+`specs:308`) but a **call record's field**, writable only qualified (`known.hash_eq-2.ensures.value`,
+`proofs:2810`). Its `unresolved-name errors` went `4 → 2` on that reading. The two orders I gave it after that:
+one build whose only acceptance criterion is `unresolved-name errors: 0` — until then its block count is not a
+work measure — and the seven rows frozen, because the crate had moved from 7 errors to **9 errors / 23 blocks**
+while it was fixing elaboration: the conjunct projections that replaced the four `splits in one case` walls became
+new refused obligations. **That half is mine**: I told it to state facts as `let`s and project conjuncts without
+telling it to delete the text they replaced, so "add a `let`" became "grow the crate". The next instruction
+carries both halves.
+
 ## 01:35-02:30: the crate's last error was inside a helper a worker wrote, and the file already said it was false
 
 **`rows_go-all_files` is proved.** `H` spent its ten builds and the empty-key arms closed (`228/3`, `cite_check`
