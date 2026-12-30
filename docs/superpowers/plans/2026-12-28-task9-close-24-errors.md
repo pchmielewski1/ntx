@@ -1515,3 +1515,16 @@ NOT interchangeable; the carrier/argument list needs the equation whose STEP mat
 feeding. Read it from the print (a value pinned nowhere = the withheld fact), and when fixing, add the
 equation INSIDE the typed carrier/argument — the pool stays byte-identical and no NG-class mis-commit is
 possible. The carrier family paid for itself the same build it was ruled.
+
+**Under `only`, a bare local hypothesis is never instantiated — the quantified fact must carry its arguments
+yourself, and when the checker says "the search took NO INSTANCE of `hyp`", it is dictating the term.** L35's
+induction cons-arm listed its IH bare inside `grind only (…)` and died: "list the instance that you need,
+`grind (h a)` … under `only` the hypotheses are just those that the goal binds". The instruction refusal is a
+third species, distinct from missing-fact and falsifier: no model-obligation, the single printed value
+(`f.1 = 1`, a made-up slot) is the checker's own field-0 class and its words say the un-run instances "may
+not break the goal". Three handling rules: (1) it is priced — apply the NAMED form as the next build's lever,
+not an in-build repair; (2) gate counters in a non-elaborating file are not a work measure — the tools said
+so themselves (`UNRECOGNIZED KIND`, `proof declarations that failed: 0` beside `failed local lets: 1`, the
+0-of-2 obligations warning "reads as progress and is not"); (3) the fix is a TERM, not a list — write the
+instance with its arguments and its side-proof (membership via the transparent cons clause), do not add the
+bare name to a longer list and hope.
