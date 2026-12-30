@@ -6386,6 +6386,47 @@ rows_go-root-all_files (suc fuel) ((k , v) ∷ rest) acc ht hg h =
                               (grind (h, p.1, q.1, e, st.1, rows_go, rows_go_join,
                                 sum_go-app p.0 tl acc))) ] ] ] ]
 
+-- The root arm of `tree_ok`, read one sentence at a time. `tree_ok` is a single clause (specs/Lib.antt,
+-- "tree_ok fuel info = elim (get info k_file_tree) [ None ↦ false | Some t ↦ cond (is_dict t) (dir_ok fuel t &&
+-- not (has_empty_key t)) false ]") and `dir_ok` a two-clause fold (specs/Lib.antt, "dir_ok zero _ = false" and
+-- "dir_ok (suc fuel) v = cond (is_dict v) (is_dict v && not (nilp (get_rows v)) && every_child_ok fuel
+-- (get_rows v)) false"), so all three sentences below are one unfolding of the validation plus the lookup
+-- equation -- nothing about the walk or the file table. Asked together, in the same call that also has to carry
+-- `all_files`'s fold, they stop `grind` at its own limit of depth (measured: tm-dev-L15.log at one caret,
+-- tm-dev-L16.log at three: `every_child_ok`, `not (nilp …)` and the `any_row` guard each refused while
+-- `dir_ok FUEL p.0 ≡ true` on its own, and the `refl` fuel equation, both proved). One sentence per declaration
+-- is what the checker asks for in its first sentence, and three declarations rather than one record so no field
+-- name has to be spelled. Stated at `(suc f)` with the info as `tree_ok` takes it, and the tree read out of the
+-- lookup hypothesis, which is what the caller's `p.1` already is; the caller supplies `f := FUEL - 1` together
+-- with the fuel equation `FUEL ≡ suc (FUEL - 1)`, without which nothing here matches `tree_ok FUEL info`.
+tree-ok-root-every_child_ok : (f : ℕ) (info t : Value) →
+    tree_ok (suc f) info ≡ true → get info k_file_tree ≡ Some t →
+    every_child_ok f (get_rows t) ≡ true
+tree-ok-root-every_child_ok f info t h hp =
+  grind (h, hp, tree_ok, dir_ok, is_dict)
+
+tree-ok-root-not-nilp : (f : ℕ) (info t : Value) →
+    tree_ok (suc f) info ≡ true → get info k_file_tree ≡ Some t → not (nilp (get_rows t)) ≡ true
+tree-ok-root-not-nilp f info t h hp =
+  grind (h, hp, tree_ok, dir_ok, is_dict, nilp)
+
+tree-ok-root-any_row : (f : ℕ) (info t : Value) →
+    tree_ok (suc f) info ≡ true → get info k_file_tree ≡ Some t → any_row (get_rows t) ≡ false
+tree-ok-root-any_row f info t h hp =
+  grind (h, hp, tree_ok, dir_ok, has_empty_key, any_row, is_dict)
+
+-- The fourth sentence of the same arm, and the one the WALK needs rather than the validation: `walk`'s
+-- dictionary arm is `cond (is_dict w) (rows_go fuel (get_rows w) prefix) None` (specs/Lib.antt), so without
+-- `is_dict p.0 ≡ true` the root's file table stays a stuck call and `sum_files`/`sum_go` never reach the
+-- premise the row's fourth argument asks (measured: tm-dev-L17.log, the sum-transport grind refused at the same
+-- depth limit as the `let hid` that tried to say this in the row's own context). It lives here rather than as a
+-- `let` for the reason the three above prove and that `let` did not: a declaration's proof is checked in its own
+-- context, a `let`'s in the row's, under a nineteen-name `unfolding` line.
+tree-ok-root-is_dict : (f : ℕ) (info t : Value) →
+    tree_ok (suc f) info ≡ true → get info k_file_tree ≡ Some t → is_dict t ≡ true
+tree-ok-root-is_dict f info t h hp =
+  grind (h, hp, tree_ok, dir_ok, is_dict)
+
 -- The tree, at the fuel `files_of` and `acceptable` both use. `tree_ok` (specs/Lib.antt:563-564,
 -- "tree_ok fuel info = elim (get info k_file_tree)") is what refuses
 -- a `None` tree and a top-level empty key and asks `dir_ok` of the dictionary, so one cut on `get info k_file_tree`
@@ -6414,14 +6455,18 @@ tree-files-all_files info ok h =
         -- every_row_ok fuel rows ≡ true"), and `hne` the non-empty table the walk's own invariant needs.
         let hdir : dir_ok FUEL p.0 ≡ true = grind (ok, p.1, tree_ok) in
         let hfu : FUEL ≡ suc (FUEL - 1) = refl in
-        let hec : every_child_ok (FUEL - 1) (get_rows p.0) ≡ true =
-          grind (hdir, hfu, dir_ok, is_dict) in
-        let hne : not (nilp (get_rows p.0)) ≡ true = grind (hdir, hfu, dir_ok, nilp) in
-        grind (ok, h, p.1, hdir, hne, tree_ok, tree_files_of, walk, rows_go, rows_go_join, sum_files, sum_go,
-          any_row, has_empty_key, all_files, nilp,
+        -- `is_dict p.0` comes from the fourth root sentence, not from a `let` here: `walk`'s arm is
+        -- `cond (is_dict w) (rows_go fuel (get_rows w) prefix) None` (specs/Lib.antt) and the table stays stuck
+        -- without it (tm-dev-L17.log, two carets, one cause). `hfu` stays in the list because every
+        -- `tree-ok-root-*` is stated at `(suc f)` and this call site speaks `tree_ok FUEL info`.
+        grind (ok, h, p.1, hdir, hfu, tree_ok, tree_files_of, walk, rows_go, rows_go_join, sum_files,
+          sum_go, any_row, has_empty_key, all_files, nilp,
+          tree-ok-root-is_dict (FUEL - 1) info p.0 ok p.1,
+          tree-ok-root-not-nilp (FUEL - 1) info p.0 ok p.1,
           rows_go-root-all_files (FUEL - 1) (get_rows p.0) zero
-            (every_child_ok-then-every_row_ok (FUEL - 1) (get_rows p.0) hec)
-            (grind (ok, p.1, tree_ok, has_empty_key, any_row))
+            (every_child_ok-then-every_row_ok (FUEL - 1) (get_rows p.0)
+              (tree-ok-root-every_child_ok (FUEL - 1) info p.0 ok p.1))
+            (tree-ok-root-any_row (FUEL - 1) info p.0 ok p.1)
             (grind (h, ok, p.1, tree_files_of, tree_ok, walk, rows_go, rows_go_join, sum_files, sum_go))) ]
 
 -- The v2 arm of `files_of`. `v2_body` (specs/Lib.antt:1043-1052, "elim (tree_files_of FUEL info)") puts the
