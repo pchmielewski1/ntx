@@ -2760,6 +2760,23 @@ pub deep-walk : some (tree_files_of FUEL deep-info) ≡ true
 deep-walk = refl
 
 
+-- The overflow the fold refuses, pinned as a fact of the spec and not as a paragraph. Two files of length
+-- `2^64-1` are accepted individually by every length test and refused together by the SUM: the first is let
+-- through because `ltb (U64_MAX - zero) U64_MAX = ltb U64_MAX U64_MAX = false`, and the second is refused
+-- because `ltb (U64_MAX - U64_MAX) U64_MAX = ltb zero U64_MAX = true`, both steps of one clause
+-- (specs/Lib.antt:677-678, "sum_go (f ∷ rest) acc =
+--   cond (ltb (U64_MAX - acc) (spec_length f)) None (sum_go rest (acc + spec_length f))"), and the fold the
+-- caller holds is the same one started at zero (specs/Lib.antt:681, "sum_files fs = sum_go fs zero"). It is here because `tree-ok-root-files_eq` states
+-- an equation and not a non-emptiness: `tree_ok` bounds each length and nothing bounds their sum, so any
+-- `… ≢ None` conclusion would be a claim the validation does not make, and this `refl` is the check that says
+-- so rather than an argument in a comment.
+abbrev max-len-file : SpecFile
+max-len-file = ( [ [ 0x61 ] ] , U64_MAX , None )
+
+sum_go-two-max-overflow : sum_go [ max-len-file , max-len-file ] zero ≡ None
+sum_go-two-max-overflow = refl
+
+
 
 -- The wrap refusal src/core/ntx_torrent.c:286 makes, pinned as a fact rather than left to one obligation:
 -- two `files` entries of 1 and 2^64-1 bytes reach the step where the running offset is 1 and the next length
@@ -6427,6 +6444,75 @@ tree-ok-root-is_dict : (f : ℕ) (info t : Value) →
 tree-ok-root-is_dict f info t h hp =
   grind (h, hp, tree_ok, dir_ok, is_dict)
 
+-- The fifth sentence of the same arm, and the only one that is about the TABLE rather than about the
+-- validation: what the root's files ARE. Stated as an equation and as nothing else, deliberately. The tempting
+-- conclusion -- `sum_go (elim (rows_go f (get_rows t) []) …) zero ≢ None` -- is FALSE of two hypotheses alone,
+-- and `sum_go-two-max-overflow` below is that refusal as a `refl`: two files of length `U64_MAX` validate
+-- because `tree_ok` bounds every length individually and bounds nothing over their SUM, while the fold
+-- (specs/Lib.antt, "sum_go (f ∷ rest) acc = cond (ltb (U64_MAX - acc) (spec_length f)) None
+-- (sum_go rest (acc + spec_length f))") answers `None` on the second one. Non-emptiness is a fact about the
+-- caller's `h`, never about the validation, so it stays in the caller and this declaration says only what the
+-- validation and the lookup do imply: the eliminated file table the caller holds is the eliminated file table
+-- the row below reasons about. Seven names opened, each because a clause of its own is read and nothing else is
+-- expanded: `tree_files_of` its one clause, "tree_files_of fuel info = cond (tree_ok fuel info)
+-- (walk fuel (get info k_file_tree) []) None"; `tree_ok` its one clause, because the `cond` it puts there is
+-- `tree_ok (suc f) info`, whose value `h` supplies, but whose CONSEQUENCE `is_dict t ≡ true` -- which `walk`'s
+-- dictionary arm cannot be resolved without -- only the definition gives, read together with `dir_ok`'s cons
+-- clause "dir_ok (suc fuel) v = cond (is_dict v) (is_dict v && not (nilp (get_rows v)) && every_child_ok fuel
+-- (get_rows v)) false" and `is_dict`; `walk` its `Some`/`suc` clause, "cond (is_dict w) (rows_go fuel
+-- (get_rows w) prefix) None"; `rows_go` and `get` because both sides of the equation are made of them and
+-- `hp`'s `Some t` has to reach the `elim`. `some` is NOT opened: nothing here tests an option for `Some`, the
+-- elimination is resolved by `hp` giving the constructor outright.
+tree-ok-root-files_eq : (f : ℕ) (info t : Value) →
+    tree_ok (suc f) info ≡ true → get info k_file_tree ≡ Some t →
+    elim (tree_files_of (suc f) info) [ None ↦ [] | Some fs ↦ fs ]
+      ≡ elim (rows_go f (get_rows t) []) [ None ↦ [] | Some fs ↦ fs ]
+unfolding tree_files_of tree_ok walk rows_go get dir_ok is_dict
+tree-ok-root-files_eq f info t h hp =
+  grind (h, hp, tree-ok-root-is_dict f info t h hp)
+
+-- The sixth sentence of the same arm, and the only one that is not about the validation but IS the row's
+-- `inr` clause whole: what the root's files do once the caller's `h` says the table sums to something. It
+-- is a declaration at variables rather than the arm's body for the reason the five sentences above are --
+-- device 43, working a seventh time: a `let` fact dies when the context around it is the row's own
+-- eight-name `unfolding`, and lives when the same context is a declaration's, so the context is the cost,
+-- not the fact. Measured: tm-dev-L19.log put the caret on the sum transport's fourth argument and
+-- tm-dev-L20.log moved it out to the row's own grind at :6525:9, whose one job left is to rewrite the
+-- argument of a shut `all_files`, and the checker's first sentence for that caret names this lever
+-- ("prove a part of the goal as a lemma of its own, with fewer hypotheses in reach").
+-- Nothing is unfolded to say it, and `all_files` in particular is never OPENED here. Its cons clause
+-- (specs/Lib.antt:1195-1196, "all_files (f ∷ rest) = components_ok (spec_path f) && leb (spec_length f)
+-- U64_MAX && all_files rest") reads three terms deep -- `components_ok`, `spec_path`, `spec_length`, `leb`
+-- -- and could not fire on this argument anyway, which is an `elim` of a shut `rows_go` fold and not a
+-- cons, so opening it buys a stuck `cond` and nothing else. The conclusion is met syntactically instead:
+-- `rows_go-root-all_files` (proofs/Lib.antt:6300-6303, "all_files (elim (rows_go fuel rows []) [ None ↦ []
+-- | Some fs ↦ fs ]) ≡ true") supplies `≡ true` at the far end of `hs`, and `ap all_files hs` is congruence
+-- under `all_files` AS AN ATOM, which no option of grind's reaches by itself but which needs no clause of
+-- the function -- the path composes term for term with the lemma's own conclusion. `sum_files` is
+-- `abbrev pub` (specs/Lib.antt:681, "sum_files fs = sum_go fs zero"), so `h` already reads
+-- `sum_go … zero ≢ None` without an unfolding line and `hne` is two-atom congruence over `hs`. The fuel is
+-- `(suc f)` with the tree read out of the lookup equation, as in the five sentences above; the caller
+-- passes `FUEL - 1` and closed-numeral conversion carries `FUEL ≡ suc (FUEL - 1)` itself -- the row's own
+-- `hfu : FUEL ≡ suc (FUEL - 1) = refl` proved that conversion in L20 -- so no fuel equation and no
+-- `dir_ok` hypothesis is carried inside: the three citations below rebuild everything they need from `ok`
+-- and `hp` in their own contexts.
+tree-ok-root-all_files : (f : ℕ) (info t : Value) →
+    tree_ok (suc f) info ≡ true → get info k_file_tree ≡ Some t →
+    sum_files (elim (tree_files_of (suc f) info) [ None ↦ [] | Some fs ↦ fs ]) ≢ None →
+    all_files (elim (tree_files_of (suc f) info) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+tree-ok-root-all_files f info t ok hp h =
+  let hs : elim (tree_files_of (suc f) info) [ None ↦ [] | Some fs ↦ fs ]
+      ≡ elim (rows_go f (get_rows t) []) [ None ↦ [] | Some fs ↦ fs ] =
+      tree-ok-root-files_eq f info t ok hp in
+  let hne : sum_go (elim (rows_go f (get_rows t) []) [ None ↦ [] | Some fs ↦ fs ]) zero ≢ None =
+    grind (h, hs, sum_files) in
+  ap all_files hs
+    ∙ rows_go-root-all_files f (get_rows t) zero
+        (every_child_ok-then-every_row_ok f (get_rows t)
+          (tree-ok-root-every_child_ok f info t ok hp))
+        (tree-ok-root-any_row f info t ok hp)
+        hne
+
 -- The tree, at the fuel `files_of` and `acceptable` both use. `tree_ok` (specs/Lib.antt:563-564,
 -- "tree_ok fuel info = elim (get info k_file_tree)") is what refuses
 -- a `None` tree and a top-level empty key and asks `dir_ok` of the dictionary, so one cut on `get info k_file_tree`
@@ -6461,32 +6547,12 @@ tree-files-all_files info ok h =
   elim d
     [ inl e ↦ grind (ok, e, tree_ok, tree_files_of, the)
     | inr p ↦
-        -- Four steps of one unfolding each, never one call that walks the whole validator. `tree_ok`'s root arm
-        -- is the only sentence that pays for this row (specs/Lib.antt, "tree_ok fuel info = … cond (is_dict t)
-        -- (dir_ok fuel t && not (has_empty_key t)) false"), and asking for the child validation and the
-        -- non-emptiness in the same call as the file table is what ran into `grind`'s own limit of depth
-        -- (measured, tm-dev-L15.log, caret on the bridge's third argument). `hdir` is the extraction THIS row
-        -- has always made (tm-dev-L11.log, where its own premise call `(grind (ok, p.1, tree_ok))` never earned
-        -- a caret); `hfu` hands `dir_ok`'s cons clause its `suc` match -- specs/Lib.antt, "dir_ok (suc fuel) v =
-        -- cond (is_dict v) (is_dict v && not (nilp (get_rows v)) && every_child_ok fuel (get_rows v)) false" --
-        -- instead of making `grind` search a numeral predecessor out of the closed 64-bit `FUEL`; `hec` is the
-        -- premise `every_child_ok-then-every_row_ok` asks (proofs/Lib.antt, "every_child_ok fuel rows ≡ true →
-        -- every_row_ok fuel rows ≡ true"), and `hne` the non-empty table the walk's own invariant needs.
-        let hdir : dir_ok FUEL p.0 ≡ true = grind (ok, p.1, tree_ok) in
-        let hfu : FUEL ≡ suc (FUEL - 1) = refl in
-        -- `is_dict p.0` comes from the fourth root sentence, not from a `let` here: `walk`'s arm is
-        -- `cond (is_dict w) (rows_go fuel (get_rows w) prefix) None` (specs/Lib.antt) and the table stays stuck
-        -- without it (tm-dev-L17.log, two carets, one cause). `hfu` stays in the list because every
-        -- `tree-ok-root-*` is stated at `(suc f)` and this call site speaks `tree_ok FUEL info`.
-        grind (ok, h, p.1, hdir, hfu, tree_ok, tree_files_of, walk, rows_go, rows_go_join, sum_files,
-          sum_go, any_row, has_empty_key, all_files, nilp,
-          tree-ok-root-is_dict (FUEL - 1) info p.0 ok p.1,
-          tree-ok-root-not-nilp (FUEL - 1) info p.0 ok p.1,
-          rows_go-root-all_files (FUEL - 1) (get_rows p.0) zero
-            (every_child_ok-then-every_row_ok (FUEL - 1) (get_rows p.0)
-              (tree-ok-root-every_child_ok (FUEL - 1) info p.0 ok p.1))
-            (tree-ok-root-any_row (FUEL - 1) info p.0 ok p.1)
-            (grind (h, ok, p.1, tree_files_of, tree_ok, walk, rows_go, rows_go_join, sum_files, sum_go))) ]
+        -- One citation: the arm IS the sixth sentence, at `f := FUEL - 1`. The conversion it needs is
+        -- `FUEL ≡ suc (FUEL - 1)`, closed-numeral computation the checker performs by itself (the `hfu` of
+        -- tm-dev-L20.log proved exactly that `refl`), so `ok` and `h` pass unchanged. No grind of this
+        -- file's stands in the arm any more: what tm-dev-L20.log measured at :6525:9 was that everything
+        -- else had already left the outer call, and the refusal's first sentence asked for this extraction.
+        tree-ok-root-all_files (FUEL - 1) info p.0 ok p.1 h ]
 
 -- The v2 arm of `files_of`. `v2_body` (specs/Lib.antt:1043-1052, "elim (tree_files_of FUEL info)") puts the
 -- tree's own table in front of
@@ -6624,6 +6690,45 @@ unfolding acceptable meta_version_of name_or name_of v1_body v1_files_of v1_entr
   get_nat some
 huge-acceptable-refused = grind (list-view-back)
 
+-- L23 (campaign item 1, controller ruling, `tm-dev-L23.log`): the pair-transfer the `if_v1 m` ask
+-- still owes. L22's stable residue over the block's own lines was exactly the two grind unknowns
+-- whose sole pin is the fold -- `m.files` = `x20 ∷ x21`, `m.v1_pieces` = `Some x25` -- while the row
+-- owns only `xfer : files_meta_eqb (spec_files (files_of …)) m.files ≡ true`. Nothing in the stock
+-- turns that fold into the two facts `if_v1`'s elim arms consume, `sum_files` and `has_root` over
+-- `meta_files m` (specs/Lib.antt:1202-1203, "meta_files m = file_metas_of m.files"): `sum_files-cong`
+-- (proofs/Lib.antt:909-911) compares TWO SPEC LISTS by `files_eqb`, and `has_root` has no cong lemma
+-- at all -- "The one Bool fold over the file list with no append law: `has_root`" (proofs/Lib.antt:512).
+-- So one induction over BOTH lists at once, the `all_files-file_metas_of-of-xfer` skeleton
+-- (proofs/Lib.antt:5055): cons arm steps both heads, the two arity cases cite the catch-all clause
+-- WITH its arguments (specs/Lib.antt:1119, "files_meta_eqb _ _ = false"); bare, it is inert. The cons
+-- step is legal because the fold's own per-row clause pins what the two folds read:
+-- (specs/Lib.antt:1113-1114, "paths_eqb p fm.path && eqb l fm.length && opt_eqb r fm.pieces_root")
+-- -- length for the sum, root for `has_root` -- read through the stock projections `file_eqb-length`
+-- and `file_eqb-root` (proofs/Lib.antt:798, :802). `acc` is generalized because the cons clause
+-- (specs/Lib.antt:677-678, "sum_go (f ∷ rest) acc =") feeds `acc + spec_length f` to the tail, so the
+-- hypothesis must be reachable there -- the choice `sum_go-cong` made (proofs/Lib.antt:899-907).
+-- `has_root` needs no accumulator: (specs/Lib.antt:1207,
+-- "has_root (f ∷ rest) = cond (some (spec_root f)) true (has_root rest)") reads the root alone.
+-- GROUND-TESTED before building: no `xs`/`fs` with `files_meta_eqb xs fs ≡ true` and a differing
+-- `sum_files` or `has_root` -- the conjuncts above pin length and root per row and the overflow
+-- `cond` then decides alike on both sides. `refl` does not close the cons arms: both lists are
+-- variables, not a table, and the mismatch arms need `xfer` for the `false ≡ true` contradiction.
+files_meta_eqb-sum-and-has_root : (xs : List SpecFile) (fs : List FileMeta) (acc : ℕ) →
+    files_meta_eqb xs fs ≡ true →
+    (sum_go xs acc ≡ sum_go (file_metas_of fs) acc)
+      × (has_root xs ≡ has_root (file_metas_of fs))
+unfolding sum_go has_root file_metas_of
+files_meta_eqb-sum-and-has_root [] [] acc xfer = (refl, refl)
+files_meta_eqb-sum-and-has_root [] (fm ∷ rest) acc xfer =
+  grind (xfer, files_meta_eqb [] (fm ∷ rest))
+files_meta_eqb-sum-and-has_root (x ∷ xs) [] acc xfer =
+  grind (xfer, files_meta_eqb (x ∷ xs) [])
+files_meta_eqb-sum-and-has_root (x ∷ xs) (fm ∷ rest) acc xfer =
+  let l : spec_length x ≡ fm.length = file_eqb-length x fm (grind (xfer)) in
+  let r : spec_root x ≡ fm.pieces_root = file_eqb-root x fm (grind (xfer)) in
+  let tail-xfer : files_meta_eqb xs rest ≡ true = grind (xfer) in
+  grind (xfer, l, r,
+    files_meta_eqb-sum-and-has_root xs rest (acc + spec_length x) tail-xfer)
 
 -- THE ROW WAS ASKING FOR A FALSE THING, and the falsity was in `specs/`, not in this file. The conjunct is
 -- `valid_meta`'s third (specs/Lib.antt:1274, "× (all_files (meta_files m) ≡ true)"), and until this round
@@ -7158,6 +7263,8 @@ validate-returns-clause-shape known m eq =
     all_files-of-acceptable-table known.args.info.now known.args.whole.now ok,
         all_files-file_metas_of-of-xfer (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
       m.files xfer (all_files-of-acceptable-table known.args.info.now known.args.whole.now ok),
+    files_meta_eqb-sum-and-has_root (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
+      m.files zero xfer,
     known.in-Some.is, known.in-Some-files_of.is, known.in-Some-piece_length.is,
     known.dict_bytes-name.ensures.value, known.dict_bytes.ensures.value,
     known.dict_bytes-2.ensures.value, known.as_slice.ensures.value,
@@ -7168,6 +7275,21 @@ validate-returns-clause-shape known m eq =
     get-lookup known.args.info.now k_piece_length, get-lookup known.args.info.now k_private,
     get-lookup known.args.info.now k_file_tree, get-lookup known.args.whole.now k_announce,
     get-lookup known.args.whole.now k_url_list,
+  -- L22 (controller ruling, one lever, names at this call): the three `get` terms the refusal did
+  -- not look into -- `get known.args.info.now k_name`, `k_file_tree`, `k_meta_version`
+  -- (`tm-dev-L21.log`, caret `:7223:3`) -- go through the RIGHT-shape family, not `get-lookup`:
+  -- (proofs/Lib.antt:226-228, "answers for free. That is what the fresh verdict prints") --
+  -- "`grind` keeps `get <record> k` in its own class and never reaches `lookup`". Bounded budget,
+  -- the PROBE 2 `with_powers` lesson: instances PINNED at the one key whose split gates the ask,
+  -- (specs/Lib.antt:875-876, "elim (get info k_meta_version)") -- with `rows` left to `grind`, the
+  -- checker's own `grind (h a)` shape. Conclusions verbatim:
+  -- (proofs/Lib.antt:235-236, "get (Dict rows) k ≡ lookup (entries_view rows) k")
+  -- (proofs/Lib.antt:240-241, "get (Dict (Value-Dict-pair-list-back rows)) k ≡ lookup rows k")
+  -- both instantiated at `k ≡ k_meta_version`; the hypothesis each needs to match at all is
+  -- `known.args.info.now ≡ Dict <rows>`, nameable at `known.ranges-value-field-0` per this row's
+  -- own note, (proofs/Lib.antt:6833, "that record is the info dictionary's own `field-0`").
+    get-Dict-view _ k_meta_version,
+    get-Dict-back _ k_meta_version,
     opt_bytes_eqb-name_of known.args.info.now,
   -- PROBE 2 (controller, one variable, `tm-dev-EI.log`): the verdict family FLIPPED under the
   -- `EI` unfolding set -- `b58` said “did not look into … the goal fails” (REFUTED) and `b59` says
