@@ -3035,6 +3035,10 @@ verify-returns-clause-sound known =
     -- this statement. The sibling row's `je` and `pw` are the same trick, and both printed no block.
     let hh : hash_eq known.as_slice-5.result.now known.args.root.now ≡ true =
       grind only (h, known.hash_eq-2.ensures.value) in
+    let hjx : known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now)) =
+      grind only (known.loop-j-test.is, known.loop-j.invariant.2, known.log2-steps.ensures.value,
+        known.next_pow2.ensures.value, known.len-n.ensures.value,
+        length-pad_pow2 known.args.leaves.now) in
 
     let he : hash_eq (path_at (pad_pow2 known.args.leaves.now) known.args.index)
         known.args.root.now ≡ true =
@@ -3049,6 +3053,18 @@ verify-returns-clause-sound known =
           known.args.leaves.now), le-next_pow2 (length known.args.leaves.now),
         get_or-fold_levels-head (log2 (length (pad_pow2 known.args.leaves.now)))
           (pad_pow2 known.args.leaves.now),
+        -- ruling 28 (OH): the MF lever at the sound side, fully explicit. Third audit
+        -- question, candidate audit per slot: this hunk adds NO bare fact to the pool --
+        -- `hjx` is cited inside the call, never listed, and (proofs/Invariants.antt:230, "now.j ≤ now.steps")
+        -- lives inside `hjx`'s typed grind -- so the slots the existing instances
+        -- elaborate keep byte-identical MF pool; my three slots are handed arguments.
+        -- Slot one (proofs/Lib.antt:2838, "j ≡ log2 (length (pad_pow2 leaves))") is carried verbatim by `hjx`,
+        -- whose statement is (proofs/Lib.antt:2897, "known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now))") -- the executed `je` shape.
+        -- Slots two and three ("1 ≤ length leaves", "index < length leaves") come from the passed guards' own
+        -- facts, the exact-type carriers our row's build closed them from.
+        top-of-padding-is-path known.args.leaves.now known.loop-j.j known.args.index hjx
+          (grind only (known.if-n.is, known.if-n-eq0.is, known.len-n.ensures.value))
+          (grind only (known.if-len-index.is, known.len-n.ensures.value)),
 -- `path_at-root_of-hash` replaces the `path_at-root_of` instance that sat here: with the lemma in the
 -- list the old one cannot fire, and under `only` a name that never fires is an error. Its conclusion,
 -- read from its statement above, is "hash_eq (root_of ls) root ≡ true → hash_eq (path_at ls i) root ≡
