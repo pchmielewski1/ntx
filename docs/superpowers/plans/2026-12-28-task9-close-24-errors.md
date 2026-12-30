@@ -476,6 +476,40 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 06:20-06:50: devices 50-52 -- a patterned argument cannot be a bare variable, an inferred motive is not your text, and a `refl` true for the wrong reason is not a pin
+
+Three builds on the new root lemma (`tm-dev-L12/L13/L14.log`), all three read by me through `gate_stats`: L12 and L13 `found 1 error`,
+`proof declarations that failed: 1`, `unattributed 0`, blamed `rows_go-root-all_files :6307:22`; **L14 is not a verdict** --
+`type errors in a contract: 2`, `rows that are open obligations: 0 of 2 blocks`, and the arbiter's own sentence
+*"No proof obligation was reached, so the block count below measures no work and this build is not a verdict."* The wording I wrote into
+`gate_stats` for exactly this case is what stopped a type error being reported as a stalled proof.
+
+**Device 50 (mine and the worker's together): a call whose patterned argument is a bare variable never reduces, and the refusal says so.**
+`rows_go` patterns on its fuel -- `rows_go zero ((k , v) ∷ rest) prefix = rows_go_join (walk_child_zero v (clean_key k ∷ prefix)) …`
+(`specs/Lib.antt:649-650`), `suc` clause beside it. The new lemma asked about `rows_go fuel …` with `fuel` a **variable**, so no clause of the
+table could fire, the walk stayed `Some (x15 ++ x16)`, and the refusal was literally *"it did not look into
+`all_files (elim (rows_go fuel ((k, v) ∷ rest) []) …)`"*. Every proved sibling writes `rows_go zero …` or `rows_go (suc wf) …` -- the shape was
+in the file all along. Fix: four clauses, `zero`/`suc fuel` by `[]`/`_ ∷ rest`. **And my third mandatory addition was wrong on the
+arithmetic**: I ordered the lemma stated at `(suc fuel)`, but `dir_ok (suc fuel) v = is_dict v && not (nilp (get_rows v)) &&
+every_child_ok fuel (get_rows v)` (`specs:535`) validates children **one fuel below**, so `tree_ok FUEL t` only ever yields
+`every_child_ok (FUEL-1)` and hence `every_row_ok (FUEL-1)` -- the L14 type error (`expected every_row_ok 0 …, has every_row_ok 1 …`) *is*
+my instruction. The worker refused it with that error as evidence and kept the predecessor at the call site. Rule: when I order a fuel
+alignment, I quote the clause that drops the fuel, not the one that consumes it.
+
+**Device 51: the checker prints the *inferred* motive, so an `as (λ x. T)` in a refusal is not evidence about your text.** The worker
+blamed its `as (λ x. List SpecFile)` and removed it; L13 came back byte-identical, caret and model both. One build for a printing artifact.
+Standing rule for every writer here: **diff the new log's caret, first sentence and model against the previous log before reporting; byte
+identical means the build was burned, and say that in the first line.**
+
+**Device 52 (the worker's, and it is the good kind): a `refl` that can be true for the wrong reason is not a pin.** `tree_ok`'s root arm is
+the only place `not (has_empty_key t)` appears, so a bare `tree_ok FUEL empty-key-info ≡ false` would pass for a missing `piece layers` just
+as well as for the guard the whole proof rests on. It will pin `dir_ok n t ≡ true` and `has_empty_key t ≡ true` beside it so the reason is
+named. This is device 42 applied to `refl`s: the checker accepting a statement is not the same as the statement policing the fact.
+
+**Honest accounting for the row count.** L11 (last verdict) had `proof declarations that failed: 0`; L12/L13 had **1** -- the failing
+declaration is the *new* lemma, so the crate's total never rose but my instruction to add a row did. Not a regression of a proved row, not a
+clean either.
+
 ## 05:45-06:20: device 48-49 -- I went to the checker's source before buying a build, and it was worth the detour twice
 
 **Device 48: a refusal's number can be a hardcoded literal that is nevertheless true, and the only way to know is the source.** Three
