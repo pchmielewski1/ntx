@@ -3039,6 +3039,10 @@ verify-returns-clause-sound known =
       grind only (known.loop-j-test.is, known.loop-j.invariant.2, known.log2-steps.ensures.value,
         known.next_pow2.ensures.value, known.len-n.ensures.value,
         length-pad_pow2 known.args.leaves.now) in
+    let hp : pad_pow2 known.pad_pow2-padded.result ≡ pad_pow2 known.args.leaves.now =
+      grind only (known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0,
+        known.loop-i.invariant.1, known.loop-i-test.is, known.len-n.ensures.value,
+        take-length known.args.leaves.now, pad_pow2-idem known.args.leaves.now) in
 
     let he : hash_eq (path_at (pad_pow2 known.args.leaves.now) known.args.index)
         known.args.root.now ≡ true =
@@ -3053,6 +3057,16 @@ verify-returns-clause-sound known =
           known.args.leaves.now), le-next_pow2 (length known.args.leaves.now),
         get_or-fold_levels-head (log2 (length (pad_pow2 known.args.leaves.now)))
           (pad_pow2 known.args.leaves.now),
+        -- ruling 30 (QJ): carrier family's third member, listed like our `he` lists `pw`.
+        -- `hp` = (proofs/Lib.antt:2892, "let pw : pad_pow2 known.pad_pow2-padded.result ≡ pad_pow2 known.args.leaves.now =") -- statement and the seven-entry
+        -- grind executed-proved in our row; the goal reaches the fold via `at-top` and
+        -- (proofs/Invariants.antt:229, "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)"),
+        -- so its left side wants `pad_pow2 known.pad_pow2-padded.result` -- no other entry here
+        -- supplies that equation (PI's model floated `length known.pad_pow2-padded.result = 1`).
+        -- Audit: (proofs/Lib.antt:397, "(p level : List (List ℕ)) → p ≡ pad_pow2 level → pad_pow2 p ≡ p") is
+        -- idempotence transfer, not the bridge -- its premise has a different shape than
+        -- `hp`'s sides (head-mismatch), nearest sibling `pad_pow2-idem` listed since MF, zero mis-commits.
+        hp,
         -- ruling 28 (OH): the MF lever at the sound side, fully explicit. Third audit
         -- question, candidate audit per slot: this hunk adds NO bare fact to the pool --
         -- `hjx` is cited inside the call, never listed, and (proofs/Invariants.antt:230, "now.j ≤ now.steps")
