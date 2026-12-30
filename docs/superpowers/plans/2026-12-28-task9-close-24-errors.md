@@ -476,6 +476,39 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 05:45-06:20: device 48-49 -- I went to the checker's source before buying a build, and it was worth the detour twice
+
+**Device 48: a refusal's number can be a hardcoded literal that is nevertheless true, and the only way to know is the source.** Three
+merkle rows are frozen on the sentence `` `grind` stopped at its own limit of 12800000 steps (`steps n` at the end of a call of `grind`
+sets it, up to 12800000) ``. That sentence is produced at `antt/crates/antt-elab/src/elab/forms/grind/told.rs:216-220`, where the second
+`12800000` is a **string literal**, not a computed value -- so I read it as a stale lie and went to authorise a build raising `steps`.
+I checked first. `antt/crates/antt-tactics/src/grind/courses.rs:28` is `const MOST: u64 = 12_800_000;` with the comment *"A larger
+`steps n` counts as this"*, applied at `courses.rs:597`: `let steps = tc.options[0].min(MOST);`. **The literal is true: 12.8M is the
+hard cap on one search.** The build I nearly bought would have paid for a copy of a refusal I already held.
+
+What the source also gave me, and it is not nothing: `steps_asked` (`antt/crates/antt-tactics/src/task.rs:254-259`) computes the
+*call's* budget as `min(asked, MOST_STEPS * min(usual, CEILING) / CEILING)` with `MOST_STEPS = 32_000_000`, and `has_two_courses`
+(`:262-264`) gives a call **a further search** precisely when `asked > usual`. So `steps n` buys more searches, never a bigger search.
+Our rows ask 12.8M against a `usual` of 10M, so the second course is already in play; the untried lever is a call at 25.6M-32M, one
+build, deferred to the next tranche rather than bought at build seventeen with the honest-end finding in hand.
+
+**Device 49: my falsifier instinct has now been wrong twice running in the same crate, and both times by not reading a reducing
+clause.** I claimed `tree-files-all_files` was false, witness a root row keyed `/`, because `clean_key` could clean a key to `[]` and we
+own `components_ok [] = false`. The clause is `specs/Lib.antt:607-615`: `slash_under c = cond (eqb c 0x2f) 0x5f c` and
+`clean_key c = cond (is_dot c) [_] (cond (is_dotdot c) [_,__] (map slash_under c))` -- a `/` becomes `_`, `is_dot [] = false`,
+`is_dotdot [] = false`. **`clean_key` never deletes a byte**; `nilp (clean_key k) ≡ nilp k`, and only a raw-empty key cleans empty,
+which `tree_ok`'s root arm already forbids (`not (has_empty_key t)`, `:564`, over `any_row`'s `cond (nilp k) true …` at `:511`). The row
+is **true as written**: no restatement, no new hypothesis, and `valid_meta` could not have funded one anyway because it speaks
+`m.files`, never `info` -- it is the destination, not a source. Rule: before I call a row false, someone must quote me the reducing
+clause of **every** function on the path, and I go and read the load-bearing one myself, which is what turned this from a deleted
+certificate into a funded lemma.
+
+**And the shape that broke a 16-build stalemate, for the record.** Sixteen builds of `grind`/`only` edits and local `let`s never moved
+`proof declarations that failed` off 7; the first **top-level lemma at variables**, non-`pub`, placed before first use and cited by
+replacement at both rows' own terms, made a block that had never shown its model print its goal and model. Where a lemma matches the
+goal's terms and `grind` still does not take it (`root_of` ×0, `path_at_go` ×0 in the refusal), the row is beyond `grind` as configured
+and the honest thing is to say so, not to buy another build.
+
 ## 05:20-05:45: device 47 -- a blame the checker never named is a coordinate guess, and two tools must not own one fact
 
 I read G2's four logs myself and **its headline numbers were not what the arbiter prints**: it reported
