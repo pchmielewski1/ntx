@@ -148,7 +148,11 @@ spawn_daemon() { # $1 = lock path, $2 = "close" | "inherit", $3 = file to record
   # string are the same trap as `"$HOLDER_CMD"` above: a harness that lies is worse than no harness.
   printf 'set -u\n. "%s" "$1" daemon 5\necho "holder pid \$\$"\nsleep 120%s &\nchild=$!\necho "$child" > "$3"\nwait "$child"\nexit 0\n' \
     "$acq" "$redir" > "$tmp/daemon.$2.sh"
-  setsid --wait bash "$tmp/daemon.$2.sh" "$1" "$3" >/dev/null 2>&1 &
+  # THREE arguments: the generated script reads `$1` (lock), `$2` (unused label slot) and `$3` (where to
+  # write the child pid). Passing two made `$3` empty, `echo > ""` failed, no child pid was recorded, the
+  # leak check had nothing to readlink and reported "no leak" -- a false pass on the exact bug this case
+  # exists to catch. Any case whose input file can silently fail to exist is a case that tests nothing.
+  setsid --wait bash "$tmp/daemon.$2.sh" "$1" daemon "$3" >/dev/null 2>&1 &
 }
 for mode in inherit close; do
   want=yes; [ "$mode" = close ] && want=no

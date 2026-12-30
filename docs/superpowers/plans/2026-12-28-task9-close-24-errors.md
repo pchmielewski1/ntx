@@ -1316,3 +1316,24 @@ edge. The discipline that keeps that honest: a re-run of the **same bytes** is n
 prints no `found N errors`), so a flake claim is tested by spending the lever the checker actually named —
 here `grind (h a)`/a `get-lookup … k_meta_version` instance — and reporting whether the caret and first
 sentence moved.
+
+**An inherited fd turns a crashed build into a daemon-owned deadlock.** `flock` was supposed to end the lock
+incidents: the kernel is the arbiter, no pid accounting, nothing to interpret. It removed the *guessing* and
+introduced a different failure — the lock lives on an fd, **fds are inherited**, and the child that matters is
+not the Bazel client (which exits with the build) but the **server daemon** (which does not). At 16:52 a build
+whose JVM SIGSEGVed left `bazel(rattle)` holding fd 9 with its owner dead at 16:52; two writers' `bz.sh` sat
+blocked in `flock -w`, and the `.info` note read like an ordinary stale claim, because the note is never the
+lock. Diagnosis was `readlink /proc/*/fd/9`, a command no wrapper prints. Two rules follow: **every caller
+closes fd 9 on every child it spawns** (`cmd 9>&-`, now in `bz.sh`, `gate.sh`), and the lock is diagnosed by
+its *holders*, not by its note. `test-lock.sh` case 7 asserts both directions — a raw `sleep` child really does
+inherit the lock, `9>&-` really stops it — because a fix nobody can fail is decoration.
+
+**A harness that silently loses its input reports a pass.** Making case 7 trustworthy took three fixes, each
+one a way the test could be green while asserting nothing: `"$HOLDER_CMD"` expanded to the single nonexistent
+command name `setsid --wait bash`; an unescaped `$$` inside a `printf` format recorded the *test script's* pid,
+so the case killed the wrong process and the daemon kept the lock; and the generated daemon was passed two
+arguments while reading `$3`, so the child-pid file never existed, `readlink` had nothing to read, and "no leak"
+was reported for the leak that was actually present. Same shape as the `poison` scanner that read one physical
+line at a time: **a tool that reads a fraction of what it claims reports is the reason the report was green.**
+The check that catches this class is to assert the failure mode is *detectable* — case 7 demands
+`child-inherits=yes` in the leak arm before it accepts `no` in the fixed arm.
