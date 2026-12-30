@@ -66,6 +66,13 @@ def main():
     files = sys.argv[1:] or ["crates/ntx_merkle/proofs/Lib.antt"]
     total = 0
     for f in files:
+        # `.rt` is the Rust-like source: `let x = e;` is a statement there, not a binder awaiting `in`.
+        # Running this guard over it reported 1270 "unterminated" bindings on an unmodified HEAD file,
+        # which is a worse failure than silence: a worker reading that number cannot tell a defect from
+        # the language. Skip it by extension and say so, so the absence of output is an explained absence.
+        if not f.endswith(".antt"):
+            print(f"{f}: skipped (this guard reads AnTT binders; .rt `let` statements end in `;`)")
+            continue
         bad = check(f)
         print(f"{f}: unterminated `let` bindings: {len(bad)}")
         for ln, txt in bad[:10]:

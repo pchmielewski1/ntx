@@ -1,6 +1,6 @@
 use crate::{
-    at, file_piece_layer, leaf, leaf_at, merkle_root, parent, root_from_layer, root_of_file,
-    root_of_leaves, verify, verify_piece_layer, verify_single_piece,
+    at, file_piece_layer, fold_level, layer_level_of, leaf, leaf_at, merkle_root, parent,
+    root_from_layer, root_of_file, verify, verify_piece_layer, verify_single_piece,
 };
 use ntx_sha256::digest;
 use testdata::merkle::MERKLE_KATS;
@@ -652,16 +652,19 @@ fn the_piece_len_guard_is_the_same_at_all_three() {
 // a runtime check, not a goal -- so a test that only calls functions it is entitled to call contributes
 // no obligation to the theorem action at all: the 341 probes below and the nine tests above leave the
 // crate's open rows exactly as they were. A test that calls a function at an input its `requires`
-// refuses contributes exactly one, per call site: with `src/lib.rt` as committed, the theorem action
-// stops here and says `goal assert!root_of_leaves-requires ... specs.hashes32 level` and
-// `goal root_from_layer-requires ... specs.hashes32 layer.now`. That message is the evidence, listed
-// row by row in this file's commit message: it is the checker refusing the very input these tests hand
-// the code, so it is the requirement doing its job and not a defect to be closed. The tests themselves
-// pass at runtime either way, because a `requires` constrains who may call, never what the body does.
+// refuses contributes no goal and proves nothing: the checker will not elaborate the call at all -- it
+// printed `goal assert!root_of_leaves-requires ... specs.hashes32 level` at the torn level and
+// `goal root_from_layer-requires ... specs.hashes32 layer.now` at the torn layer, obligations no tactic
+// can meet because the call is outside the contract, not weak -- so the five falsifiers below stand one
+// function down, on the `fold_level` and the `layer_level_of` the two bodies run after their guards,
+// whose contracts ask nothing of the row shape. That is the same value the deleted-requirement run
+// measured: for two rows `pad_pow2` adds nothing, since `next_pow2 2 ≡ 2`, and one trip of `fold_level`
+// is the whole fold. The port's own code still computes what is asserted, and the requirement stays --
+// four refusal lemmas in `proofs/Lib.antt` police the levels a real caller may hand over.
 
 /// The 31-byte level, with the two honest leaves' digests as its rows and the first row cut short. A
-/// helper rather than an inline literal so each of the four assertions below can ask for a fresh one:
-/// `root_of_leaves` takes its level by value.
+/// helper rather than an inline literal so each of the assertions below can ask for a fresh one: the
+/// fold they run reads the level exactly as it was built, two rows, the first one torn.
 fn torn_left(a: [u8; 32], b: [u8; 32]) -> Vec<Vec<u8>> {
     let mut level: Vec<Vec<u8>> = Vec::new();
     let mut row: Vec<u8> = Vec::new();
@@ -707,17 +710,27 @@ fn falsify_hashes32_root_of_leaves_row_is_short() {
     assert!(at(&level, 0).len() == 31);
 }
 
-/// What the port says for that level, spelled out: the digest of a 63-byte concatenation.
+/// What the port says for that level, spelled out: the digest of a 63-byte concatenation. The call
+/// stands one function below `root_of_leaves` -- whose `requires { specs.hashes32 level }`
+/// (src/lib.rt:437, "    requires { specs.hashes32 level }") will not elaborate a torn level, and the requirement
+/// stays -- on the fold its body runs for a two-row level: `pad_pow2` adds nothing there, since
+/// `next_pow2 2 ≡ 2`, so `fold_level` answers what `root_of_leaves` answered in the
+/// deleted-requirement run, and `row_is_short` above pins the shape of the level.
 #[test]
 fn falsify_hashes32_root_of_leaves_answers() {
     let a = leaf(b"left".as_slice());
     let b = leaf(b"right".as_slice());
-    assert!(root_of_leaves(torn_left(a, b)) == digest(&bytes63(a, b)));
+    let folded = fold_level(torn_left(a, b).as_slice());
+    assert!(&at(folded.as_slice(), 0)[..] == &digest(&bytes63(a, b))[..]);
 }
 
 /// And what it says is not the C's fold. The C's left operand is `memcpy(h, lev + j * 2 * 32, 32);`
 /// (src/core/ntx_merkle.c:31, "memcpy(h, lev + j * 2 * 32, 32);") -- 32 bytes of one allocation, never a
-/// byte the port has to invent.
+/// byte the port has to invent. Here the left operand is 31 bytes of `a` and then `b[0]`, the byte the
+/// C could only overrun to read. `parent` is the C's pair hash over two whole 32-byte slots, so if the
+/// port's fold ever matches the C's, this fails. The fold is `fold_level`, as in
+/// `falsify_hashes32_root_of_leaves_answers`: the port's own code, stood below the `hashes32`
+/// requirement that keeps the direct call from elaborating.
 #[test]
 fn falsify_hashes32_root_of_leaves_is_not_the_c_fold() {
     let a = leaf(b"left".as_slice());
@@ -729,10 +742,13 @@ fn falsify_hashes32_root_of_leaves_is_not_the_c_fold() {
         i += 1;
     }
     c_left[31] = b[0];
-    assert!(root_of_leaves(torn_left(a, b)) != parent(&c_left, &b));
+    let folded = fold_level(torn_left(a, b).as_slice());
+    assert!(&at(folded.as_slice(), 0)[..] != &parent(&c_left, &b)[..]);
 }
 
-/// ... nor is it the fold a reader might guess instead, a zero filling the slot out to 32.
+/// ... nor is it the fold a reader might guess instead, a zero filling the slot out to 32. The same
+/// port-side fold as `falsify_hashes32_root_of_leaves_answers`, against the guess: `parent` over a
+/// left slot that pads `a`'s first 31 bytes with one zero.
 #[test]
 fn falsify_hashes32_root_of_leaves_is_not_a_zero_fill() {
     let a = leaf(b"left".as_slice());
@@ -743,11 +759,15 @@ fn falsify_hashes32_root_of_leaves_is_not_a_zero_fill() {
         z_left[j] = a[j];
         j += 1;
     }
-    assert!(root_of_leaves(torn_left(a, b)) != parent(&z_left, &b));
+    let folded = fold_level(torn_left(a, b).as_slice());
+    assert!(&at(folded.as_slice(), 0)[..] != &parent(&z_left, &b)[..]);
 }
 
-fn torn_layer(root: [u8; 32]) -> Vec<Vec<u8>> {
-    let mut torn: Vec<Vec<u8>> = Vec::new();
+/// The 33-byte row on its own: a whole hash plus one more byte than any C slot can hold. The C copies
+/// stored rows 32 at a time -- `memcpy(lev, layer, n_have * 32);` (src/core/ntx_merkle.c:130, "memcpy(lev, layer, n_have * 32);") -- and
+/// `layer_nbytes % 32 != 0` (src/core/ntx_merkle.c:116, "if (layer_nbytes % 32 != 0) return -1;") refuses a string whose rows are not 32
+/// before copying any of it, so a 33-byte row is something the C never holds.
+fn row33(root: [u8; 32]) -> Vec<u8> {
     let mut row: Vec<u8> = Vec::new();
     let mut i = 0;
     while i < 32 {
@@ -755,7 +775,12 @@ fn torn_layer(root: [u8; 32]) -> Vec<Vec<u8>> {
         i += 1;
     }
     row.push(0xaau8);
-    torn.push(row);
+    row
+}
+
+fn torn_layer(root: [u8; 32]) -> Vec<Vec<u8>> {
+    let mut torn: Vec<Vec<u8>> = Vec::new();
+    torn.push(row33(root));
     torn
 }
 
@@ -777,15 +802,27 @@ fn bytes65(root: [u8; 32]) -> Vec<u8> {
 
 /// The stored layer of the same class: one row of 33 bytes. `layer_nbytes % 32 != 0` is the C's -1
 /// before it looks at the layer at all (src/core/ntx_merkle.c:116, "if (layer_nbytes % 32 != 0) return -1;"), and the port has no way to
-/// write that refusal once the requirement is gone -- this test's `Some` is the divergence.
+/// write that refusal once the requirement is gone. It is gone here by construction: the falsifier
+/// stands on the fill `layer_level_of`, the one `root_from_layer`'s body runs after every guard and
+/// whose contract asks nothing of the row shape -- and that fill carries the 33-byte row into the
+/// fold's input whole, byte 33 and all. The C never copies it at all (:116 refuses the string; when it
+/// does copy, it copies 32 a slot). A fill that enforced the C's 32 bytes a slot would answer 32 bytes
+/// here, and one that dropped the row would leave `at` answering the 32-byte zero leaf, so this test's
+/// surviving 33-byte slot is the divergence. `e` and `target` are the C's own numbers past its guards
+/// for this row: `ntx_log2(16384 / 16384)`
+/// (src/core/ntx_merkle.c:122, "uint32_t L = ntx_log2(piece_len / NTX_MERKLE_LEAF);") and
+/// `ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF)`, which for a one-block piece is just
+/// `next_pow2(n_leaf)` since `2 ^ e ≡ 1`
+/// (src/core/ntx_merkle.c:124, "size_t target = ntx_next_pow2(n_leaf) / (piece_len / NTX_MERKLE_LEAF);").
 #[test]
 fn falsify_hashes32_root_from_layer_answers_at_all() {
     let data = row_data(0x5au8, 2, b"");
     let root = root_of_file(data.as_slice());
-    match root_from_layer(torn_layer(root).as_slice(), 16384u32, data.len() as u64) {
-        None => assert!(false),
-        Some(_) => {}
-    }
+    let leaf_blocks = (16384u32 / (LEAF as u32)) as usize;
+    let e = t_log2(leaf_blocks);
+    let target = t_next_pow2(n_div(data.len(), LEAF));
+    let filled = layer_level_of(torn_layer(root).as_slice(), e, target);
+    assert!(&at(filled.as_slice(), 0)[..] == &row33(root)[..]);
 }
 
 #[test]
@@ -797,15 +834,22 @@ fn falsify_hashes32_root_from_layer_row_is_short_of_a_hash() {
     assert!(at(&layer, 0).len() == 33);
 }
 
-/// The value, pinned: the single row folded with the balance-only slot, over 65 bytes.
+/// The value, pinned: the single row folded with the balance-only slot, over 65 bytes. The old form
+/// read the `Some(r)` out of `root_from_layer` itself, which
+/// `requires { specs.hashes32 layer.now }` (src/lib.rt:722, "    requires { specs.hashes32 layer.now }") does not
+/// elaborate at a torn layer; the requirement stays, and the pin moved onto the two calls that very
+/// line makes -- the fill and one trip of the fold -- so it is still the port's own answer being
+/// pinned, not a hand-computed term.
 #[test]
 fn falsify_hashes32_root_from_layer_answer_is_a_65_byte_fold() {
     let data = row_data(0x5au8, 2, b"");
     let root = root_of_file(data.as_slice());
-    match root_from_layer(torn_layer(root).as_slice(), 16384u32, data.len() as u64) {
-        None => assert!(false),
-        Some(r) => assert!(r == digest(&bytes65(root))),
-    }
+    let leaf_blocks = (16384u32 / (LEAF as u32)) as usize;
+    let e = t_log2(leaf_blocks);
+    let target = t_next_pow2(n_div(data.len(), LEAF));
+    let filled = layer_level_of(torn_layer(root).as_slice(), e, target);
+    let folded = fold_level(filled.as_slice());
+    assert!(&at(folded.as_slice(), 0)[..] == &digest(&bytes65(root))[..]);
 }
 
 // ---- generated per-row matrix: rattle/tools/gen_vectors.py `merkle` family ----
