@@ -6733,6 +6733,39 @@ files_meta_eqb-sum-and-has_root (x ∷ xs) (fm ∷ rest) acc xfer =
   grind (xfer, l, r,
     files_meta_eqb-sum-and-has_root xs rest (acc + spec_length x) tail-xfer)
 
+-- L33 (controller ruling, device 54's exit pre-registered at L32's kind-change verdict, `tm-dev-L32.log`):
+-- s2's WALK moves out of the lemma to this top-level fact. Mechanism: s2's grind now runs the S1068
+-- gate inside its search (L32 model printed the pow2 region) but dies on ONE search's instance budget
+-- carrying lemma context + all 30 entries at once; a declaration gets its own elaboration scope and
+-- own budget (the campaign's seven-for-seven device; the lemma's final composition becomes cited
+-- rungs). Binder = the sufficiency re-walk's KEPT hypotheses only, per the L32 partition table
+-- (proofs/Lib.antt:6932, "L32 (controller written-evidence posture ruling, one hunk, s2's grind line)"):
+-- ok, plc, gb, nb, md — five, each kills or forces a named step (ok: `acceptable` elim + S944; plc +
+-- get-lookup k_piece_length: ps ≡ 16385; gb/nb/md: n_hashes arms (specs/Lib.antt:920, "n_hashes
+-- info = elim (get_bytes info k_pieces)") through S924's div arm. `hr` NOT
+-- taken: L32's table dropped it, its only citing step (mv≡2 padding-kill) is cut off at the S1068
+-- refusal (specs/Lib.antt:1068, "cond (cond (eqb mv 2) (v2_piece_len ps) true)"), no walked step
+-- demands it back. No `m`, no `xr`, no `pc`: no s2-chain step names them (L32 table). Proof list =
+-- the L32 kept-30 UNCHANGED, entries all typecheck on these binders; unfolding line copied from the
+-- lemma verbatim — the fact gets the exact scope s2's let had inside it.
+acceptable-v1-arm-count-v1-equation : (info whole : Value) (bs : List ℕ) (ps : ℕ) →
+  acceptable info whole ≡ true →
+  piece_length_of info ≡ Some ps →
+  get_bytes info k_pieces ≡ Some bs →
+  nilp bs ≡ false →
+  eqb (length bs % HASH_LEN) zero ≡ true →
+  n_hashes info ≡ ceil_total (spec_files (files_of info (name_or info))) ps
+unfolding acceptable v1_body n_hashes piece_length_of files_of name_or get_bytes some meta_files file_metas_of
+acceptable-v1-arm-count-v1-equation info whole bs ps ok plc gb nb md =
+  grind only (ok, plc, gb, nb, md,
+    acceptable, is_dict, meta_version_of, name_or, name_of, piece_length_of, n_hashes,
+    v1_body, v2_piece_len, pow2, files_of, v1_files_of, spec_files, nilp,
+    ceil_total, ceil_div, sum_files, get_bytes, some,
+    get-lookup info k_piece_length,
+    get-Dict-view _ k_meta_version, get-Dict-back _ k_meta_version,
+    get-Dict-view _ k_length, get-Dict-back _ k_length,
+    get-Dict-view _ k_files, get-Dict-back _ k_files)
+
 -- L24 (campaign item 2 NARROWED, controller ruling, `tm-dev-L24.log`): the thirteenth ask's last hop. The
 -- `if_v1 m` ask's `Some bs` arm ends in one comparison (specs/Lib.antt:1211-1224,
 -- "eqb ((length bs) / HASH_LEN) (ceil_total (meta_files m) m.piece_length)"), and L23's stable residue said
@@ -6767,7 +6800,7 @@ files_meta_eqb-sum-and-has_root (x ∷ xs) (fm ∷ rest) acc xfer =
 -- contain NO row comparing `m.piece_length` against spec-side ℕ (grep of `u32`/`cast` outside comments:
 -- empty), so no in-lemma cast derivation has precedent; the nameable route it is -- the literal
 -- `piece_length: ps as u32` (src/lib.rt:1581, "piece_length: ps as u32,") sits in the `let meta` binding and its frame is
--- `known.at-cast-meta`, which the row already cites (proofs/Lib.antt:7394, "together are what the free `m` was missing"), and `piece_length_of`'s cond (specs/Lib.antt:829,
+-- `known.at-cast-meta`, which the row already cites (proofs/Lib.antt:7424, "together are what the free `m` was missing"), and `piece_length_of`'s cond (specs/Lib.antt:829,
 -- "cond (ltb zero ps && leb ps MAX_PIECE) (Some ps) None") with MAX_PIECE (specs/Lib.antt:123, "MAX_PIECE = 67108864") is
 -- far under 2^32, so `plc` and `pc` are readable there together. `ps` is a parameter so the row
 -- instantiates it at `known.in-Some-piece_length.field-0` and the conclusion keeps the arm's verbatim
@@ -6791,8 +6824,8 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (the MISSING-FACT fork). The elim walk over `info`'s keys needs the bounded family the row's own
   -- `:7318` list carries, mirrored -- same keys, same shape -- instantiated here at the lemma's own
   -- `info`/`whole`, since `known.args.*.now` has no meaning at variables. Row's `get-lookup` family:
-  -- (proofs/Lib.antt:7495-7498, "get-lookup known.args.info.now k_piece_length") and the L22 pair
-  -- (proofs/Lib.antt:7511, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
+  -- (proofs/Lib.antt:7525-7528, "get-lookup known.args.info.now k_piece_length") and the L22 pair
+  -- (proofs/Lib.antt:7541, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
   -- condition (L25; superseded for the `get-Dict` pair at these two keys by L27 at the list -- the bare
   -- claim stands: no `get-lookup` here names a term the row's list does not already carry an instance of -- in
   -- particular NO `get-lookup … k_length` / `… k_files` (absent from the row's list, though
@@ -6805,7 +6838,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (specs/Lib.antt:421-422, "cond (some (get info k_length) && some (get info k_files)) None") is the
   -- gate `v1_files_of` answers through, and (specs/Lib.antt:423, "elim (get_nat info k_length)") is the
   -- `k_length` read -- file's precedent for THAT shape, same value type, is green: the row's own
-  -- `get-lookup … k_piece_length` (proofs/Lib.antt:7495, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
+  -- `get-lookup … k_piece_length` (proofs/Lib.antt:7525, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
   -- and (proofs/Lib.antt:1437, "get-lookup known.args.info.now k_length") is a green `let` at this key.
   -- `k_files`: (specs/Lib.antt:428-429, "elim (get info k_files)") is the read, VList-valued, same shape
   -- as the row's green (proofs/Lib.antt:1438, "get-lookup known.args.info.now k_files") -- direct `get`
@@ -6816,7 +6849,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- L27 (controller ruling, one lever, this list only): the PAIR form at the two ungrounded keys --
   -- `get-Dict-view _ k_length`, `get-Dict-back _ k_length`, `get-Dict-view _ k_files`,
   -- `get-Dict-back _ k_files` -- each pair pinned at its literal key exactly as L22 pinned the green
-  -- pair at k_meta_version, (proofs/Lib.antt:7511, "get-Dict-view _ k_meta_version"). L22's greenness
+  -- pair at k_meta_version, (proofs/Lib.antt:7541, "get-Dict-view _ k_meta_version"). L22's greenness
   -- came from the PAIR (the view half was never tested alone; testing an untested half-form under a
   -- three-run-ungrounded model is how a second burn gets bought), and the pair forces the one shape
   -- choice `info ≡ Dict <rows>` that grounds the `v1_files_of` walk the goal's spine runs through
@@ -6852,7 +6885,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- s3 (xr, pc, hr + transfer instance): sum arm, (specs/Lib.antt:681, "sum_files fs = sum_go fs zero")
   -- and (specs/Lib.antt:932, "ceil_total fs ps = ceil_div"), with pc; has_root arm vs hr, (specs/Lib.antt:1207,
   -- "cond (some (spec_root f)) true"). FINAL composes s1, s2, s3; eqb congruence is pool.
-  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:8915, "Class: `usize_bits`
+  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:8945, "Class: `usize_bits`
   -- non-computable (Ask 4)"), code-side record statement, its rounds notes follow it verbatim.
   let s1 : length bs / HASH_LEN ≡ n_hashes info =
     grind (gb, nb, md, n_hashes, get_bytes, some) in
@@ -6933,14 +6966,11 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   --   ((specs/Lib.antt:914, "cond (eqb mv 2) (tree_files_of FUEL info) (v1_files_of info name)"), same
   --   name ≡ name_or info) → Some fs; spec_files (Some fs) = fs. No step needs a dropped entry.
   let s2 : n_hashes info ≡ ceil_total (spec_files (files_of info (name_or info))) ps =
-    grind only (ok, plc, gb, nb, md,
-      acceptable, is_dict, meta_version_of, name_or, name_of, piece_length_of, n_hashes,
-      v1_body, v2_piece_len, pow2, files_of, v1_files_of, spec_files, nilp,
-      ceil_total, ceil_div, sum_files, get_bytes, some,
-      get-lookup info k_piece_length,
-      get-Dict-view _ k_meta_version, get-Dict-back _ k_meta_version,
-      get-Dict-view _ k_length, get-Dict-back _ k_length,
-      get-Dict-view _ k_files, get-Dict-back _ k_files) in
+    -- L33 (device 54's exit, the other half of the one lever): the walk lives in the declaration
+    -- `acceptable-v1-arm-count-v1-equation` above (own elaboration scope, own instance budget);
+    -- here it is one cited rung, arguments this lemma's own binders, the five kept hypotheses per
+    -- the L32 partition table above.
+    acceptable-v1-arm-count-v1-equation info whole bs ps ok plc gb nb md in
   let s3 : ceil_total (spec_files (files_of info (name_or info))) ps ≡
       ceil_total (meta_files m) m.piece_length =
     grind (xr, pc, hr,
@@ -7507,7 +7537,7 @@ validate-returns-clause-shape known m eq =
   -- (proofs/Lib.antt:240-241, "get (Dict (Value-Dict-pair-list-back rows)) k ≡ lookup rows k")
   -- both instantiated at `k ≡ k_meta_version`; the hypothesis each needs to match at all is
   -- `known.args.info.now ≡ Dict <rows>`, nameable at `known.ranges-value-field-0` per this row's
-  -- own note, (proofs/Lib.antt:7051, "that record is the info dictionary's own `field-0`").
+  -- own note, (proofs/Lib.antt:7081, "that record is the info dictionary's own `field-0`").
     get-Dict-view _ k_meta_version,
     get-Dict-back _ k_meta_version,
     opt_bytes_eqb-name_of known.args.info.now,
