@@ -6783,8 +6783,25 @@ acceptable-v1-arm-count : (info whole : Value) (m : TorrentMeta) (bs : List ℕ)
     eqb (length bs / HASH_LEN) (ceil_total (meta_files m) m.piece_length) ≡ true
 unfolding acceptable v1_body n_hashes piece_length_of files_of name_or get_bytes some meta_files file_metas_of
 acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
+  -- L25 (controller ruling, one lever, this list only): the L24 model grounded NOTHING on the `info`
+  -- side -- no `meta_version_of info`, no `v1_files_of info …`, no `n_hashes info`, no `get info k_*` --
+  -- so `length bs / 20` and `ceil_total (meta_files m) m.piece_length` stayed two unconstrained classes
+  -- (the MISSING-FACT fork). The elim walk over `info`'s keys needs the bounded family the row's own
+  -- `:7318` list carries, mirrored -- same keys, same shape -- instantiated here at the lemma's own
+  -- `info`/`whole`, since `known.args.*.now` has no meaning at variables. Row's `get-lookup` family:
+  -- (proofs/Lib.antt:7349-7352, "get-lookup known.args.info.now k_piece_length") and the L22 pair
+  -- (proofs/Lib.antt:7366, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
+  -- condition: no instance here names a term the row's list does not already carry an instance of -- in
+  -- particular NO `get-lookup … k_length` / `… k_files` (absent from the row's list, though
+  -- `v1_files_of` reads both, specs/Lib.antt:421-430): if the walk dies at `get info k_length` the
+  -- refusal names that step, and it is a ruled next item, not a pre-empted one. `unfolding` line
+  -- unchanged -- this walk is instances, not delta.
   grind (ok, plc, pc, gb, xr, hr, nb, md,
-    files_meta_eqb-sum-and-has_root (spec_files (files_of info (name_or info))) m.files zero xr)
+    files_meta_eqb-sum-and-has_root (spec_files (files_of info (name_or info))) m.files zero xr,
+    get-lookup info k_name, get-lookup info k_pieces, get-lookup info k_piece_length,
+    get-lookup info k_private, get-lookup info k_file_tree, get-lookup whole k_announce,
+    get-lookup whole k_url_list,
+    get-Dict-view _ k_meta_version, get-Dict-back _ k_meta_version)
 
 -- THE ROW WAS ASKING FOR A FALSE THING, and the falsity was in `specs/`, not in this file. The conjunct is
 -- `valid_meta`'s third (specs/Lib.antt:1274, "× (all_files (meta_files m) ≡ true)"), and until this round
@@ -7345,7 +7362,7 @@ validate-returns-clause-shape known m eq =
   -- (proofs/Lib.antt:240-241, "get (Dict (Value-Dict-pair-list-back rows)) k ≡ lookup rows k")
   -- both instantiated at `k ≡ k_meta_version`; the hypothesis each needs to match at all is
   -- `known.args.info.now ≡ Dict <rows>`, nameable at `known.ranges-value-field-0` per this row's
-  -- own note, (proofs/Lib.antt:6889, "that record is the info dictionary's own `field-0`").
+  -- own note, (proofs/Lib.antt:6906, "that record is the info dictionary's own `field-0`").
     get-Dict-view _ k_meta_version,
     get-Dict-back _ k_meta_version,
     opt_bytes_eqb-name_of known.args.info.now,
