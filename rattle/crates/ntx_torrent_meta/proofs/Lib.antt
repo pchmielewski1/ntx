@@ -6789,18 +6789,33 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (the MISSING-FACT fork). The elim walk over `info`'s keys needs the bounded family the row's own
   -- `:7318` list carries, mirrored -- same keys, same shape -- instantiated here at the lemma's own
   -- `info`/`whole`, since `known.args.*.now` has no meaning at variables. Row's `get-lookup` family:
-  -- (proofs/Lib.antt:7349-7352, "get-lookup known.args.info.now k_piece_length") and the L22 pair
-  -- (proofs/Lib.antt:7366, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
+  -- (proofs/Lib.antt:7364-7367, "get-lookup known.args.info.now k_piece_length") and the L22 pair
+  -- (proofs/Lib.antt:7381, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
   -- condition: no instance here names a term the row's list does not already carry an instance of -- in
   -- particular NO `get-lookup … k_length` / `… k_files` (absent from the row's list, though
   -- `v1_files_of` reads both, specs/Lib.antt:421-430): if the walk dies at `get info k_length` the
   -- refusal names that step, and it is a ruled next item, not a pre-empted one. `unfolding` line
   -- unchanged -- this walk is instances, not delta.
+  -- `k_length` / `k_files`, L26 (controller ruling, option (b), mirror condition lifted by its own test:
+  -- quoted spec clause names the read AND two runs printed it ungrounded -- the goal's spine, not a side
+  -- branch, since `ok`'s `v1_body` runs through `ceil_total (v1_files_of info (name_or info)) ps`):
+  -- (specs/Lib.antt:421-422, "cond (some (get info k_length) && some (get info k_files)) None") is the
+  -- gate `v1_files_of` answers through, and (specs/Lib.antt:423, "elim (get_nat info k_length)") is the
+  -- `k_length` read -- file's precedent for THAT shape, same value type, is green: the row's own
+  -- `get-lookup … k_piece_length` (proofs/Lib.antt:7365) opens a `get_nat` read (specs/Lib.antt:827),
+  -- and (proofs/Lib.antt:1437, "get-lookup known.args.info.now k_length") is a green `let` at this key.
+  -- `k_files`: (specs/Lib.antt:428-429, "elim (get info k_files)") is the read, VList-valued, same shape
+  -- as the row's green (proofs/Lib.antt:1438, "get-lookup known.args.info.now k_files") -- direct `get`
+  -- pattern like the list's `k_file_tree`, so no `get-Dict` pair for these two: the pair already pinned
+  -- at `k_meta_version` above lets `grind` choose `info ≡ Dict <rows>` once, and these instances join the
+  -- new keys to the shared `entries_of info` class. Minimal pair; if the walk dies at `Value-list-view`
+  -- the refusal names it.
   grind (ok, plc, pc, gb, xr, hr, nb, md,
     files_meta_eqb-sum-and-has_root (spec_files (files_of info (name_or info))) m.files zero xr,
     get-lookup info k_name, get-lookup info k_pieces, get-lookup info k_piece_length,
     get-lookup info k_private, get-lookup info k_file_tree, get-lookup whole k_announce,
     get-lookup whole k_url_list,
+    get-lookup info k_length, get-lookup info k_files,
     get-Dict-view _ k_meta_version, get-Dict-back _ k_meta_version)
 
 -- THE ROW WAS ASKING FOR A FALSE THING, and the falsity was in `specs/`, not in this file. The conjunct is
@@ -7362,7 +7377,7 @@ validate-returns-clause-shape known m eq =
   -- (proofs/Lib.antt:240-241, "get (Dict (Value-Dict-pair-list-back rows)) k ≡ lookup rows k")
   -- both instantiated at `k ≡ k_meta_version`; the hypothesis each needs to match at all is
   -- `known.args.info.now ≡ Dict <rows>`, nameable at `known.ranges-value-field-0` per this row's
-  -- own note, (proofs/Lib.antt:6906, "that record is the info dictionary's own `field-0`").
+  -- own note, (proofs/Lib.antt:6921, "that record is the info dictionary's own `field-0`").
     get-Dict-view _ k_meta_version,
     get-Dict-back _ k_meta_version,
     opt_bytes_eqb-name_of known.args.info.now,
