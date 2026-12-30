@@ -6400,13 +6400,29 @@ tree-files-all_files info ok h =
   let d = Option-decide (get info k_file_tree) in
   elim d
     [ inl e ↦ grind (ok, e, tree_ok, tree_files_of, the)
-    | inr p ↦ grind (ok, h, p.1, tree_ok, tree_files_of, walk, rows_go, rows_go_join, sum_files, sum_go,
-        any_row, has_empty_key, all_files, nilp,
-        rows_go-root-all_files (FUEL - 1) (get_rows p.0) zero
-          (every_child_ok-then-every_row_ok (FUEL - 1) (get_rows p.0)
-            (grind (ok, p.1, tree_ok, dir_ok, every_child_ok, is_dict)))
-          (grind (ok, p.1, tree_ok, has_empty_key, any_row))
-          (grind (h, ok, p.1, tree_files_of, tree_ok, walk, rows_go, rows_go_join, sum_files, sum_go))) ]
+    | inr p ↦
+        -- Four steps of one unfolding each, never one call that walks the whole validator. `tree_ok`'s root arm
+        -- is the only sentence that pays for this row (specs/Lib.antt, "tree_ok fuel info = … cond (is_dict t)
+        -- (dir_ok fuel t && not (has_empty_key t)) false"), and asking for the child validation and the
+        -- non-emptiness in the same call as the file table is what ran into `grind`'s own limit of depth
+        -- (measured, tm-dev-L15.log, caret on the bridge's third argument). `hdir` is the extraction THIS row
+        -- has always made (tm-dev-L11.log, where its own premise call `(grind (ok, p.1, tree_ok))` never earned
+        -- a caret); `hfu` hands `dir_ok`'s cons clause its `suc` match -- specs/Lib.antt, "dir_ok (suc fuel) v =
+        -- cond (is_dict v) (is_dict v && not (nilp (get_rows v)) && every_child_ok fuel (get_rows v)) false" --
+        -- instead of making `grind` search a numeral predecessor out of the closed 64-bit `FUEL`; `hec` is the
+        -- premise `every_child_ok-then-every_row_ok` asks (proofs/Lib.antt, "every_child_ok fuel rows ≡ true →
+        -- every_row_ok fuel rows ≡ true"), and `hne` the non-empty table the walk's own invariant needs.
+        let hdir : dir_ok FUEL p.0 ≡ true = grind (ok, p.1, tree_ok) in
+        let hfu : FUEL ≡ suc (FUEL - 1) = refl in
+        let hec : every_child_ok (FUEL - 1) (get_rows p.0) ≡ true =
+          grind (hdir, hfu, dir_ok, is_dict) in
+        let hne : not (nilp (get_rows p.0)) ≡ true = grind (hdir, hfu, dir_ok, nilp) in
+        grind (ok, h, p.1, hdir, hne, tree_ok, tree_files_of, walk, rows_go, rows_go_join, sum_files, sum_go,
+          any_row, has_empty_key, all_files, nilp,
+          rows_go-root-all_files (FUEL - 1) (get_rows p.0) zero
+            (every_child_ok-then-every_row_ok (FUEL - 1) (get_rows p.0) hec)
+            (grind (ok, p.1, tree_ok, has_empty_key, any_row))
+            (grind (h, ok, p.1, tree_files_of, tree_ok, walk, rows_go, rows_go_join, sum_files, sum_go))) ]
 
 -- The v2 arm of `files_of`. `v2_body` (specs/Lib.antt:1043-1052, "elim (tree_files_of FUEL info)") puts the
 -- tree's own table in front of
