@@ -2136,6 +2136,22 @@ verify_piece_layer-returns-then-target-ceil_div-clause-exact known =
     log2-pow2, log2-bounds (length known.args.layer.now), bit_and, ceil_div, LEAF, lengths,
     next_pow2-le_pow2 (ceil_div (length known.args.piece_data.now) LEAF),
     le-next_pow2 (ceil_div (length known.args.piece_data.now) LEAF), with_powers)
+-- The root's length, out of the row: this is what stops the split. Deciding a `hash_eq` costs a
+-- nil/cons split of both sides (`specs/Lib.antt:312, "hash_eq (x ∷ xs) (y ∷ ys) = eqb x y && hash_eq xs ys"`), and the root side is
+-- `piece_root_of piece_data.now (layer_L piece_len)`, whose clause is
+-- (specs/Lib.antt:323, "piece_root_of buf e = root_of (pad_to (pow2 e) (block_leaves buf))"), then `root_of ls = top_of (root_go (length ls) ls)`
+-- (specs/Lib.antt:125, "root_of ls = top_of (root_go (length ls) ls)"): `root_go` recurses, splitting on fuel and on list shape
+-- (specs/Lib.antt:112, "root_go (suc f) ls = root_go f (halves ls)"), and no tactic does induction, so the row cannot get this on its own.
+-- It is not in the row's reach under `only` either: `lengths` and `with_lists` carry no root fact.
+-- The proof is four proved declarations: `root_of-length` (944, "    ((i : ℕ) → i < length ls → length (get_or ls i zeros32) ≡ 32) → length (root_of ls) ≡ 32") over
+-- `pad_to-items` (951, "    (i : ℕ) → i < length (pad_to n ls) → length (get_or (pad_to n ls) i zeros32) ≡ 32") of `block_leaves-items` (913, "    length (get_or (block_leaves buf) i zeros32) ≡ 32").
+-- No hypothesis at all: no record, no ensures field, no instantiated lemma, none of the row's facts.
+length-piece_root_of : (buf : List ℕ) → (e : ℕ) → length (piece_root_of buf e) ≡ 32
+unfolding piece_root_of
+length-piece_root_of buf e =
+  root_of-length (pad_to (pow2 e) (block_leaves buf))
+    (λ i lt. pad_to-items (pow2 e) (block_leaves buf) (block_leaves-items buf) i lt)
+
 -- The guard's decision, moved out of the row into a context three hypotheses wide, which is what the
 -- checker's own first sentence for this row asks for: prove a part of the goal as a lemma of its own,
 -- with fewer hypotheses in reach. The obligation it decides is
@@ -2209,7 +2225,7 @@ verify_piece_layer-returns-clause-exact known =
   -- guard reads. The answer's own identity is the four calls the branch makes, each at its contract
   -- equation: the subtree hash, the stored slot read by `at`, the two slice borrows and `hash_eq`.
   -- The `ℕ` rules are named because `only` does not read the file's default ruleset.
-  grind only (ok, ip, pe, ge, e, qe, nl, verify_piece_ok-branch-true known.args.layer.now known.args.piece_len known.args.piece_index known.args.piece_data.now, known.piece_len_ok.ensures.value,
+  grind only (ok, ip, pe, ge, e, qe, nl, length-piece_root_of known.args.piece_data.now (layer_L known.args.piece_len), verify_piece_ok-branch-true known.args.layer.now known.args.piece_len known.args.piece_index known.args.piece_data.now, known.piece_len_ok.ensures.value,
     known.if-not-piece_len_ok.is, known.len.ensures.value, known.if-len-piece_index.is,
     known.log2-e.ensures.value, known.pow2-target.ensures.value, known.len-2.ensures.value,
     known.ceil_div.ensures.value, known.if-target-ceil_div.is, known.requires,
