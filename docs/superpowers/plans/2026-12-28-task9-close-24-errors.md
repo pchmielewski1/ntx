@@ -490,6 +490,15 @@ the same lever that broke a sixteen-build stalemate in `ntx_merkle` an hour earl
 here the lemmas proved **and** the row kept moving. Operational form: **when a `let` dies at the depth limit, do not feed it hypotheses -- move
 it out and cite it.** The fourth lemma (`is_dict`) is that rule applied to a refusal, not a guess.
 
+**Device 55, mine, and it is the kind that quietly destroys evidence:** I committed `d78458e` while the worker was mid-edit, so the commit's
+bytes are `21840c89bdeda3a13cc5ce4c632fd355` -- the *next* build's in-flight text, `tree-ok-root-is_dict` declared at `:6425` and cited at
+`:6464` -- while its message names L17's `132c64b4b9613340ca4d870b546d944c`. The verdict text survives only in
+`/tmp/opencode/ntx/tm-Lib.L17-built`, which is why the `cp`-after-every-call rule exists, but a commit is supposed to be the durable half of
+that pin. **Rule: a verdict's text gets committed the moment the verdict arrives and before the next build is released.** A worker owns its file
+continuously; committing between its edit and its `bz.sh` pins the wrong bytes under the right name, and a future reader would try to reproduce
+L17 from text that never produced it. (Checked: the one remaining `let hid` is inside the comment at `:6422`, so the deletion my order required
+did happen -- the in-flight text was correct, only its label was wrong.)
+
 **Device 53 recurred immediately** (two refusals, one `let` label), which is the point of writing it down: the counter read `1` where there were
 two, and only the carets told the truth.
 
