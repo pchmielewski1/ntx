@@ -176,6 +176,24 @@ def scan(crate: pathlib.Path, repo: pathlib.Path, quiet: bool) -> tuple[int, int
                     print(f"{src}:{at}: MISMATCH {path}:{lo}-{hi} ({kind})")
                     print(f"    comment claims : {want[:118]}")
                     print(f"    the line says  : {span[:118]}")
+                    # Where did it go? An insertion ABOVE a citation drifts its coordinate silently, and the
+                    # repair is otherwise a manual grep per coordinate: measured 2026-12-30, an 18-line lemma
+                    # inserted at `proofs/Lib.antt:483` of `ntx_merkle` put five citations red (`:1153`,
+                    # `:1061`, `:1296` among them) while 321 others absorbed the shift inside tolerance. The
+                    # tool already knows the sentence, so let it say where the sentence lives.
+                    if want:
+                        flat = [norm(strip_leader(x)) for x in src_lines]
+                        hits = [i + 1 for i, t in enumerate(flat) if want in t]
+                        if not hits:            # a quote can straddle a line break; try a short window
+                            hits = [i + 1 for i in range(len(flat))
+                                    if want in " ".join(flat[i:i + 3])]
+                        if hits:
+                            extra = f", also {', '.join(map(str, hits[1:4]))}" if len(hits) > 1 else ""
+                            print(f"    quote lives at : {path}:{hits[0]}{extra} "
+                                  f"-- {hits[0] - lo:+d} from where this cite says; repoint or drop the number")
+                        else:
+                            print(f"    quote in file  : nowhere in {path} -- the claim describes text that"
+                                  " does not exist, so deleting the cite is the honest repair")
                     bad += 1
             for m in CITE.finditer(joined):
                 key = (m.group(1), m.group(2), m.group(3))
