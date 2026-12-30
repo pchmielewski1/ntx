@@ -2874,7 +2874,19 @@ verify-returns-clause-exact known =
       known.len-2.ensures.value, known.len.ensures.value, known.len-n.ensures.value,
       known.log2-steps.ensures.value, known.next_pow2.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
       known.loop-i-test.is, known.pad_pow2-padded.ensures.value, known.if-n.is, known.if-n-eq0.is,
-      known.if-len-index.is, pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
+        -- The refusal named its own gap: `did not look into … length known.args.proof.now`
+        -- (mk-dev-JC.log, the block here). Premise 2 of the `path_ok_go-of-first` below IS that
+        -- term (proofs/Lib.antt:1312, "path_ok_first f ls i proof ≡ true → length proof ≡ f → path_ok_go f ls i proof ≡ true"), and its
+        -- supplier is the passed guard at (src/lib.rt:824, "if proof.len() != steps {") -- the
+        -- frame fact `known.if-len-steps.is`, cited by the row's final grind and by the sound
+        -- sibling's pk two rows down, but not here: under `only` the hypotheses are just those
+        -- this call binds, and none of the entries above equates len-2 with log2-steps. With
+        -- len-2/log2-steps/next_pow2/len-n/length-pad_pow2, already in the list, it transports
+        -- to `length proof.now ≡ log2 (length (pad_pow2 leaves))` -- the premise. The chain is
+        -- four callee contract equations, the same ones the proved lets pw and je used: no
+        -- stored-content vs computed-root equality hides in it. The row's own record
+        -- (verify-known-35, printed in mk-dev-BD.log) lists if-len-steps among its 35 fields.
+      known.if-len-index.is, known.if-len-steps.is, pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
       pad_pow2-idem known.args.leaves.now, length-pad_pow2 known.args.leaves.now,
       pow2-log2-next_pow2 (length known.args.leaves.now), log2-pow2, is_pow2-next_pow2 (length
         known.args.leaves.now),
