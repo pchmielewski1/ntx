@@ -3064,7 +3064,17 @@ verify-returns-clause-sound known =
         -- facts, the exact-type carriers our row's build closed them from.
         top-of-padding-is-path known.args.leaves.now known.loop-j.j known.args.index hjx
           (grind only (known.if-n.is, known.if-n-eq0.is, known.len-n.ensures.value))
-          (grind only (known.if-len-index.is, known.len-n.ensures.value)),
+        -- ruling 29 (PI): the entry the model's float named. The three premise-grinds now:
+        -- `hjx` = the proved six-entry `je` squeeze; slot two = if-n/if-n-eq0 + the `len-n`
+        -- contract (both proved last build); slot three, here = `if-len-index.is` + `len-n`
+        -- + the `len` contract. The guard (src/lib.rt:820, "if leaves.len() <= index {")
+        -- re-calls `leaves.len()`, so its step is `len`, not `len-n` --
+        -- (verdict1.log:692, "len : { result : ℕ; ensures : { value : ⟦result ≡ length self.now⟧ where self = args.leaves, result = len.result; }")
+        -- is this row's own print, while (verdict1.log:681, "len-n : { result : ℕ; ensures : { value : ⟦result ≡ length self.now⟧ where self = args.leaves, result = len-n.result; }")
+        -- pins only the first call -- so `len.result` floated free. With the bridge, if-len-index.is's
+        -- `index < len.result` and len.result ≡ length leaves.now close the slot; the float is
+        -- unconstructible. Main grind untouched: it runs the MF-tested configuration.
+          (grind only (known.if-len-index.is, known.len-n.ensures.value, known.len.ensures.value)),
 -- `path_at-root_of-hash` replaces the `path_at-root_of` instance that sat here: with the lemma in the
 -- list the old one cannot fire, and under `only` a name that never fires is an error. Its conclusion,
 -- read from its statement above, is "hash_eq (root_of ls) root ≡ true → hash_eq (path_at ls i) root ≡
