@@ -476,6 +476,33 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 08:05-08:35: devices 57-58 -- a lever can be spent for a negative, and a falsifier can prove a hypothesis is load-bearing
+
+L19 (`tm-dev-L19.log`, `3388f411e5fdbe6d301a89141412ca70`): `found 1 error`, all five silence counters 0,
+**`proof declarations that failed: 0` for the fourth build running**, blame one caret `tree-files-all_files :6489:14` -- L18's `:6470:14`
+moved by twenty comment lines, not by progress. **Lever (c) is spent: nineteen names down to eight does not move the wall.** That is a
+negative bought at one build, and it is the fact that licenses the fifth declaration instead of another fiddle with what the row already has.
+
+**Device 57: an untried lever is still a lever, but say what it bought.** My `tree_ok`/`the` amendment was right and the **checker** proved
+it, not my grep: the count stayed 1 rather than becoming 2, so the arm that has never failed was indeed relying on `tree_ok` unfolding to
+`elim (get info k_file_tree) [ None ↦ false | … ]` to see its own absurdity. Device 56 (audit the branches that pass) is now verified by the
+checker rather than only argued, and the row's proof body is 31/31 lines byte-identical to L18 -- one lever per build, held.
+
+**Device 58 (the worker's falsifier, checked against source before I believed it): a fact the validator does not deliver cannot be proved
+from validation, and the row's hypothesis is doing real work.** `sum_go (f ∷ rest) acc = cond (ltb (U64_MAX - acc) (spec_length f)) None
+(sum_go rest (acc + spec_length f))` (`specs:677-678`). Two leaves at `spec_length ≡ U64_MAX` overflow to `None` -- first step
+`ltb U64_MAX U64_MAX = false` continues at `acc = U64_MAX`, second `ltb zero U64_MAX = true` gives `None` -- while `tree_ok` still says
+`true`, because the validator bounds every length **individually** and never sums. So "the table's total fits in u64" is **not** a
+consequence of `tree_ok`: `h : sum_files (elim (tree_files_of FUEL info) …) ≢ None` is load-bearing and cannot be replaced by a root lemma.
+Consequence for the design: the fifth declaration states only the **equation** between the two file tables (a statement that cannot be false
+for an overflow reason), and the non-`None` fact travels on `h` -- with `acc` closed at `zero` at every call site, because a variable is where
+`None`-ness could escape. Permanent insurance, one ground `refl`: `sum_go [ f , f ] zero ≡ None` with `spec_length f ≡ U64_MAX`, so this
+falsifier is a check and not a paragraph.
+
+**Ladder note, because it is the discipline paying rent twice in one build:** the worker's first patch deleted the `unfolding` line (replaced
+two of them with comments) and its own diff printed `NEW LINE NOT FOUND / names: NONE` **before** `bz.sh`. A build saved by reading your own
+diff is the cheapest kind.
+
 ## 07:40-08:05: device 56 -- a keep-list that breaks the arm which has never failed is not a keep-list
 
 L18 (`tm-dev-L18.log`, text `21840c89bdeda3a13cc5ce4c632fd355`, durable in git at `d78458e` -- device 55's mislabelled commit turned out to
