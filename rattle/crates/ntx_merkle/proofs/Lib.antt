@@ -2197,6 +2197,25 @@ verify_piece_layer-returns-clause-exact known =
   -- this row's refusal counts -- grind stopped at its own limit of instances of lemmas.
   let nl : pow2 (layer_L known.args.piece_len) ≡ known.args.piece_len / LEAF =
     grind (qe, pow2, layer_L, blocks_per_piece, LEAF, lengths) in
+-- The guard's third conjunct, as its own typed step: `grind` stopped at its own limit of splits
+-- while working the exponent (`pow2-log2-of-is_pow2 known.args.piece_len ip` was its last
+-- instantiation for three builds), and `Answering goals` says to cut such a goal into steps with
+-- just their facts. The obligation it serves is (src/lib.rt:651, "result ≡ specs.verify_piece_ok layer.now piece_len piece_index (length piece_data.now)") and the conjunct is the
+-- spec's own (specs/Lib.antt:337, "ltb (pow2 e) (ceil_div piece_nbytes LEAF)"). Four frame fields carry it: the test
+-- (src/lib.rt:664, "if target < ceil_div(piece_data.len(), LEAF) {"), whose callee contracts say
+--   (src/lib.rt:204, "ensures { (e ≤ 32 → result ≡ specs.pow2 e) × 1 ≤ result }") and
+--   (src/lib.rt:220, "ensures { result ≡ specs.ceil_div a b }") and (src/lib.rt:162, "ensures { result ≡ specs.log2 x }");
+-- `pow2`'s is an implication, so `log2-bounds` and `log2-le_of_lt-pow2` below pay its `e ≤ 32`, and
+-- `known.requires` pays the casts around `piece_len / LEAF`. `layer_L` and `blocks_per_piece` are on
+-- the `unfolding` line, which is what makes `layer_L piece_len` and `log2 (piece_len / LEAF)` the
+-- same term. `ok` is deliberately absent: the first conjunct has no role in the third.
+  let g3 : not (ltb (pow2 (layer_L known.args.piece_len))
+              (ceil_div (length known.args.piece_data.now) LEAF)) ≡ true =
+    grind (known.if-target-ceil_div.is, known.pow2-target.ensures.value,
+      known.log2-e.ensures.value, known.ceil_div.ensures.value, known.requires, nl,
+      log2-bounds (known.args.piece_len / LEAF),
+      log2-le_of_lt-pow2 (known.args.piece_len / LEAF) 33,
+      pow2, log2, layer_L, blocks_per_piece, LEAF, ceil_div, cond, ltb, lengths) in
   -- The spec's own names are on the `unfolding` line, not in the list: `grind` stopped at its own limit of
   -- instances of lemmas with them listed here (`bm15/` of `mk-dev-AP.log`). What is left are the six facts
   -- about this piece length and the two `next_pow2` instances the `target` test reads.
@@ -2225,7 +2244,7 @@ verify_piece_layer-returns-clause-exact known =
   -- guard reads. The answer's own identity is the four calls the branch makes, each at its contract
   -- equation: the subtree hash, the stored slot read by `at`, the two slice borrows and `hash_eq`.
   -- The `ℕ` rules are named because `only` does not read the file's default ruleset.
-  grind only (ok, ip, pe, ge, e, qe, nl, length-piece_root_of known.args.piece_data.now (layer_L known.args.piece_len), verify_piece_ok-branch-true known.args.layer.now known.args.piece_len known.args.piece_index known.args.piece_data.now, known.piece_len_ok.ensures.value,
+  grind only (ok, ip, pe, ge, e, qe, nl, g3, length-piece_root_of known.args.piece_data.now (layer_L known.args.piece_len), verify_piece_ok-branch-true known.args.layer.now known.args.piece_len known.args.piece_index known.args.piece_data.now, known.piece_len_ok.ensures.value,
     known.if-not-piece_len_ok.is, known.len.ensures.value, known.if-len-piece_index.is,
     known.log2-e.ensures.value, known.pow2-target.ensures.value, known.len-2.ensures.value,
     known.ceil_div.ensures.value, known.if-target-ceil_div.is, known.requires,

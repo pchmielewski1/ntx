@@ -365,7 +365,14 @@ def main(argv: list[str]) -> int:
     # i.e. it made work for itself out of its own bookkeeping.
     args = [a for a in argv if not a.startswith("-")]
     if "--ratchet" in argv:
-        args.remove(argv[argv.index("--ratchet") + 1])
+        i = argv.index("--ratchet") + 1
+        if i >= len(argv) or argv[i].startswith("--"):
+            # Measured 2026-12-30: a controller ran `cite_check.py --ratchet` with no value and got an
+            # IndexError traceback out of main(). The value is a file the gate reads, not optional.
+            sys.exit("usage: cite_check.py CRATE... --ratchet tools/cite-baseline.json "
+                     "(the baseline path is required and resolves against CWD -- run from the rattle root, "
+                     "or the scan reads 0 cites and the ratchet says `no baseline`)")
+        args.remove(argv[i])
     if "--self-test" in argv:
         return self_test(pathlib.Path.cwd())
     if not args:
