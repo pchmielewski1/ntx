@@ -1981,6 +1981,16 @@ file_piece_layer-loop-k-preserved known =
  -- `pow2` instances stay; and `length-pad_pow2` at the leaves (proofs/Lib.antt:334, "length (pad_pow2 ls) ≡ next_pow2 (length ls)")
  -- turns what is left into `next_pow2 (length (block_leaves …))`, which the `ceil_div`/`log2-e`
  -- equations above tie to `known.ceil_div-np.result`.
+ -- two more, both read off the model EE printed for this `let` (`known.ceil_div.result` below 1,
+ -- `known.len-3.result + 16384 - 1` = 16383, so the buffer's length is 0, `next_pow2 0 = 0` and the
+ -- level is `[]`): `block_leaves-length-of` (proofs/Lib.antt:257,
+ -- "length (block_leaves buf) ≡ ceil_div (length buf) LEAF") is the only declaration that says what
+ -- `length (block_leaves known.args.data.now)` is, which the `ceil_div`/`next_pow2`/`log2-e`
+ -- equations above turn into a positive number, so the padding has a row; and the padding's own
+ -- record, `pad_pow2-lev`, real at this point -- `verdict1.log:491` prints
+ -- "⟦result ≡ specs.pad_pow2 level⟧ where level = block_leaves_of-leaves.result" -- and the row cites its
+ -- `.ensures.value` in the final call already, so the level's length is a padding's length, not a
+ -- list left free to be empty.
   let np_le : known.ceil_div-np.result ≤ length known.loop-i.lev =
     grind only (known.slots.is, known.ceil_div-np.ensures.value, known.ceil_div.ensures.value,
       known.len-2.ensures.value, known.log2-e.ensures.value, known.next_pow2.ensures.value,
@@ -1989,6 +1999,8 @@ file_piece_layer-loop-k-preserved known =
  known.loop-i.invariant.0,
  length-fold_levels known.loop-i.i (pad_pow2 (block_leaves known.args.data.now)),
  length-pad_pow2 (block_leaves known.args.data.now),
+ block_leaves-length-of known.args.data.now,
+ known.pad_pow2-lev.ensures.value,
       lengths, with_powers) steps 12800000 in
   let lt : known.k.result - 1 < length known.loop-i.lev =
     -- DU kept the refusal this call has always given, now at the ceiling itself: "stopped at its own
@@ -2632,8 +2644,18 @@ verify-loop-j-preserved known =
     pow2-ge-one (log2 (length (pad_pow2 known.args.leaves.now))),
     pad_pow2-idem known.args.leaves.now,
     pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
-    tree_of-root_go (log2 (length (pad_pow2 known.args.leaves.now))) (pad_pow2 known.args.leaves.now),
-    tree_of-root_of (pad_pow2 known.args.leaves.now),
+-- two out, not in. `At a limit` item 4 asks for fewer hypotheses in reach, and the crate's rule is
+-- that a name enters an `only` list only with a reason quoting its conclusion at this goal.
+-- `tree_of-root_go` (proofs/Lib.antt:441-442, "1 ≤ length ls → length ls ≤ pow2 f → tree_of ls (top_of (root_go f ls))")
+-- and `tree_of-root_of` (proofs/Lib.antt:455, "1 ≤ length ls → tree_of ls (root_of ls)") both
+-- conclude `tree_of`, and no term this row reaches carries it: the verdict is `verify_ok`
+-- (specs/Lib.antt:405, "path_ok_go steps ls index proof && hash_eq (path_at ls index) root"), the
+-- walk is `path_ok_go` (specs/Lib.antt:394, "hash_eq (get_or ls (mate_of i) zeros32) p && path_ok_go f (halves ls) (i / 2) rest")
+-- and the hash read is `path_at` (specs/Lib.antt:379, "path_at ls i = path_at_go (log2 (length ls)) ls i"),
+-- none of them `tree_of`, and the `path_at-root_of` instance that stays asks for lengths only
+-- (proofs/Lib.antt:474-475, "1 ≤ length ls → length ls ≡ pow2 f → i < length ls → path_at ls i ≡ root_of ls").
+-- Neither printed `was not used`, so `grind` read them somewhere; if the model now names a term
+-- they carried, that is what this build buys.
     fold_levels-zero known.pad_pow2-padded.result,
     halves-fold_levels known.j.result (pad_pow2 known.pad_pow2-padded.result),
     get_or-fold_levels-head known.j.result (pad_pow2 known.pad_pow2-padded.result),
@@ -2842,10 +2864,21 @@ verify-returns-clause-sound known =
     -- walk's length, and the final comparison, which is `hash_eq-2`'s own answer read back through the
     -- two borrows and `at`'s contract. The padding's length family goes where the level it names is
     -- used. `ℕ` and list rules are named because `only` does not read the file's default ruleset.
+    -- one name, and the refusal itself handed it over: the model printed that the call
+    -- `did not look into … length known.args.proof.now`, and the only declaration that reads that
+    -- term is `path_ok_go-of-first` (proofs/Lib.antt:1296,
+    -- "path_ok_first f ls i proof ≡ true → length proof ≡ f → path_ok_go f ls i proof ≡ true")
+    -- cited at the instance below, whose second premise nothing here could supply. That premise is
+    -- the branch's guard record: `if-len-steps` at this program point is the positive variant
+    -- (`verdict1.log:701`, "if-len-steps : { is : len-2.result ≡ log2-steps.result; }" -- the
+    -- negation at :699 belongs to the other point, and this row's own `let vo` cites the field and
+    -- prints no block), and `len-2.ensures.value` plus `log2-steps.ensures.value`, both already in
+    -- this list, turn it into `length proof.now ≡ log2 (length (pad_pow2 leaves))`.
     let pk : path_ok_go (log2 (length (pad_pow2 known.args.leaves.now)))
         (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now ≡ true =
       grind only (known.loop-j.invariant.3, known.loop-j.invariant.2, known.loop-j-test.is,
         known.len-2.ensures.value, known.len.ensures.value, known.len-n.ensures.value,
+        known.if-len-steps.is,
         known.log2-steps.ensures.value, known.next_pow2.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
         known.loop-i-test.is, known.pad_pow2-padded.ensures.value, known.if-n.is, known.if-n-eq0.is,
         known.if-len-index.is, pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
@@ -2855,9 +2888,20 @@ verify-returns-clause-sound known =
         path_ok_go-of-first (log2 (length (pad_pow2 known.args.leaves.now)))
           (pad_pow2 known.args.leaves.now) known.args.index known.args.proof.now)
         steps 12800000 in
+    -- the answer read back at the terms the goal binds: under `only` a hypothesis is read only for
+    -- those terms, and `known.hash_eq-2.result` is not one of them, which is why the model printed
+    -- that the call never looked into `hash_eq known.as_slice-5.result.now known.args.root.now` --
+    -- the very term `h` speaks about. Two ingredients, both read: `h` is
+    -- `known.hash_eq-2.result ≡ true`, and the call's contract
+    -- (`verdict1.log:746`, "⟦result ≡ specs.hash_eq a.now b.now⟧ where a = as_slice-5.result, b = { now = args.root.now; }, result = hash_eq-2.result; }; " --) turns that left
+    -- side into `specs.hash_eq` at `a = as_slice-5.result`, `b = { now = args.root.now; }`, which is
+    -- this statement. The sibling row's `je` and `pw` are the same trick, and both printed no block.
+    let hh : hash_eq known.as_slice-5.result.now known.args.root.now ≡ true =
+      grind only (h, known.hash_eq-2.ensures.value) in
+
     let he : hash_eq (path_at (pad_pow2 known.args.leaves.now) known.args.index)
         known.args.root.now ≡ true =
-      grind only (h, known.hash_eq-2.ensures.value, known.as_slice-5.ensures.value,
+      grind only (h, hh, known.hash_eq-2.ensures.value, known.as_slice-5.ensures.value,
         known.at-top.ensures.value, known.deref-2.ensures.value, known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3,
         known.loop-j-test.is, known.pad_pow2-padded.ensures.value, known.loop-i.invariant.0, known.loop-i.invariant.1,
         known.loop-i-test.is, known.len-n.ensures.value, known.log2-steps.ensures.value,
