@@ -366,6 +366,43 @@ def logical_lines(lines):
         yield start, " ".join(buf)
 
 
+def grind_lists(body):
+    """The inside of every `grind (...)` / `grind only (...)` argument list, paren-balanced.
+
+    `[^)]*` stops at the first nested `)`, so a citation written as `f x (g y)` hid every name AFTER it in
+    the same list -- the same family of failure as the line-at-a-time scanner that made `poison: none` a
+    lie for wrapped lists. The scanner walks to the balanced close instead."""
+    for m in re.finditer(r"\bgrind(?:\s+only)?\s*\(", body):
+        i = m.end()
+        depth = 1
+        while i < len(body) and depth:
+            c = body[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            i += 1
+        yield body[m.end():i - 1]
+
+
+def top_level_split(inner):
+    """Split a grind list on commas that are not inside nested brackets."""
+    depth = 0
+    cur = []
+    for c in inner:
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        if c == "," and depth == 0:
+            yield "".join(cur)
+            cur = []
+        else:
+            cur.append(c)
+    if cur:
+        yield "".join(cur)
+
+
 def citations(root):
     """Names cited by a tactic in the crate's proof files: `grind (a, b)`, `unfolding x`, `let y = z`,
     `elim z`, `rw [z]`. Comment lines are skipped: a mention in prose is not a citation."""
@@ -375,11 +412,26 @@ def citations(root):
             body = body.strip()
             if not body:
                 continue
-            for m in re.finditer(r"grind(?:\s+only)?\s*\(([^)]*)\)", body):
-                for part in m.group(1).split(","):
-                    part = part.strip().split(".")[0].strip()
-                    if part and part != "known" and part not in TACTICS:
-                        out[part].add(f"{p.name}:{n}")
+            for inner in grind_lists(body):
+                for part in top_level_split(inner):
+                    # The head token is the name. A citation may carry arguments -- `my-lemma xs hs (f y)` --
+                    # and poison matches on the bare declaration name. The old code keyed the WHOLE part
+                    # (`part.split(".")[0]`), filing such a citation under "my-lemma known" or "my-lemma xs",
+                    # which no failed-declaration name can ever match. Measured on `tm-dev-L24.log`: the row
+                    # cited the failing `acceptable-v1-arm-count` WITH five bound arguments and the report
+                    # read `poison: none` -- the tension H recorded was this tool, not the checker.
+                    part = part.strip()
+                    if not part:
+                        continue
+                    # The head token names the citation; a name right after a `(` is a nested citation term
+                    # (`... (sum_go fs zero)` is built FROM sum_go, so poison must see it). Bare argument
+                    # variables in between are deliberately NOT keyed -- they are variables, not constants,
+                    # and keying them would turn every `x` into a fake citation site.
+                    names = [part.split()[0]] + [t for t in re.findall(r"[([{]\s*([A-Za-z0-9_.!?'\-]+)", part)]
+                    for head in names:
+                        head = head.split(".")[0]
+                        if head and head != "known" and head not in TACTICS:
+                            out[head].add(f"{p.name}:{n}")
             for m in re.finditer(r"\b(?:unfolding|elim|rw|ap|induction)\s+([A-Za-z0-9_.!?'\-]+)", body):
                 name = m.group(1).split(".")[0]
                 if name not in TACTICS:
@@ -713,7 +765,8 @@ def self_check():
             "some-row known =\n"
             "  let wq3 : x ≡ y =\n"
             "    grind (auto, wq1,\n"
-            "      ceil_div-mul-exact, bz0) in\n"
+            "      ceil_div-mul-exact, bz0,\n"
+            "      rows_go-hidden m hs (sum_go fs zero)) in\n"
             "  -- ceil_div-mul-exact again, this time in prose only\n",
             encoding="utf-8",
         )
@@ -723,6 +776,12 @@ def self_check():
         # the two physical lines of one list are one statement: one site, the line that opens the paren
         site, = got["ceil_div-mul-exact"]
         assert site.endswith(":4"), site
+        # Citations WITH arguments are citations: `rows_go-hidden m hs (sum_go fs zero)` cites both names,
+        # keyed BARE. The L24 miss: keyed with the arguments (`"rows_go-hidden m"`), it could never match a
+        # failed declaration, and a row leaning on a failing lemma read `poison: none`.
+        assert "rows_go-hidden" in got, sorted(got)
+        assert "sum_go" in got, ("name after a nested `)` was invisible to `[^)]*`", sorted(got))
+        assert not any(" " in k for k in got), ("argument text leaked into a citation key", sorted(got))
 
     # A counterexample is not an open row. Measured on `mk-dev-CI.log`: `ntx_merkle`'s
     # `pow2-log2-of-bit_and` was false at `n ≡ 0` (truncated subtraction makes `bit_and 0 0 ≡ 0` while
