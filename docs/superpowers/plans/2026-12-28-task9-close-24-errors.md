@@ -476,6 +476,50 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 04:00-04:45: the row moved out of the blame list, and what an `only` list really costs
+
+**`rows_go-all_files` is no longer blamed.** Six builds (L1-L6) bought: four private `refl`s pinning the margin
+(`walk_child 1 (deep-tree 1) [ [ 1 ] ] ≡ None`, `some (walk_child 2 …) ≡ true`, `walk_child 4 (deep-tree 2) ≡ None`,
+`some (walk_child 5 …) ≡ true`) — **none refused, all compute**, so `W(d) = 3d-1 = V(d)`, equality with zero slack, and
+`D`'s `-le` shape is not false; the false lemma `tree_child_ok-pred` deleted; the private `mutual`
+`walk/rows_go/walk_child-all_files-le` block with two fuels; **both arms of the row proving**. Nothing in `specs/` moved,
+no `pub` added. The writer's own defects accounted for honestly: L2's refusals were a missing `wf ≤ vf` argument in four
+recursive calls, L4's was `=` for `≡` and `p.0` before its `elim` bound it, and it invented `le-step-injective`, found it
+undefined by `grep` **before** any build, and replaced it with the file's own `(omega hle)`.
+
+**Device 42: a real-valued model is an accusation against the hypothesis, not the tactic.** The one remaining error is
+inside the new `-le` block, and its model has `wf = 1`, `k = []`, `v = Dict field-0`, `prefix = x36 ∷ x37` — all real, no
+`0 ≡ 1` absurdity. Under zero slack that reads as: the walk runs at `suc wf = 2` (enough for depth 1) while the premise
+asks only `wf ≤ vf`, so **`vf = 1` is admissible**, and a validator whose fuel ran out may still answer `true` without
+having seen every leaf. So the candidate fix is the **hypothesis** (`suc wf ≤ vf`), not a `grind` list — and before
+spending on either, an analyst reads the statement for truth (E3, zero builds): is `-le` true as written, is `V(1) = 2`,
+and can `dir_ok`/`every_row_ok` return `true` with fuel exhausted before every leaf. **Freezing the writer while that is
+answered is cheaper than one build.**
+
+**Device 43: under `only`, an inert name is an error, and the checker names one offender per block per run.** A
+deletion-only edit on `verify-returns-clause-sound` cost **three** builds (`EC`, `EC2`, `ED`) for exactly that reason:
+each run surfaced one unused name, and each had to be read before going — `hash_eq-true` (`:198`) concludes `a ≡ b`
+where the goal needs `≡ true` (wrong shape), `hash_eq-of-get_or` (`:206`) is the right shape but its premises are
+unreachable so it never fires. An `only` list carrying *k* inert names takes *k* builds to empty. The rule now: **a name
+enters an `only` list only with a one-line reason quoting its conclusion and saying why it can fire at this goal.** The
+writer kept the second name on shape alone and said so — "I first kept it on shape alone and was wrong, that cost EC2".
+
+**Device 44: a probe that prints a goal and a model is worth its builds.** The same three-build cut was also a probe, and
+it paid: both `-sound` blocks now print the goal *and* a model, all values real, and the writer identified the missing
+hypothesis as the `eqb (length proof) steps` guard carried by `known.if-len-steps.is` — present at `:2589`, `:2680`,
+`:2785`, `:2866`, but in **neither** `pk`'s nor `he`'s list (I checked: the two `grind only` lines of `-sound` at
+`:2680`/`:2866` carry `if-n`, `if-n-eq0`, `if-len-index`, not `if-len-steps`). Without it `path_ok_go-of-first`
+(`:1295-1297`, second premise `length proof ≡ f`) cannot fire and `path_ok_go` computes `false` on the one-leaf case
+(`next_pow2 = 1`, `log2 1 = 0`). **The cheapest question to ask a refusing block is not "which name next" but "how do I
+make you print your goal".**
+
+**Verified by me, not accepted on report:** `mk-dev-ED.log` — `verdict: found 9 errors`, `parse aborts 0`,
+**`unresolved-name errors 0`** (EC/EC2 had 2, the two inert names), `type errors in a contract 0`, `failed local let`s 0`,
+`proof declarations that failed: 7`, **`code-side summaries: 0`**, `unattributed: 0`, `poison: none`, 18 blocks = 9 × 2
+targets, and **zero** lines in the log naming `tests.rt`. `CLEAN` is reachable for `ntx_merkle` and the seven proof rows
+are the only thing in front of it. Debt carried into the commit message: the five re-expressed falsifiers have never
+executed; `bazel test` is owed the moment the crate hits `found 0 errors`.
+
 ## 03:00-04:00: three refusals that were never tactics, and the tools that lied about them
 
 **The merkle crate's five `code-side summaries` were not weak tactics either.** `falsify_hashes32_*` called
