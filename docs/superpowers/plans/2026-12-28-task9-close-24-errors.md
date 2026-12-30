@@ -476,6 +476,32 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 07:40-08:05: device 56 -- a keep-list that breaks the arm which has never failed is not a keep-list
+
+L18 (`tm-dev-L18.log`, text `21840c89bdeda3a13cc5ce4c632fd355`, durable in git at `d78458e` -- device 55's mislabelled commit turned out to
+carry exactly L18's built bytes, which is the only reason this is not a gap): `found 1 error` (from 2), **`failed local let`s: 0`** (deleting the
+binding deleted the failure), **`proof declarations that failed: 0`** for the third build running -- the fourth root lemma `tree-ok-root-is_dict`
+proved its own `grind` like the three before it -- `unattributed 0`, `poison: none`, `rows that are open obligations: 2 of 2`. Blame: one row, one
+caret, `tree-files-all_files :6470:14`, and I read it myself: the **sum transport**, `h : sum_files (elim (tree_files_of FUEL info) …) ≢ None`
+meeting the lemma's `sum_go (elim (rows_go (FUEL-1) (get_rows p.0) []) …) zero ≢ None`. Nine builds ago this row demanded
+`not (nilp []) ≡ true`; today it stops on depth, once, in one call.
+
+**Device 56: the worker's `unfolding` keep-list was wrong, and the reason is an arm that has never failed.** It proposed dropping `tree_ok`.
+But the `inl e` arm at `:6443` -- `grind (ok, e, tree_ok, tree_files_of, the)`, which has not earned a caret in nine builds -- closes **by
+absurdity**: with `tree_files_of` open its goal is `cond (tree_ok FUEL info) (walk …) None`, and `e : get info k_file_tree ≡ None` contradicts
+`ok : tree_ok FUEL info ≡ true` only once `tree_ok` unfolds to `elim (get info k_file_tree) [ None ↦ false | … ]`. Drop it and one real wall
+becomes two, one of them self-inflicted. Same for `the`, cited by name in that arm: a shut name passed to `grind` is compared as an atom. The
+authorised line is eight names (`tree_ok tree_files_of the walk sum_files sum_go FUEL get`), twelve dropped. **Keeping `tree_ok` is cheap**: with
+`dir_ok` shut, `tree_ok FUEL info` unfolds to a term that only *mentions* `dir_ok`, so it is not the validator-chain expansion that stopped us.
+General form: **when shortening an `unfolding` line, audit the branches that pass, not the one that fails** -- the cost of a dropped name lands on
+whichever arm was quietly relying on it, and that arm is not in the log.
+
+**Next, pre-authorised so there is no idle round:** if `:6470` survives with the same depth sentence, the fifth root lemma is device 54 applied
+to the transport (the statement drafted over `info`/`t`/`f`, its conclusion to be quoted against the row's actual stuck term *before* proving,
+with the `acc`-versus-`zero` shape question answered). Four for four, declarations have proved every fact the row's own context could not. If
+that fails too, the sentence is *"this row is beyond `grind` as configured"* -- fourteen builds is where I stop, and a green log bought by
+weakening a claim would be worth less to the plan than that sentence.
+
 ## 07:15-07:40: device 54 -- a fact that dies as a `let` can prove as a lemma, because the context is the cost, not the fact
 
 L17 (`tm-dev-L17.log`): `found 2 errors` (from 3), **`proof declarations that failed: 0`** (from 1), `failed local let`s: 1`, blame
