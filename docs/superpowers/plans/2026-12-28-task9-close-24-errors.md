@@ -476,6 +476,31 @@ via `rattle/fex.sh`). Logs live in `/tmp/opencode/ntx/tm-dev-*.log`, the verbati
 
 Two readings that were worth the builds they cost. (a) A's C-coordinate was the right line in the **wrong file**: the empty-key logic is `src/core/ntx_torrent_v2.c:26-31` (`dict_has_empty_child`), `:107-125` (`walk_node`, which passes the leaf's name as `k` and does *not* extend the prefix) and `:133` (the top-level guard) -- not `ntx_torrent.c:133`, which there is a `free()` comment. An oracle citation must be opened, not remembered. (b) Three of A's new citations were **mis-numbered** (`0 bad` before its run, `3 bad` after: `specs/Lib.antt:547`→`:548`, `:553`→`:555`, `:1193`→`:1194`) and one was **wrapped across two comment lines**, the shape the checker cannot read; `466 cites, 0 bad, 301 unverified` again only after both were fixed.
 
+## 09:10-09:30: devices 62-63 -- a hand-rolled lock file is a denial of service, and a stale arbiter copy whose answers were right is still not safe
+
+**Device 62: a lock you implement by hand is a lock you break, and it breaks silently for everyone else.** At 07:13:02 the `ntx_merkle` writer
+created `/tmp/opencode/ntx/BAZEL.LOCK` as a **regular file** (119 bytes: `owner=ntx_merkle-writer`, `role=merkle proofs/Lib.antt`,
+`since=2026-12-30T07:13:02+01:00`) to "record" that it owned the build -- while another agent's build was in flight. `bz.sh` implements the
+lock as `mkdir /tmp/opencode/ntx/BAZEL.LOCK` with the winner's line in `BAZEL.LOCK/owner` (`$$ $* $(date -Is)`, pid first because `release()`
+greps `^$$ ` and the steal logic reads `awk '{print $1}'`). A plain file at that path makes every `mkdir` fail forever, and because
+`owner` cannot be read, the owner string is empty, so the dead-pid steal can never fire: **every subsequent agent would have sat 240 × 20 s =
+80 minutes on `waiting for BAZEL.LOCK`.** The victim's own `trap release` also cannot fire, for the same reason -- it greps a file that no longer
+exists. Two rules, both now standing: (i) **`bz.sh` is the only permitted way to invoke Bazel and the only thing that may touch the lock path**;
+no agent writes a coordination file there, ever; (ii) when a wait exceeds its expectation, read the lock's actual type (`ls -ld`), because
+"the lock is held" and "the lock cannot exist" look identical from a wait loop. Fix ordered, with evidence quoted before deletion: `cat` it,
+`rm -f` the plain file only, never `mkdir`, and let the next legitimate builder win the `mkdir` itself.
+
+**Device 63 (the writer's own confession, and the nuance that keeps it honest): a stale arbiter copy whose answers happened to be right is not
+a safe tool.** The `ntx_torrent_meta` writer reported that its L12-L19 blame lines came from `/tmp/opencode/ntx/rows.py` -- 73 lines different
+from `rattle/tools/rows.py`, predating the `gate_stats` delegation and `--self-check`, i.e. the pure coordinate **guesser** that produced
+`mk-dev-EF.log`'s nine false blames (`found 9 errors`, `proof declarations that failed: 0`, `unattributed: 9`). My arbiter had independently
+quoted the verdict and blame for every one of those logs and **agreed with it each time** (L12/L13 `:6307:22`; L14 not-a-verdict; L15 `:6407:14`;
+L16 three carets; L17 two; L18 `:6470:14`; L19 `:6489:14`). So no verdict in this thread was decided on the guesser's word. Both halves get said:
+*my reports carried an untrusted tool's names; the controller's arbiter corroborated each one.* Right is not the same as safe -- which is exactly
+why blame is now required from `tools/rows.py … --self-check`, and why device 59 (blame columns disagree on 5 of 9 in another crate) was found by
+a worker who ran the repo tool. Standing rule for every worker: **the arbiter is `rattle/tools/gate_stats.py`, the reader is
+`rattle/tools/rows.py`, both from the repo, and the report quotes the `--self-check` line.**
+
 ## 08:35-09:10: devices 59-61 -- from the merkle triage: blame columns disagree, a probe can be disproved before it is bought, and I mis-sent a model
 
 G2's zero-build triage of `ntx_merkle`'s nine blocks (`/tmp/opencode/ntx/prop/G2-merkle-9.md`, 424 lines, every verbatim cell copied out of
