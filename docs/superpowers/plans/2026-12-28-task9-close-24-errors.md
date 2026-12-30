@@ -1378,3 +1378,26 @@ asking for.
 its cheap proxy.** L24→L25: 80→139 = instances consumed, walk went further. L25→L26: 139→139 with the
 model block diff-empty = nothing consumed, whatever wall-clock the action took (83s vs 40s — elapsed time
 is not evidence, the printed pool is). Report both when claiming a burn.
+
+**The word inside the table cell is the warning, and a stop branch talked out of is the expensive branch.**
+Build 24 (KD) spent one build to discover what the pre-build authority had already printed: the controller's
+condition said check the frame print for a branch-shaped field; the print contained none; the writer talked
+past the stop on the strength of `:1616`, which splits `after-if-np-slots-2.branch` — a DIFFERENT step kind.
+The rattle cell said "After an `if` **joins**, split on it". Early-return `if`s never join, their frames
+carry `is` alone (`if-target-ceil_div.is : known.ceil_div.result ≤ known.pow2-target.result`), there is no
+sum, no arms, nothing to `elim` — the checker's own refusal now says so (`record {is : ...} has no field
+branch — its fields are is`), so the branch/elim family is DEAD at D by quoted vocabulary, not inference.
+`if-X` = passed-the-test fact; `after-if-X` = join point with `branch`. When a table row names a condition
+("joins", "under `only`", "with fewer hypotheses"), that word is a stop branch on the subject, not prose.
+The finding has three owners now: the dead family, the confirmed JC inference (the frame already pins the
+fall-through arm — that is why `g3` was free and why D is one arm), and the campaign rule that a refused
+edit is RESTORED not kept (leaving the dead `elim` would have masked D's splits refusal from every future
+ruling; KD's bytes live in `Lib.antt-KD-built` for the chronicle, the file went back to JC's committed
+bytes by `cp`, no lever, no commit).
+
+**A row is not a campaign.** After D consumed equation (inert x3), elim (dead), unfolding (spent) and the
+instance lemma (HA moved kind once, IB inert), its remaining priced lever — give-less-under-`only` — is a
+k-builds-for-k-names blind probe while SEVEN other rows still refuse with unexamined blocks. Movement in
+this file has come from guard-DECISION lemmas read off a model (HA, E's pw), not from grinding one row's
+wall. Route the ledger by which row's refusal a positive-result family fits, and return to D only when the
+only-audit can actually run.
