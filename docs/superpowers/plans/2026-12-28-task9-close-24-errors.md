@@ -1270,3 +1270,49 @@ before scanning (`logical_lines`), comments still inert, one site per statement,
 stopped parsing: **a tool that reads a fraction of what it claims reports is the reason the report was green.**
 `proof declarations that failed: 0` remains the load-bearing line, because it does not depend on the scanner
 understanding citations at all.
+
+**A sourced helper that `exit`s kills its caller holding the lock.** The lock had become a separate file,
+`rattle/tools/acquire-lock.sh`, sourced by both `bz.sh` and `tools/gate.sh` so that the recorded owner pid was
+the process that lives for the build. It ended in `exit 0`. `exit` in a **sourced** file ends the *sourcing*
+shell, so a caller that **won** the lock died on the spot: lock held, `fex.sh` never reached, log never
+written. The symptom was a build that "never started" with a lock whose owner pid was already dead — the exact
+shape the old mkdir steal was designed to exploit. Found only because `tools/test-lock.sh` case 6 asserted that
+a live holder cannot be displaced, and the holder kept vanishing. Two rules: **a sourced file returns on
+success and `exit`s only on refusal** (refusal must terminate the caller — no lock, no Bazel), and every
+helper gets a self-test that asserts the caller *survives* a successful call, because that is the one path
+nobody thinks to test.
+
+**The lock is `flock(2)`, not `mkdir`, and the fd is inherited.** Three weeks of lock incidents (a plain FILE
+written at the lock path to "record" ownership; a false steal that killed a build; two copies of the loop that
+had drifted; waiters falling through to an unqueued Bazel) all came from the same design: the lock was a
+directory whose meaning lived in a sidecar `owner` file that the code had to *interpret* — is that pid alive,
+is a build running, may I remove this directory? Every one of those is a guess. `flock` moves the judgement to
+the kernel: no pid accounting, no steal, and a hand-made file cannot impersonate a held lock (`test-lock.sh`
+case 5 takes it and says so). Kept honest by one caveat written into the header: **the fd is inherited**, so a
+build's children (`fex.sh`, FEXBash, the Bazel client) keep the lock after the wrapper is killed — a wedged
+build is cleared by killing its whole tree, not the wrapper, and `pgrep -f 'FEXBash|fex\.sh '` finds them. The
+self-test's SIGKILL case had to learn this the hard way: it killed the recorded pid, the lock stayed held, and
+the tool blamed the lock for a stray `sleep` that had inherited fd 9. A test that asserts a property the
+implementation never promised is a test that teaches you the wrong lesson.
+
+**A subagent forgets a skill unless an agent file makes it the first action.** Long after the rule was written
+in prose, writers still opened files and burned a build without loading `antt`, because "load the relevant
+skill first" competes with the task in front of them and loses. OpenCode advertises skills (id and description
+only) and lets the model load them; there is no frontmatter that injects a skill body into a subagent's prompt.
+What does bind: a **dedicated agent** (`.opencode/agents/rattle-writer.md`, `mode: subagent`) whose body's
+first line is the two `skill` calls, plus a **report requirement that only compliance can satisfy** — it must
+name which `antt` table each edit came from. A rule you can violate without noticing is not a rule; a report
+that cannot be written without obeying it is. Reaffirmed in `AGENTS.md`, which reaches agents that are not the
+dedicated one.
+
+**Closing a four-day row exposes the next one.** `tree-files-all_files` — open since L11, nineteen names, three
+kinds of refusal, five root lemmas, and an `inr` arm that finally became one citation to
+`tree-ok-root-all_files` (`ap all_files hs` meeting `rows_go-root-all_files` term for term, `all_files` never
+opened) — **closed** on build L21. The same build reported a *different* row failing,
+`validate-returns-clause-shape :7223:3`, which had passed in L20 with `poison: none` in both logs and nothing
+in either hunk touching it. The working hypothesis, stated as a hypothesis: an eleven-line insertion shifted
+that row's position, invalidated a cached verdict, and the recheck exposed a row that had always been at the
+edge. The discipline that keeps that honest: a re-run of the **same bytes** is not a verdict (a cached action
+prints no `found N errors`), so a flake claim is tested by spending the lever the checker actually named —
+here `grind (h a)`/a `get-lookup … k_meta_version` instance — and reporting whether the caret and first
+sentence moved.

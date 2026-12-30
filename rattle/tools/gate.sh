@@ -18,15 +18,12 @@ fail=0
 say() { printf '%-26s %s\n' "$1" "$2"; [ "$2" = ok ] || fail=1; }
 
 lock=$O/BAZEL.LOCK
-release() { [ -f "$lock/owner" ] && grep -q "gate $T" "$lock/owner" 2>/dev/null && rm -rf "$lock"; }
-trap release EXIT INT TERM
-for _ in $(seq 1 180); do
-  mkdir "$lock" 2>/dev/null && break
-  owner=$(awk '{print $1}' "$lock/owner" 2>/dev/null || echo)
-  if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -rf "$lock"; continue; fi
-  echo "waiting for BAZEL.LOCK (held by: $(cat "$lock/owner" 2>/dev/null))"; sleep 20
-done
-echo "$$ gate $T $(date -Is)" > "$lock/owner"
+# The ONE lock implementation, SOURCED so it holds on this shell's fd 9 for the gate's whole run. No release()
+# and no trap any more: `flock` is released by the kernel when this shell exits, by any route, so a killed
+# gate cannot leave the lock held. Refusal is `exit 3` -- no lock, no Bazel. (This used to carry its OWN copy
+# of the lock and omit the "no live build client" test that bz.sh's header says "cost a build"; two copies had
+# drifted, which is why there is now exactly one file. tools/test-lock.sh is what notices a drift.)
+. /home/user/nanotorrent/rattle/tools/acquire-lock.sh "$lock" "gate $T" "${LOCKWAIT:-7200}"
 export BAZEL_JOBS=6
 
 # 0. syntax before budget. C's scanner (crates/ntx_merkle lost a build to a `let` whose ` in` tail was
