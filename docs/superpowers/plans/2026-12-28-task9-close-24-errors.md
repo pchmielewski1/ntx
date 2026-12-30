@@ -1431,3 +1431,23 @@ I-stopped rule says `Some x11`/`Some x19` are unknowns, not a refutation. Before
 to reach a term, check whether the prior model already PRINTED that term: printed ⇒ the name is already
 there in effect, and the entry is inert by construction. The inventory diff asks "is the name present?"; this
 asks "is the EFFECT present?" — the second is the one that predicts pool movement.
+
+**The entry-effect measurement is now calibrated on three discriminated readings — classify before you enter.**
+Pool movement per list entry has three signatures, each produced by a real build: **−4 with witnesses frozen**
+(L28, deletion of zero-return entries = the deletion signature), **zero with the term already printed** (L30,
+unfolding already reachable = inert by construction), **zero with the term never printed** (L31, names that
+would run a branch that was never ATTEMPTED). L31's reading is the one to reuse: two gate names entered, the
+gate never ran, therefore the case-split itself was never tried — `ok` was being consumed only in its v1
+form. A refusal that survives entries whose terms never print is not waiting for those names; it is not
+reaching the branch where they would fire, and the honest conclusion is about the WALK, not the list. Also:
+the printed-in-model grep must run over the MODEL SUBSET — raw-log greps hit the caret's echo of your own
+grind list (2 hits/log for a term printed 0 times).
+
+**The refusal's first sentence is a prescription with an untried clause, and eight identical runs is the
+license to spend it.** "Name the hypotheses that the call needs after `only`, `grind only (…)`: it then
+reads no others" stood verbatim in eight runs while lists only GREW. Give-less-under-`only` was priced
+blind and parked for merkle's D; on torrent_meta's s2 it gets the controller's written-evidence ruling —
+three calibrated reads, not a flip, authorize it. The pre-registered cost model: if a dropped name was
+load-bearing, the refusal names it, and that names the load-bearing set at the cost of one build; if the
+model comes back byte-identical a third time, the list is NOT the bottleneck and the lever is spent —
+next move is device 54's exit (a fact that dies in one grind's context moves out to a declaration).
