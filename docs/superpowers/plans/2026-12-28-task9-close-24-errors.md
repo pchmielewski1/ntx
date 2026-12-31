@@ -1881,3 +1881,39 @@ lemma pricing — exactly the work the skills govern. The correct test is not bu
 ASSERTS: if the report assigns tactics, prices lemmas, or quotes refusal vocabulary, it is proof work.
 (Readers of toolchain source outside the repo, like the ranges-facts generator recon, are the legitimate
 general-analyst territory.)
+
+**A struct contract's falsifier lives at the struct's BUILD SITE, not in the spec prose.** Option-4 pricing
+(compliant `rattle-writer`, report `5aaaaf7e`) found the campaign's first REAL falsifier: `if_v2 m ≡ true`
+(valid_meta conjunct 5) is FALSE for a dictionary the code accepts — a BEP 3 torrent with a stray valid
+`file tree`. The controller-verified chain runs through the IMPLEMENTATION: `v2_file_tree_root: tree_root(info)`
+is built UNCONDITIONALLY (src/lib.rt:1583, no version gate), `files_of` dispatches by version (:1392, v1 table
+under mv≠2 so `has_root` false), `meta_version_of` absent → `Some 0` mirroring `ntx_torrent_meta.c:21-33`, and
+`v1_body` (specs:938) has no pow2 check so `ps = 16385` sails through; `if_v1` survives only because its guard's
+third conjunct `opt_none m.v2_file_tree_root` is false (guard false → true). The C ignores the tree on the v1
+path (`tt_validate_v1`), so acceptance mirrors C — it is the pinned struct's unconditional field plus the
+structural `if_v2` guard that over-constrain. Consequences ruled: (1) the printed model was NOT the
+counterexample (atoms `has_root=true` ∧ `tree_root=None` ∧ non-pow2 `16385` are jointly infeasible =
+grind-I-STOPPED, the row itself says so at 7180-7182) — a real counterexample can coexist with an I-STOPPED
+print; (2) before escalating any "contract false" claim, the controller re-reads the build sites and the
+defining guards DIRECT, never the report's word; (3) the falsifier gets a checker certification (ground
+`refl` decider rows) before any contract/implementation ruling — [INFERRED]-by-clause-walk is not [PQ]; (4) an
+"already proved" asset in the WRONG ARM (mv≡2 hypothesis pinned at 7036-7049) is not an asset for the mv≠2
+arm — arm hypotheses are part of the fact.
+
+**A struct contract's falsifier lives at the struct's BUILD SITE, not in the spec prose.** Option-4 pricing
+(compliant `rattle-writer`, report `5aaaaf7e`) found the campaign's first REAL falsifier: `if_v2 m ≡ true`
+(valid_meta conjunct 5) is FALSE for a BEP 3 torrent with a stray valid `file tree`. The controller-verified
+chain runs through the IMPLEMENTATION: `v2_file_tree_root: tree_root(info)` is built UNCONDITIONALLY
+(src/lib.rt:1583, no version gate), `files_of` dispatches by version (:1392, v1 table under mv≠2 so
+`has_root` false), `meta_version_of` absent → `Some 0` mirroring `ntx_torrent_meta.c:21-33`, and
+`v1_body` (specs:938) has no pow2 check so `ps = 16385` sails through; `if_v1` survives only because its
+guard's third conjunct `opt_none m.v2_file_tree_root` is false (guard false → true). The C ignores the tree
+on the v1 path (`tt_validate_v1`), so acceptance mirrors C — it is the pinned struct's unconditional field
+plus the structural `if_v2` guard that over-constrain. Consequences ruled: (1) the printed model was NOT the
+counterexample (atoms `has_root=true` ∧ `tree_root=None` ∧ non-pow2 `16385` are jointly infeasible =
+grind-I-STOPPED, the row itself says so at 7180-7182) — a real counterexample can coexist with an I-STOPPED
+print; (2) before escalating any "contract false" claim, the controller re-reads the build sites and the
+defining guards DIRECT, never the report's word; (3) the falsifier gets a checker certification (ground
+`refl` decider rows) before any contract/implementation ruling — [INFERRED]-by-clause-walk is not [PQ]; (4)
+an "already proved" asset in the WRONG ARM (mv≡2 hypothesis pinned at 7036-7049) is not an asset for the
+mv≠2 arm — arm hypotheses are part of the fact.
