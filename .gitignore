@@ -62,7 +62,10 @@ docs/superpowers/
 .superpowers/
 .claude/
 .cursor/
-.opencode/
+.opencode/*
+# ...except the gate plugin: it is load-bearing tooling (it is what makes the antt/rattle skill rule
+# hold when a writer's context is compacted), so it must be in the tree, not only on this box.
+!.opencode/plugins/
 .gitnexus/
 AGENTS.md
 CLAUDE.md

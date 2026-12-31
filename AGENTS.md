@@ -9,6 +9,16 @@ FEX-emulated Bazel build on a lever the checker never asked for. Subagents spawn
 use `agent: "rattle-writer"`, whose prompt repeats this and requires naming the antt table each edit came
 from; a report that does not is rejected. Skill sources live in `~/.agents/skills/{rattle,antt,rattle-env}`.
 
+**The rule is enforced by a gate, not by memory (2026-12-31).** `.opencode/plugins/antt-skill-gate` refuses any edit to a
+`*.antt` file and any `bz.sh` / `bazel` / `rattle theorem` invocation in a session whose context does not currently hold the
+`skill(antt)` and `skill(rattle)` bodies. Measured cause, in `opencode.db`: of 45 subagent sessions that edited `.antt` files, 22
+never called `skill(antt)` and 19 never called `skill(rattle)`; 31 sessions made 107 `.antt` edits after their last compaction with
+no reload; the 330 compaction summaries carry the tables in none. A skill body is a one-shot tool result — compaction summarizes it
+away and nothing puts it back, so a prose rule decays inside an hour. Blocked means **load both skills, then repeat the action**:
+never work around the gate, and never satisfy it by quoting tables in prose (it needs the loaded-skill envelope plus a body marker).
+When you send a follow-up to a writer session that has been compacted, its skill bodies are gone: put "reload `skill(antt)` and
+`skill(rattle)` before anything else" in that prompt, or the gate stops it.
+
 Builds go through `bash /tmp/opencode/ntx/bz.sh <log> build --keep_going --jobs=6 //crates/<X>:<X>` and
 nothing else. `rattle/tools/acquire-lock.sh` is the ONLY implementation of the Bazel lock and
 `bz.sh`/`tools/gate.sh` source it; never create, write, or remove anything at `/tmp/opencode/ntx/BAZEL.LOCK`
