@@ -1693,3 +1693,14 @@ row there is no slot to upgrade. When refusals are steps-class (12800000) vs spl
 remedies — read the refusal's first sentence before importing any lever text. Corollary of `9ecf06d` made
 operational: a row that UNFOLDS a name while proved lemmas about that name sit cited-by-nobody is the
 full-application target; verify the unfolded names against the row's own unfolding line bytes.
+
+**A full application of a proved lemma is measured to ADVANCE a steps-limit row: the search crossed the
+12800000 ceiling entirely and the refusal changed species — and a refusal that CHANGES is a progress datum, not
+a burned lever, so the file stays at the advance's bytes pending the ruling.** RJ2 (merkle): one entry
+(`path_ok_first-snoc` at 4 explicit args, premise slot to grind per the file's accepted partial style; two
+candidates REJECTED for sharing no consumer — inert under `only` is an error, not a maybe) moved
+`verify-loop-j-preserved` off the raisable steps wall onto the unraisable depth-of-case-split wall the row's own
+header comment recorded pre-WF3. Consumption proof came from the checker's own vocabulary (`was not used so far`
+absent). Two lessons: (1) `9ecf06d` is not a depth-wall device only — full applications buy search progress on
+budget walls too; (2) a detector's output is a claim — the writer's first model-probe printed True from matching
+the refusal's own bullet line; fix the probe (field-/∷/term-dump signatures) before trusting model readings.
