@@ -1715,3 +1715,12 @@ not on lever inertia; (2) unpriced-by-verdict but checker-clean changes are KEPT
 hygiene (dedup removes the double-prune hazard) for zero gain is ritual, not safety. Also: a ratchet that
 REFUSES its own build is a working ratchet — the writer caught the cite-remap defect at gate time, restored the
 fixture md5-verified, and repaired at zero Bazel cost.
+
+**A lever class that converts in one crate is a HYPOTHESIS in the next, not a license — re-measure per file.**
+RL (merkle): the full-application route (bare proved declarations → fully applied instances with licensed
+fillers) is the torrent_meta campaign's only 100%-converting class at walls; executed to the letter at merkle's
+R2 — census, signatures, filler table with named consumers, pre-edit scanner, refusal-class check — it
+elaborated, was consumed (`was not used so far` 0×), and printed a byte-identical refusal. Two ceiling rows,
+both dead under `only`; imports 1/5. The honest-zero posture from `67aeeaa` applies again: consumed-clean
+changes stay, the wall-count answer is stated plainly, and the row keeps ONLY its map-named remaining levers —
+no lever inertia, no second shape picked at the table.
