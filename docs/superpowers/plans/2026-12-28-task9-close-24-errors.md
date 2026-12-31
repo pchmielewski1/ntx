@@ -1789,3 +1789,13 @@ re-strands: the inert head was a RECEIPT, not a wall. Rule: before buying a buil
 goal bytes for the conclusion's pattern; when the occurrence is gone, the checker's own next branch (take it
 out of `only`) is the licensed move — and a stale comment about the removed entry gets made true in the same
 hunk, attributed as comment-class.
+
+**A per-row economy cap is economy, not suicide: it applies to levers MEASURED DEAD, never to a dictation the
+checker just printed at a class never before presented.** RM3 (merkle): the removal-only build executed "or take
+`only` out" literally — the inert receipt vanished and R2 returned its real refusal with a brand-new first
+sentence naming the three stuck arithmetic terms it "did not look into". Wall-peeling prints new layers
+(`8abe320`), and each fresh printed remedy is a licensed lever (`f873aba`) — so the cap was excepted ONCE for a
+declaration-out at own binders on the named family, with the cap declared FINAL after that build: no close means
+park + all-levers-measured + escalation memo, no fifth build, no off-map self-selection. Distinguishing a dead
+lever from an unprinted one is the controller's job; the writer named the territory and selected nothing —
+correct on both counts.
