@@ -1639,3 +1639,17 @@ same no-model signature, same fourteen-word vocabulary zeros that are INFORMATIV
 vacuous (proved decls are silent), on a REFUSAL build they map where the search died upstream. Corollary:
 before designing a proof, list which family declarations already prove pieces of it; the cheapest pool is the
 one whose entries are those declarations applied.
+
+**Audit a citation for WELL-FORMEDNESS, not only for content: conclusion-bytes-matching-the-binder-at-position
+does not make something an application.** XA2 (merkle): the D-citation's multi-line argument group carried one
+trailing comma left from an earlier arrangement, so `(application, grind-term)` was a TUPLE, and the checker
+checked that tuple against the premise's expected type (`a tuple is checked against X, which is not a × type`)
+— the wall measured zero times for the second consecutive build, both burns in assembled bytes, neither
+reachable by the gates then standing. Battery (f) had compared every argument's CONCLUSION at its position —
+right axis, wrong object: it audited the arguments, not the parenthesization around them. Rule: every
+script-assembled multi-line parenthesized group gets an arity check against the cited signature and a
+no-comma-at-binder-chain-end check, and every new scanner self-tests against the ARCHIVED burned bytes of its
+class (must FAIL on `Lib.antt-XA2-built`, must PASS on `Lib.antt-WF3-built`) before a build is spent on it.
+Companion strike lesson: when the proof side is green across burns (declaration proved, premises h1/h3
+accepted, h2 compared against the exact expected spell), the shelf is not about the proof — rule the pipeline,
+then re-authorize with the gate in place, once, with a hard shelf behind it.
