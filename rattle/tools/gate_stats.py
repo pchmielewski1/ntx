@@ -99,6 +99,12 @@ TYPE_KINDS = (
     r"^expected type `X`, but this has type `X`",
     r"^expected a type, but `X` has type `X`",
     r"^`X` \(level \d+\) begins an operand here",
+    # Proof-side, not contract-side: measured on ntx_merkle's `mk-dev-XA.log`, where a citation passed its
+    # premise arguments in the wrong SLOT order (the two args had equal sorts, different statements) and the
+    # checker named both spellings: the row's grind never ran, so its block measures no work and must not be
+    # read as an obligation, while the build stays red. The two classes share the "never reached proving"
+    # property; only the fix site differs (contract line vs application arguments).
+    r"^as printed, the two types differ only where one has `X`",
 )
 
 
