@@ -1665,3 +1665,18 @@ the row, and context-change is measured dead at `D` SPECIFICALLY — fixture pos
 priced for the lemma-out round. The shelf-then-rule-the-pipeline-then-one-gated-retry shape is vindicated: the
 shelf protects builds from the pipeline, the retry buys the measurement, and the hard shelf behind it stops the
 spend the moment the answer is in.
+
+**Silent is not proved: a declaration whose dependency refused may NEVER have been elaborated, and its green
+status is masking, not evidence.** L37x/L37x2 (torrent_meta): `validate-returns-clause-shape` — the very row
+Task 9 exists for — had been silent since L25, but its proof cites `acceptable-v1-arm-count` at a call site
+(7962) that passes `known.dict_bytes.result`, of type `Option (List ℕ)`, into a slot demanding `bs : List ℕ`;
+the call site has been in the file since commit 7698638 (its own commit words: an "invisible citation"). The
+checker only type-checks a citation once the chain `let t1 → v1-equation → acceptable-v1-arm-count →
+validate-row` elaborates, and upstream had been refusing throughout — it took the FIRST declaration to close
+t1 (E's single-entry take) to force the chain's first fresh elaboration in 37 rounds, and the latent type error
+surfaced in the campaign row itself. Consequences, all campaign-wide: (1) a `found N` baseline counts only
+what the checker REACHED — expect a new layer of refusals to surface with every wall you close, and never
+promise `found 0` until every dependency in every chain has genuinely elaborated; (2) the determinism-probe
+discipline (one comment line to force re-elaboration) is how you tell cache from fact in 36s; (3) for every
+"proved" declaration, audit what it CITES and whether those citations ever elaborated while a dependency was
+refusing — silent behind a refusal is the one silence that means nothing.
