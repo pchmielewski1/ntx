@@ -7268,8 +7268,8 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (the MISSING-FACT fork). The elim walk over `info`'s keys needs the bounded family the row's own
   -- `:7318` list carries, mirrored -- same keys, same shape -- instantiated here at the lemma's own
   -- `info`/`whole`, since `known.args.*.now` has no meaning at variables. Row's `get-lookup` family:
-  -- (proofs/Lib.antt:7971-7973, "get-lookup known.args.info.now k_piece_length") and the L22 pair
-  -- (proofs/Lib.antt:7987, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
+  -- (proofs/Lib.antt:7979-7981, "get-lookup known.args.info.now k_piece_length") and the L22 pair
+  -- (proofs/Lib.antt:7997, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
   -- condition (L25; superseded for the `get-Dict` pair at these two keys by L27 at the list -- the bare
   -- claim stands: no `get-lookup` here names a term the row's list does not already carry an instance of -- in
   -- particular NO `get-lookup … k_length` / `… k_files` (absent from the row's list, though
@@ -7282,7 +7282,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (specs/Lib.antt:421-422, "cond (some (get info k_length) && some (get info k_files)) None") is the
   -- gate `v1_files_of` answers through, and (specs/Lib.antt:423, "elim (get_nat info k_length)") is the
   -- `k_length` read -- file's precedent for THAT shape, same value type, is green: the row's own
-  -- `get-lookup … k_piece_length` (proofs/Lib.antt:7971, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
+  -- `get-lookup … k_piece_length` (proofs/Lib.antt:7979, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
   -- and (proofs/Lib.antt:1437, "get-lookup known.args.info.now k_length") is a green `let` at this key.
   -- `k_files`: (specs/Lib.antt:428-429, "elim (get info k_files)") is the read, VList-valued, same shape
   -- as the row's green (proofs/Lib.antt:1438, "get-lookup known.args.info.now k_files") -- direct `get`
@@ -7293,7 +7293,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- L27 (controller ruling, one lever, this list only): the PAIR form at the two ungrounded keys --
   -- `get-Dict-view _ k_length`, `get-Dict-back _ k_length`, `get-Dict-view _ k_files`,
   -- `get-Dict-back _ k_files` -- each pair pinned at its literal key exactly as L22 pinned the green
-  -- pair at k_meta_version, (proofs/Lib.antt:7987, "get-Dict-view _ k_meta_version"). L22's greenness
+  -- pair at k_meta_version, (proofs/Lib.antt:7997, "get-Dict-view _ k_meta_version"). L22's greenness
   -- came from the PAIR (the view half was never tested alone; testing an untested half-form under a
   -- three-run-ungrounded model is how a second burn gets bought), and the pair forces the one shape
   -- choice `info ≡ Dict <rows>` that grounds the `v1_files_of` walk the goal's spine runs through
@@ -7329,7 +7329,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- s3 (xr, pc, hr + transfer instance): sum arm, (specs/Lib.antt:681, "sum_files fs = sum_go fs zero")
   -- and (specs/Lib.antt:932, "ceil_total fs ps = ceil_div"), with pc; has_root arm vs hr, (specs/Lib.antt:1207,
   -- "cond (some (spec_root f)) true"). FINAL composes s1, s2, s3; eqb congruence is pool.
-  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:9391, "Class: `usize_bits`
+  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:9401, "Class: `usize_bits`
   -- non-computable (Ask 4)"), code-side record statement, its rounds notes follow it verbatim.
   let s1 : length bs / HASH_LEN ≡ n_hashes info =
     grind (gb, nb, md, n_hashes, get_bytes, some) in
@@ -7952,25 +7952,34 @@ validate-returns-clause-shape known m eq =
            m.files ≡ true =
     grind only (eq, nn, known.in-Some-files_of.is, known.files_of-files.ensures.value)
   in
-  grind (eq, known, nof, kn, nm, gb, kp, nn, tr, known.at-cast-meta, known.in-Some-files_of.field-0, known.if-not-acceptable,
+  -- L37za (ruling; fork verdict = model IMPOSSIBLE): the model's `has_root (file_metas_of m.files)` = `true` is dead.
+  -- `ok` above + the v1 table answer (specs/Lib.antt:421-429, "cond (some (get info k_length) && some (get info k_files)) None")
+  -- builds every row through `v1_entry`, which carries no root (specs/Lib.antt:384-392, "Some (path_bytes (Value-list-view cs) , len , None)"),
+  -- and the transfer already in this list (proofs/Lib.antt:7966-7967, "m.files zero xfer") copies `false` onto `file_metas_of m.files`.
+  -- Pruned under `only`: bare `known` (every field it carried is named below), `known.if-not-acceptable` and
+  -- `known.acceptable.ensures.value` (both consumed by `ok`'s closed let), `known.in-Some.is` (`nof` pins the name read).
+  -- Added instances: `get-lookup` at `k_length`/`k_files` (the two gates quoted above), `known.ranges-value-field-0` (the get-Dict pair's premise), `known.ranges-ps` (the piece-length bounds), `ok`, `xfer`.
+  grind only (eq, ok, xfer, nof, kn, nm, gb, kp, nn, tr, known.at-cast-meta, known.in-Some-files_of.field-0,
     all_files-of-acceptable-table known.args.info.now known.args.whole.now ok,
         all_files-file_metas_of-of-xfer (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
       m.files xfer (all_files-of-acceptable-table known.args.info.now known.args.whole.now ok),
     files_meta_eqb-sum-and-has_root (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
       m.files zero xfer,
--- L37y2 (ruling): slot-4 bs : List N per signature 7265; dict_bytes is the K_NAME read (src/lib.rt:1566, "let Some(name) = dict_bytes(info, K_NAME) else {"); L37y census: no in-scope List N pieces term; slot 4 now _ per shut-call license, file precedent (proofs/Lib.antt:7987-7988, "get-Dict-view _ k_meta_version, get-Dict-back _ k_meta_version,") -- checker shut-call clause "compared by its arguments, which is cheap and lets _ be solved".
+-- L37y2 (ruling): slot-4 bs : List N per signature 7265; dict_bytes is the K_NAME read (src/lib.rt:1566, "let Some(name) = dict_bytes(info, K_NAME) else {"); L37y census: no in-scope List N pieces term; slot 4 now _ per shut-call license, file precedent (proofs/Lib.antt:7997-7998, "get-Dict-view _ k_meta_version, get-Dict-back _ k_meta_version,") -- checker shut-call clause "compared by its arguments, which is cheap and lets _ be solved".
     acceptable-v1-arm-count known.args.info.now known.args.whole.now m _
       known.in-Some-piece_length.field-0,
-    known.in-Some.is, known.in-Some-files_of.is, known.in-Some-piece_length.is,
+    known.in-Some-files_of.is, known.in-Some-piece_length.is,
     known.dict_bytes-name.ensures.value, known.dict_bytes.ensures.value,
     known.dict_bytes-2.ensures.value, known.as_slice.ensures.value,
-    known.acceptable.ensures.value, known.private_flag.ensures.value, known.tree_root.ensures.value,
+    known.private_flag.ensures.value, known.tree_root.ensures.value,
     known.webseeds.ensures.value, known.files_of-files.ensures.value,
     known.piece_length-ps.ensures.value,
+    known.ranges-ps,
     get-lookup known.args.info.now k_name, get-lookup known.args.info.now k_pieces,
     get-lookup known.args.info.now k_piece_length, get-lookup known.args.info.now k_private,
     get-lookup known.args.info.now k_file_tree, get-lookup known.args.whole.now k_announce,
     get-lookup known.args.whole.now k_url_list,
+    get-lookup known.args.info.now k_length, get-lookup known.args.info.now k_files,
   -- L22 (controller ruling, one lever, names at this call): the three `get` terms the refusal did
   -- not look into -- `get known.args.info.now k_name`, `k_file_tree`, `k_meta_version`
   -- (`tm-dev-L21.log`, caret `:7223:3`) -- go through the RIGHT-shape family, not `get-lookup`:
@@ -7984,6 +7993,7 @@ validate-returns-clause-shape known m eq =
   -- both instantiated at `k ≡ k_meta_version`; the hypothesis each needs to match at all is
   -- `known.args.info.now ≡ Dict <rows>`, nameable at `known.ranges-value-field-0` per this row's
   -- own note, (proofs/Lib.antt:7526, "that record is the info dictionary's own `field-0`").
+    known.ranges-value-field-0,
     get-Dict-view _ k_meta_version,
     get-Dict-back _ k_meta_version,
     opt_bytes_eqb-name_of known.args.info.now,
