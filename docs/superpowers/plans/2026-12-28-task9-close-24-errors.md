@@ -1617,3 +1617,14 @@ block in the same file proving the same goals), and an over-supplied premise is 
 argument can be present-but-wrong-sort, invisible to every gate until the refusal prints the sorts. Device 54
 is seven-for-seven, and this was its first kill of a budget wall: when a tactic "stopped at its own limit",
 the reachable-hypothesis count is a function of the BINDERS around the goal, so change the binders.
+
+**Self-test any new scanner against the bytes that actually burned you before trusting it — and note that a
+column check is blind to prose at column 0 when no bracket is open.** L37u (torrent_meta): a comment line
+shipped at col 0 without `--`, the checker read it as a declaration head (`neither a signature nor a
+definition`), and the standing battery's col-1 continuation scan printed flags 0 — it only looks while a
+bracket is open. The fortification (whole-file bare-text-at-col-0 scan against a declaration-start regex)
+earned its keep only after a self-test: it had to catch all 4 known dead bytes from earlier burns and print 0
+false positives over the live file (first version flagged 17 legitimate `name binder =` bodies — read and
+fixed, not shipped). General rule: every gate you write gets verified against the archived failure bytes of
+its own class; a gate that misses a known burn is decoration. Companion ceiling rule: cite-gate unverified
+counts may not drift upward without disclosure — quote the new cite or say why it stays quoteless.
