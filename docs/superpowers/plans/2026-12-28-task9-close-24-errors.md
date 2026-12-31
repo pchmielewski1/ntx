@@ -1873,3 +1873,11 @@ steps-ceiling and distance-limit, and it prints NO model — a depth stop licens
 it explicitly says `no option changes that`: the `only` lever is spent at that wall; (2) verdict commits must
 LAND the bytes — `--allow-empty` verdict records left HEAD carrying never-parsed burn bytes while the pins held
 the truth; check `git show HEAD:<file> | md5sum` when the posture says "live = committed".
+
+**Read-only pricing over `specs/*.antt`/`proofs/*.antt` is PROOF WORK — it dispatches as `rattle-writer` with
+skills first, never as a general analyst.** Caught by the operator (2026-12-31): an option-4 pricing task was
+dispatched `general` without the `rattle`/`antt` skill mandate, yet its content was tactic assignment and
+lemma pricing — exactly the work the skills govern. The correct test is not build-vs-read but WHAT THE OUTPUT
+ASSERTS: if the report assigns tactics, prices lemmas, or quotes refusal vocabulary, it is proof work.
+(Readers of toolchain source outside the repo, like the ranges-facts generator recon, are the legitimate
+general-analyst territory.)
