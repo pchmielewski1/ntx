@@ -2711,6 +2711,28 @@ verify-loop-j-preserved known =
   -- instead come out of the list -- inert as `∀`, and cost as instances.
   let jl : known.j.result ≤ known.log2-steps.result =
     grind only (known.j.is, known.loop-j-test.is) in
+  -- RJ4 lever (i), the `omega` entry in the twins' accepted shape
+  -- (proofs/Lib.antt:760,
+--    "(omega (known.loop-j-test.is, known.loop-j.invariant, above)) in")
+  -- and
+  -- (proofs/Lib.antt:763,
+--    "(omega (known.loop-j-test.is, known.loop-j.invariant, above)),"):
+  -- typed-step shape at :751-760, named facts, named consumer below. The step lemma's
+  -- premise slot
+--  (proofs/Lib.antt:1290, "k < length proof →")
+  -- is the one ask this list carries only as a chain: the test
+--  (src/lib.rt:836, "while j < steps {")
+  -- is this frame's `known.loop-j-test.is`; the invariant's second conjunct
+--  (proofs/Invariants.antt:230, "× now.ix ≡ now.args.index / spec_pow2 now.j × now.j ≤ now.steps")
+  -- bounds `j` at loop entry; and the guard this branch took
+--  (src/lib.rt:824, "if proof.len() != steps {")
+  -- makes `known.if-len-steps.is` (cited below) the equation
+  -- `length known.args.proof.now ≡ steps`. omega reads the hypotheses in scope, so the
+  -- three named facts pay the bound outright instead of leaving `grind` to chain it
+  -- through them -- the arithmetic ask of conjuncts `.2`/`.3` this row had no `omega`
+  -- for while its push-loop twins paid the same class of bound with exactly this tactic.
+  let jlen : known.loop-j.j < length known.args.proof.now =
+    omega (known.loop-j-test.is, known.loop-j.invariant.2, known.if-len-steps.is) in
   grind only (
     jl,
     known.ix.is,
@@ -2780,7 +2802,6 @@ verify-loop-j-preserved known =
     fold_levels-zero known.pad_pow2-padded.result,
     halves-fold_levels known.j.result (pad_pow2 known.pad_pow2-padded.result),
     get_or-fold_levels-head known.j.result (pad_pow2 known.pad_pow2-padded.result),
-    known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.3,
     -- ruling RJ2 (device 9ecf06d): conjunct `.3` carried no citation while the row OPENS
     -- the name (`path_ok_first` sits on the `unfolding` line :2655) and the file's proved
     -- lemma about it was cited by nobody. The obligation is the invariant at the step's
@@ -2808,8 +2829,10 @@ verify-loop-j-preserved known =
     -- `path_ok_first-snoc` 4/5 entry -- same conclusion, same consumer, the step's own
     -- proof cites snoc at these very terms, so the partial is subsumed and under `only`
     -- an inert name is an error. Premise instance from `known.loop-j-test.is` and `jl`.
+    -- RJ4: the premise now has its own named fact (`jlen` above, the omega entry), so
+    -- this cite gives 5 of the 7 arguments; `h1`/`h2` stay with the listed records.
     path_ok_first-step known.loop-j.j (pad_pow2 known.pad_pow2-padded.result)
-      known.args.index known.args.proof.now,
+      known.args.index known.args.proof.now jlen,
     known.fold_level-padded.ensures.value,
     fold_levels-zero (pad_pow2 known.pad_pow2-padded.result),
     known.next_pow2.ensures.value,
@@ -2896,7 +2919,7 @@ verify-returns-then-not-hash_eq-clause-exact known =
 -- but `get_or-fold_levels-head` (proofs/Lib.antt:1076-1077, "get_or-fold_levels-head : (e : ℕ) → (ls : List (List ℕ)) → length ls ≡ pow2 e →     get_or (fold_levels e ls) zero zeros32 ≡ root_of ls")
 -- fires only at the LITERAL `log2 (length …)`, never at symbolic `j`, and the hash-shaped
 -- sibling's premise is the stored-vs-computed wall this file froze for `D`. The link, once,
--- over variables, in the shape of the row's own `je` (proofs/Lib.antt:2994, "known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now))"):
+-- over variables, in the shape of the row's own `je` (proofs/Lib.antt:3017, "known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now))"):
 -- the slot side is a loop-output term and nothing else -- no check, no `hash_eq`, so not
 -- a decided question wearing a lemma's clothes. Ground test on its own variables: drop the
 -- fuel equation and four slots with `j = 0` break it; drop the index bound and the walk
@@ -2926,13 +2949,13 @@ top-of-padding-is-path leaves j index hj hn hi =
 -- never split (the SL carrier cut and the VE give-less cut both measured dead
 -- inside the row's context; this is the third axis, fewer KINDS in reach). The
 -- donor above proves the first equation,
--- (proofs/Lib.antt:2912, "get_or (fold_levels j (pad_pow2 leaves)) zero zeros32 ≡ path_at (pad_pow2 leaves) index"),
+-- (proofs/Lib.antt:2935, "get_or (fold_levels j (pad_pow2 leaves)) zero zeros32 ≡ path_at (pad_pow2 leaves) index"),
 -- and the fold-head lemma the second,
 -- (proofs/Lib.antt:1077, "get_or (fold_levels e ls) zero zeros32 ≡ root_of ls");
 -- the `hl` squeeze is copied verbatim from the donor's own proof step (:2861-2862),
 -- its two arithmetic lemmas file-declared at :334 and :1165 -- nothing imported, no
 -- `unfolding` line. Premises stay the donor's three spec-side propositions,
--- (proofs/Lib.antt:2911, "j ≡ log2 (length (pad_pow2 leaves)) → 1 ≤ length leaves → index < length leaves →");
+-- (proofs/Lib.antt:2934, "j ≡ log2 (length (pad_pow2 leaves)) → 1 ≤ length leaves → index < length leaves →");
 -- the row supplies them: `je` and the passed guards, as the donor's comment records.
 hash_eq-path_at-root_of-padding : (leaves : List (List ℕ)) (j index : ℕ) (root : List ℕ) →
   j ≡ log2 (length (pad_pow2 leaves)) → 1 ≤ length leaves → index < length leaves →
@@ -3002,7 +3025,7 @@ verify-returns-clause-exact known =
   -- is answer-dependent, so the instance left the list: under `only` a name that
   -- never fires is an error (the block's own RK-era words, deleted with it). The
   -- testable cut is the row's provable congruence: `top-of-padding-is-path`
-  -- (proofs/Lib.antt:2912, "get_or (fold_levels j (pad_pow2 leaves)) zero zeros32 ≡ path_at (pad_pow2 leaves) index")
+  -- (proofs/Lib.antt:2935, "get_or (fold_levels j (pad_pow2 leaves)) zero zeros32 ≡ path_at (pad_pow2 leaves) index")
   -- turns `path_at` into `get_or (fold_levels …)`, the fold-head lemma (listed since
   -- MF) into `root_of`, `hp2` discharges that lemma's bare premise, `ha`/`hp4` chain
   -- to the answer: (verdict1.log:746, "⟦result ≡ specs.hash_eq a.now b.now⟧ where a = as_slice-5.result, b = { now = args.root.now; }, result = hash_eq-2.result; };")
@@ -3058,7 +3081,7 @@ verify-returns-clause-exact known =
   -- sentence asks. Drop table, one entry: `known.hash_eq-2.ensures.value` removed --
   -- its conclusion, (verdict1.log:746, "result ≡ specs.hash_eq a.now b.now") at
   -- `a = as_slice-5.result, b = { now = args.root.now }`, is the same unordered
-  -- equation as the listed carrier `ha`, (proofs/Lib.antt:3017, "ha : hash_eq known.as_slice-5.result.now known.args.root.now ≡ known.hash_eq-2.result")
+  -- equation as the listed carrier `ha`, (proofs/Lib.antt:3040, "ha : hash_eq known.as_slice-5.result.now known.args.root.now ≡ known.hash_eq-2.result")
   -- and grind reads `≡` unoriented: the contract reaches the call only through
   -- `ha`'s closed type. Duty audit: the 31 survivors pass no rule branch -- every
   -- entry compared byte by byte against all five carrier statements (the names
@@ -3241,7 +3264,7 @@ verify-returns-clause-sound known =
         get_or-fold_levels-head (log2 (length (pad_pow2 known.args.leaves.now)))
           (pad_pow2 known.args.leaves.now),
         -- ruling 30 (QJ): carrier family's third member, listed like our `he` lists `pw`.
-        -- `hp` = (proofs/Lib.antt:2989, "let pw : pad_pow2 known.pad_pow2-padded.result ≡ pad_pow2 known.args.leaves.now =") -- statement and the seven-entry
+        -- `hp` = (proofs/Lib.antt:3012, "let pw : pad_pow2 known.pad_pow2-padded.result ≡ pad_pow2 known.args.leaves.now =") -- statement and the seven-entry
         -- grind executed-proved in our row; the goal reaches the fold via `at-top` and
         -- (proofs/Invariants.antt:229, "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)"),
         -- so its left side wants `pad_pow2 known.pad_pow2-padded.result` -- no other entry here
@@ -3255,8 +3278,8 @@ verify-returns-clause-sound known =
         -- `hjx` is cited inside the call, never listed, and (proofs/Invariants.antt:230, "now.j ≤ now.steps")
         -- lives inside `hjx`'s typed grind -- so the slots the existing instances
         -- elaborate keep byte-identical MF pool; my three slots are handed arguments.
-        -- Slot one (proofs/Lib.antt:2911, "j ≡ log2 (length (pad_pow2 leaves))") is carried verbatim by `hjx`,
-        -- whose statement is (proofs/Lib.antt:2994, "known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now))") -- the executed `je` shape.
+        -- Slot one (proofs/Lib.antt:2934, "j ≡ log2 (length (pad_pow2 leaves))") is carried verbatim by `hjx`,
+        -- whose statement is (proofs/Lib.antt:3017, "known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now))") -- the executed `je` shape.
         -- Slots two and three ("1 ≤ length leaves", "index < length leaves") come from the passed guards' own
         -- facts, the exact-type carriers our row's build closed them from.
         top-of-padding-is-path known.args.leaves.now known.loop-j.j known.args.index hjx
