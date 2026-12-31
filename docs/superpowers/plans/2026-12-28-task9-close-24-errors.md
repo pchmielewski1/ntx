@@ -1680,3 +1680,16 @@ promise `found 0` until every dependency in every chain has genuinely elaborated
 discipline (one comment line to force re-elaboration) is how you tell cache from fact in 36s; (3) for every
 "proved" declaration, audit what it CITES and whether those citations ever elaborated while a dependency was
 refusing — silent behind a refusal is the one silence that means nothing.
+
+**Occurrence-count the citation in the NAMED row before pricing a lever there — controller rulings drift on
+names and coordinates exactly as writer memory does.** RJ (merkle): the pricing ruling merged two rows
+(inventory R3 = the splits-wall row `verify_piece_layer-returns-clause-exact`, which holds the
+`verify_piece_ok-branch-true` 4/7 citation already measured dead at XA3; inventory R4 = `verify-loop-j-preserved`
+:2654, where grep counts that citation ZERO and the citation's conclusion shares no term with the row's
+obligation). The writer's ground work falsified the ruling's premise by term-vocabulary + occurrence counts in
+reads only — zero builds, zero file touch, ledger 35, strike unspent. Note the two readings that were BOTH
+ruled out: re-spending the lever at the row that already contains it re-prints a known verdict; at the named
+row there is no slot to upgrade. When refusals are steps-class (12800000) vs splits-class, they demand different
+remedies — read the refusal's first sentence before importing any lever text. Corollary of `9ecf06d` made
+operational: a row that UNFOLDS a name while proved lemmas about that name sit cited-by-nobody is the
+full-application target; verify the unfolded names against the row's own unfolding line bytes.
