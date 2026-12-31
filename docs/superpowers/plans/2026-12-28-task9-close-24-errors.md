@@ -1584,3 +1584,14 @@ while its citation fails. This is the tail variant of the render trap (leading w
 the session's third same-class self-inflicted burn (torrent_meta's L37p carried an orphan ` in` via a
 move-out): run a let/in keyword-balance scan over every insertion region pre-launch — `let_check` cannot see
 this class because it does not parse `in` position.
+
+**Explicit lemma arguments must be sort-audited against their declared binders pre-launch — a name-resolved
+argument of the wrong sort is invisible to every gate.** WF2 (merkle build 35R): instance supplier listed
+`le-next_pow2 known.args.leaves.now` where the pub says `(n : ℕ) → n ≤ next_pow2 n` — a present argument for
+the wrong binder (`List (ListOf ℕ)` into a `ℕ` slot); `needs_check` name-resolves, never sorts. The class is
+the sibling of the sliced-donor-line device (builds assembled from sliced bytes that were never checked):
+run a mechanical binder-type audit over every explicit argument the build introduces — grep the declaration's
+own line, compare the argument's sort, paste the table (arg → binder type → expected sort) before launch.
+Zero-build; both WF/WF2 burns were classes an assert could have caught. Positive datum from the same build:
+the declaration-out STATEMENT elaborated clean at its own binders (record-free confirmed) — instance
+arguments, not the design, were the failure.
