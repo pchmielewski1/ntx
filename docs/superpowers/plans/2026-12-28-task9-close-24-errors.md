@@ -1765,3 +1765,16 @@ entry the CHECKER itself says to either apply with arguments or take out. That i
 when the checker names the entry and prints the remedy, following it is not off-map self-selection. Also: an
 inert-check that names everyone-except your new citation is consumption proven (the `9ecf06d` semantics cutting
 both ways), and a real-valued model with no unknowns is a weak hypothesis, not a refutation.
+
+**Price the DEPTH of a move-out before writing it: a true statement the call cannot consume is not a lever.**
+L37zc (torrent_meta, design-stop, zero builds): the M2 twin was drafted sound (arm hypothesis carried; both
+caveat arms pinned to clause bytes; second sub-case found — a non-empty `piece layers` row makes `has_root`
+follow by plain folds with no walk at all, only the empty-`piece layers` arm needs the tree walk) — but the
+honest cost is a FAMILY (rows_go-root-has_root + tree-ok-root-has_root bridge + twin, mirroring the file's
+seven-times-green device-43 shape), while the cheap variant would sit inert at the call because the
+empty-`piece layers` dict is reachable and its `_` slot unsolvable. Rejected with reason, listed for
+completeness. Rule: the checker's lemma-of-its-own dictation is executed at the depth the falsifier actually
+lives — one class, one build, zero-inert at the call is the acceptance test. Companion datum: `grind` reports
+only the FIRST failing ask — the if_v2 chain behind disjunct 2 (v2_piece_len, files_have_roots, root_is_single,
+hybrid_count) prices M2 as a class of >=2 lemmas; do not read a non-close as a dead lever when the ask moved
+deeper.
