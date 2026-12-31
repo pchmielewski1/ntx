@@ -1819,3 +1819,13 @@ frozen green file's `repr` showed 12/12 wrapped `unfolding` continuations indent
 Companion rule: a scanner that reads only the first physical line of a statement checks nothing below line one —
 the unfolding-class gate now joins physical lines and self-tests on the archived burned bytes (its own class's
 burn, `4575f42`). Third confirmation of `Habits to drop`: bytes, never renderings.
+
+**Honor the ratchet even when a movement point appears: one moved term does not reopen a sealed lever when
+the checker's next ask cannot be typed from readable bytes.** RM5 (merkle): the instance dictation was followed
+and the named-instance line reprinted byte-identical — the only delta was the did-not-look-into list trading
+`length data.now` for `layer_L piece_len`. The next ask (the three ranges-facts WITH arguments) lives inside
+sandboxed generated records: no disk bytes spell the instance, so this is the `6df086d` hard stop — escalation
+territory, not burn territory. A park ruling therefore names its own override class: binder types recovered as
+READABLE BYTES from the toolchain source (precedent: library declarations were already read from
+`/home/user/Projects/rattle`), recovered by zero-build recon, with builds still controller-ruled one at a
+time. The writer reported the movement as datum FOR the ruling and fired no branch it was not given — correct.
