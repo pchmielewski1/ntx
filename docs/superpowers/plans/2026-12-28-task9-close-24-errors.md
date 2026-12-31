@@ -1628,3 +1628,14 @@ false positives over the live file (first version flagged 17 legitimate `name bi
 fixed, not shipped). General rule: every gate you write gets verified against the archived failure bytes of
 its own class; a gate that misses a known burn is decoration. Companion ceiling rule: cite-gate unverified
 counts may not drift upward without disclosure — quote the new cite or say why it stays quoteless.
+
+**The consumption table is the ROUTE MAP: where a proved declaration exists, a new proof's entry for that
+ground must be its FULL APPLICATION — re-expanding what the family already proved rebuilds the very wall the
+declaration killed.** L37v (torrent_meta): A/B/C proved with zero inert charges at pool sizes 15/1/2, all
+application-heavy and all cheap; D skipped citing A and re-expanded `acceptable`'s dispatch from scratch with
+21 mostly-definition entries — and refused with t1's wall reproduced in miniature: same depth-limit species,
+same no-model signature, same fourteen-word vocabulary zeros that are INFORMATIVE because a refusal printed
+(reached terms would have shown). Distinguish the two kinds of vocabulary zeros: on a PROVED build they are
+vacuous (proved decls are silent), on a REFUSAL build they map where the search died upstream. Corollary:
+before designing a proof, list which family declarations already prove pieces of it; the cheapest pool is the
+one whose entries are those declarations applied.
