@@ -105,6 +105,11 @@ TYPE_KINDS = (
     # read as an obligation, while the build stays red. The two classes share the "never reached proving"
     # property; only the fix site differs (contract line vs application arguments).
     r"^as printed, the two types differ only where one has `X`",
+    # Measured on ntx_merkle's `mk-dev-XA2.log`: a trailing comma inside a multi-line parenthesized argument
+    # silently converted a 5-argument APPLICATION into a TUPLE, and the checker tried to check that tuple
+    # against a premise's expected type. Same "never reached proving" property; the class is punctuation in
+    # assembled citation bytes, which is exactly what a battery check must catch, not a checker round-trip.
+    r"^a tuple is checked against `X`, which is not a `X` type",
 )
 
 
