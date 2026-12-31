@@ -1653,3 +1653,15 @@ class (must FAIL on `Lib.antt-XA2-built`, must PASS on `Lib.antt-WF3-built`) bef
 Companion strike lesson: when the proof side is green across burns (declaration proved, premises h1/h3
 accepted, h2 compared against the exact expected spell), the shelf is not about the proof — rule the pipeline,
 then re-authorize with the gate in place, once, with a hard shelf behind it.
+
+**No lever is dead until a working instrument has measured it once — and a gate earns its keep by turning an
+ambiguous build into a true verdict.** XA3 (merkle): two consecutive NOT-A-VERDICT burns (slot order, tuple
+comma) had never reached the `D` wall at all; the gated retry — the priced artifact minus one comma, behind a
+well-formedness scanner self-tested on the archived burns of its own class — delivered the wall's FIRST true
+measurement: the citation elaborated, h1/h2/h3 discharged, and the row's grind refused BYTE-IDENTICAL to WF3's
+splits wall, model-less, 8/8 blocks obligations, UNRECOGNIZED absent. So: the guard's conjunct-2 was the only
+carvable part (the declaration proved at own binders and stays a campaign asset), the splits live elsewhere in
+the row, and context-change is measured dead at `D` SPECIFICALLY — fixture posture, artifact `Lib.antt-XA3-built`
+priced for the lemma-out round. The shelf-then-rule-the-pipeline-then-one-gated-retry shape is vindicated: the
+shelf protects builds from the pipeline, the retry buys the measurement, and the hard shelf behind it stops the
+spend the moment the answer is in.
