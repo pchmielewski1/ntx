@@ -1548,3 +1548,15 @@ statement and of the proof list and assert each is bound by the HOST row's binde
 discipline that catches coordinates catches tokens too. Companion rule: a declared-but-never-cited carrier
 (dangling) is deleted under the subsumed-entry rule, not kept "for later" — a fuel carrier whose instance was
 written with the raw term is a comment with a type.
+
+**Give-less under `only` is dead at the model-less splits wall — and the reason is instructive: what you can
+prove subsumed was never the budget.** VE dropped exactly two entries that were duty-proved redundant (one
+reproduced by a listed carrier's closed type — grind reads `≡` unoriented; one byte-identical inside a listed
+carrier's proof), audited 67 survivors, and both wall refusals came back SAME under block-bytes comparison
+(caret-echo length is source display, not checker output). So the splits budget is not spent on redundant
+entries; the sole-supplier entries cannot be pruned without the refusal naming them back. The checker's
+"fewer hypotheses in reach" therefore means FEWER KINDS in reach — a context change (device 54: prove the part
+as a declaration with its own small binders), not list trimming. Do not spend a second build pruning after one
+duty-proved prune comes back unchanged. Companion habit, both writers independently hit it the same session:
+an indented replacement copied from a PREVIEW RENDER lands at column 0 — build replacement strings from the
+pinned file's own lines and assert the column before writing.
