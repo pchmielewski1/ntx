@@ -1829,3 +1829,15 @@ territory, not burn territory. A park ruling therefore names its own override cl
 READABLE BYTES from the toolchain source (precedent: library declarations were already read from
 `/home/user/Projects/rattle`), recovered by zero-build recon, with builds still controller-ruled one at a
 time. The writer reported the movement as datum FOR the ruling and fired no branch it was not given — correct.
+
+**Indentation is a byte property and so is block membership: measure the accepted file's `repr` before copying
+any shape, and self-test a pipeline against measurements of green bytes, never against a theory of the shape.**
+L37zc2 (torrent_meta): the second shape burn was the same root cause one level deeper — a `mutual` body at col 0
+is an EMPTY block, and continuations must be deeper than their head everywhere, including inside `mutual`; both
+beliefs came from a whitespace-stripped rendering and a self-test written against the author's own wrong theory.
+A gate certified bytes the checker rejected because the gate's test oracle was a theory, not measurements. Two
+companion rulings for the record: (1) `second-burn-shelves` binds CHECKER-MEASURED classes — a NOT-A-VERDICT
+parse burn measures nothing about the lever, and refusing a pure-indent repair that is byte-verified against the
+accepted template and gated on the exact burn class is economy becoming suicide; the ratchet instead binds the
+NEXT shape burn (family shelves, toolchain-side skeleton check becomes the precondition). (2) `rc` is quotable
+only from a bare `$?` immediately after the command — `$(basename $f)` on the same line clobbers it.
