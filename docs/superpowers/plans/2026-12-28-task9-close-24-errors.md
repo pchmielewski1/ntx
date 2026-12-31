@@ -1605,3 +1605,15 @@ charges ⇒ the instance was taken (an inert `only` entry is a refusal that name
 in a goal that still fails — which is exactly what the final citing build of a family does. Design consequence:
 when planning a family, the measurement build and the closing build are the same build; do not spend a build
 hoping a proved declaration will show its work.
+
+**At a budget wall there are three axes and the budget lives in the CONTEXT, not the fact set: pruning is
+dead, within-row lets persist, a file-level declaration at its own binders converts.** Measured on ONE wall
+(merkle `pad_pow2-idem`/`he`, splits-limit, model-less): VE pruned duty-proved subsumed entries — refusal
+unchanged; SL added typed-let carriers inside the row — each carrier closed, wall persisted; WF3 carved the
+unreachable part as a file-level declaration over `leaves j index root` (never the `known` record), proved it
+from two instantiated equations with `fold_levels` kept shut, and cited the instance — wall died, found 5→4.
+The declaration's premises are handed at the call site by grind terms over the bare record (license: a closed
+block in the same file proving the same goals), and an over-supplied premise is worse than useless — its
+argument can be present-but-wrong-sort, invisible to every gate until the refusal prints the sorts. Device 54
+is seven-for-seven, and this was its first kill of a budget wall: when a tactic "stopped at its own limit",
+the reachable-hypothesis count is a function of the BINDERS around the goal, so change the binders.
