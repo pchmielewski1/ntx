@@ -24,7 +24,7 @@ Branch `feat/rattle-rewrite`. Sibling plans: phase 2 `docs/superpowers/plans/202
 | 6 `ntx_hmac`, `ntx_hkdf`, `ntx_rng` | done, review clean after fix round 1 | `c03fe9b`, `5992a30` |
 | 7 `ntx_bencode` | done, review clean (0 Critical/Important, 2 Minor + 4 Nit) | `c622607` |
 | 8 `ntx_magnet` | done, review clean after fix round 1 (0 Critical/Important) | `705d701`, `5af9b22` |
-| 9 `ntx_torrent_meta` | in flight — the 24-error closing campaign is at 2 open rows; see `2026-12-28-task9-close-24-errors.md` for the build-by-build log | — |
+| 9 `ntx_torrent_meta` | in flight — Option A after restart; sole open row `validate-returns-clause-shape`; writer `ses_d335b9d66ffe9FqDkSxQGik962` diagnostic then at most one lever/build | — |
 | 10 `ntx_merkle` + `ntx_hash_msg` | in flight — 6 + 6 open obligations, both crates | — |
 | 11 `ntx_btmsg` | done — BEP 3 framing, the ten builders, the handshake gate | `5cf57bb`, `a3d246a` |
 | 12 `ntx_dht_wire` + `ntx_dht_rt` | in flight — the wire half has a crate and a vector table, neither committed | — |
@@ -414,6 +414,31 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
 - [ ] **Step 5: tests** — v1-only, v2-only, hybrid, `piece_length = 0`, `pieces` not a multiple of 20, empty name, path component `""`/`".."`/containing `/`, negative length, huge length × count overflow, padding file, `private` present/absent, unsorted dict keys (validation rejects, parsing does not).
 - [ ] **Step 6: sabotage** — accept `pieces` of length 21; allow `piece_length = 0`. Both must fail.
 - [ ] **Step 7: Commit** `feat(rattle): proved torrent metadata validation (BEP 3/27/47/52)`
+
+- **Status 2026-12-31 — OPEN, one proof row after Option A; writer resumed after restart.** Steps 1–3 have prior implementations and
+  proof assets, but the crate has no zero-error verdict. Uncommitted Option A gates `v2_file_tree_root`
+  on `meta_version == 2` in `src/lib.rt` and uses `v2_root_of` in `matches` (`specs/Lib.antt`).
+  Writer H follow-up `ses_d33be10e0ffeb1LzLNrGlAlslX` was cancelled; replacement
+  `ses_d3392a5fbffeDTIXiOioHIquiY` removed the already-deleted executable `tr`/`known.tree_root` references
+  and old `npn-*` block, then repaired five comment citation lines without changing definitions, contracts,
+  tactics, tools, or baseline. Current built bytes: proofs md5 `2da4edb7bbdea24be5271ff25495b084` =
+  `/tmp/opencode/ntx/tm-Lib.L37zf-built`; src md5 `2d3b02b4e30499d325007fc438e2b01e`; specs md5
+  `53e2a04e85d27f0ef82fbb62f8d23b74`.
+  Fresh build `/tmp/opencode/ntx/tm-dev-L37zf.log` ran both targets and ended `found 1 error` twice:
+  `validate-returns-clause-shape` at proofs/Lib.antt:7996:3 refuses at
+  `grind only`. First sentence: “prove a part of the goal as a lemma of its own, with fewer hypotheses in
+  reach — `grind` stopped at its own limit of distance from the text at which lemmas are taken, so the goal
+  may hold.” Model now asks `Path (List ℕ) x15 x16`; `known.after-match-meta_version.v2_root = Some x16`.
+  DIRECT gates: `gate_stats` 2 blocks, parse aborts 0, unresolved-name 0, type errors 0, poison none;
+  `rows.py --self-check` ok: 120 log lines, 2 blocks, 0 ownerless. No falsifier remains proved.
+  Citation gate passes: `636 cite(s), 0 bad, 301 unverified`, ratchet rc 0; no baseline write.
+  Read-only pricing `/tmp/opencode/ntx/task9-L37zf-pricing.md` found the visible residue at the v2-root
+  bridge but no certified generated field inventory. Controller `ses_d34e42184ffesk91Z2BxQi4UgX` resumed
+  regular implementation after restart and dispatched writer `ses_d335b9d66ffe9FqDkSxQGik962` with skills
+  rattle/antt/rattle-env first: one no-edit `.dev` diagnostic if needed, then at most one edit and one
+  verdict build. No closure claimed yet. Steps 4–7 remain open: exact generated goal/fields, one licensed
+  proof lever, fresh both-targets `found 0 errors`, gate/row self-checks, tests, vectors/cites, both
+  sabotage mutants, reviewed commit/push.
 
 ---
 
