@@ -1560,3 +1560,14 @@ as a declaration with its own small binders), not list trimming. Do not spend a 
 duty-proved prune comes back unchanged. Companion habit, both writers independently hit it the same session:
 an indented replacement copied from a PREVIEW RENDER lands at column 0 — build replacement strings from the
 pinned file's own lines and assert the column before writing.
+
+**Move-out tax: a moved-out let's local bindings become CLAUSE BINDERS, and under `only` the goal no longer
+sees them — inventory what the proof body READS and hand those in as named hypotheses/arguments at the same
+time you move.** L37p/q: t1 moved from a `let` (where `mv`/`dmv` were goal-bound and visible) to the
+declaration `t1-dispatch`; grind then correctly printed a model where `mv = 2` floats free against
+`meta_version_of info = Some 0` and the goal is false for a free `mv` — the same two-classes nemesis
+(`get info k_meta_version` vs `meta_version_of info`) that haunted seven builds, now with a named connector
+(`dmv`) that the move-out itself had orphaned from the `only` view. Symptom signature: same goal, same list,
+new refusal species (`ways to fit one lemma to the terms in sight` = lemma-fitting limit) + a model where a
+binder is unconnected to the structure it came from. The fix is the checker's own "list the hypothesis that
+the call needs" — the hypothesis from the declaration's own signature, not a new name from elsewhere.
