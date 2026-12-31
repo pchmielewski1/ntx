@@ -1704,3 +1704,14 @@ header comment recorded pre-WF3. Consumption proof came from the checker's own v
 absent). Two lessons: (1) `9ecf06d` is not a depth-wall device only — full applications buy search progress on
 budget walls too; (2) a detector's output is a claim — the writer's first model-probe printed True from matching
 the refusal's own bullet line; fix the probe (field-/∷/term-dump signatures) before trusting model readings.
+
+**A refusal that stays byte-identical DESPITE accepted, consumed changes is the honest zero — the report must
+say plainly that the wall did not move, and checker-clean hygiene then stays in the file because restoring buys
+nothing.** RJ4 (merkle): typed-let `omega` per the file's own accepted twins plus a premise-carrying full
+citation plus dedup — all consumed (`was not used so far` 0x), gates clean — produced ZERO refusal delta on the
+row that had moved under RJ2/RJ3. Two rules: (1) the wall-count question gets a plain per-build answer, and a
+row that spends three builds without falling hits an economy cap — it reopens on a cross-row asset or a ruling,
+not on lever inertia; (2) unpriced-by-verdict but checker-clean changes are KEPT — a restore that discards
+hygiene (dedup removes the double-prune hazard) for zero gain is ritual, not safety. Also: a ratchet that
+REFUSES its own build is a working ratchet — the writer caught the cite-remap defect at gate time, restored the
+fixture md5-verified, and repaired at zero Bazel cost.
