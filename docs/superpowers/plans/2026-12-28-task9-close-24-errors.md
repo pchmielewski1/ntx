@@ -1852,3 +1852,14 @@ census or a rendering over bytes. Companion ruling: the shelf ratchet binds what
 defect does not shelve an untested lever; the ratchet instead arms against the NEXT new self-inflicted class.
 And when the checker itself prints the lever ("name the hypotheses that the call needs after `only`"), that is
 licensed dictation — conditional, per `8259b85`, on occurrence-counting the goal before writing.
+
+**A checker's named-instance line is a report, not a demand — the toolchain source says so: "It is no advice:
+such a hypothesis is often idle."** Merkle recon: before pricing the seventh build, the generator's bytes
+recovered three facts that re-priced it outright — one named instance is provably VACUOUS (its carrier is `[]`,
+so the element proof `get_elem? [] i ≡ some x` is unprovable: citing it is a guaranteed inert entry), the
+applied form has ZERO precedent in every committed proof (all citations bare), and the shapes live in the
+compiler's generator, not the file. Ground rules earned: (1) an override-class ruling is confirmed by
+controller-read bytes at real lines, not by the report's word — relative paths get re-verified at their real
+prefixes; (2) vacuous instances are EXCLUDED WITH REASON under zero-inert, not cited to satisfy a report; (3)
+undecided-by-reading syntax questions get a decider invocation (print of the generated declarations) before any
+build spends on them.
