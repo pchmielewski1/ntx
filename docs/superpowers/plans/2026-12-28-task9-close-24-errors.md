@@ -1595,3 +1595,13 @@ own line, compare the argument's sort, paste the table (arg → binder type → 
 Zero-build; both WF/WF2 burns were classes an assert could have caught. Positive datum from the same build:
 the declaration-out STATEMENT elaborated clean at its own binders (record-free confirmed) — instance
 arguments, not the design, were the failure.
+
+**A proved declaration prints nothing — vocabulary-grounding tables are blind on proved builds; the zero that
+matters is the zero inside a REFUSAL.** L37t: B (bridge fully applied, 11 args) proved as the single entry of
+its `only` pool, and the grounding table came back 0/9 — vacuous, because logs carry bridge vocabulary only
+through refusals and models. Take-evidence under the `only`-doctrine is an INFERENCE: proved + zero inert
+charges ⇒ the instance was taken (an inert `only` entry is a refusal that names it). Refines device 2731712:
+"cited-but-never-taken" is measurable at failing goals only; to OBSERVE a lemma being taken, put the instance
+in a goal that still fails — which is exactly what the final citing build of a family does. Design consequence:
+when planning a family, the measurement build and the closing build are the same build; do not spend a build
+hoping a proved declaration will show its work.
