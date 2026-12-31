@@ -6570,6 +6570,383 @@ all_files-of-v2-body info whole name ps h =
           tree-files-all_files info (grind (h, p.1, tree_ok, tree_files_of))
             (grind (h, p.1, some, sum_files, nilp, cond))) ]
 
+
+-- ==== L37zc: the walk-roots bridge family (ruling OPTION 1, authorized after the zero-build
+-- DESIGN-STOP report) ============================================================================
+--
+-- WHAT IT IS FOR. The row's ask is `if_v2 m ≡ true` (`tm-dev-L37zb2.log`, caret 7999:3), and its
+-- disjunct 2 is `has_root (meta_files m) ≡ true` (specs/Lib.antt:1259). `files_of`'s v2 arm IS the
+-- walk (specs/Lib.antt:914, "cond (eqb mv 2) (tree_files_of FUEL info) (v1_files_of info name)"),
+-- and `spec_files` (:1144-1146) is the same elim these bridges conclude about, so the roots of an
+-- accepted torrent's rows are only ever where `walk` built them: `leaf_file` (specs/Lib.antt:598-605)
+-- puts `root_of props` in the row it emits, and `root_of` (:587-591) answers `None` at a zero length.
+-- WHY A POSITIVITY HYPOTHESIS AND NOT NONE. `has_root [] ≡ false` (:1206), and a zero-length row
+-- carries no root by `root_of`'s first clause while `root_shape` (:479-485) asks the 32-byte root
+-- only at `len ≢ zero`; so a tree of zero-length rows validates, answers `some (sum_files fs) ≡ true`
+-- (`sum_go [] acc = Some acc`, :676 -- that gate is NOT a positivity gate), passes `every_big`
+-- (:791-797, which skips every row with `ps ≥ spec_length`), and has `has_root ≡ false`. The gate
+-- that does force positivity is `hybrid_ok`'s `eqb n (np_files treefiles ps)` (:1022) with
+-- `n = length bs / HASH_LEN` and `nilp bs ≡ false` (:1032), reachable only through `v2_body`'s
+-- `cond (some (get info k_pieces)) (hybrid_half info name fs ps) true` (:1050) -- which is why
+-- `some (get_bytes info k_pieces) ≡ true` is a HYPOTHESIS of the twin and not a conclusion: with
+-- `pieces` absent that cond takes its `true` arm and nothing about roots is owed (falsifier: rows of
+-- zero length only, empty `piece layers` (`byte_rows [] = Some []`, :734; `entries_ok [] _ _ = true`,
+-- :769), `acceptable ≡ true` by the clauses just cited, `has_root ≡ false`).
+-- WHAT EACH MEMBER MIRRORS (byte-alignment, this file's elaboration law; its own record of why the
+-- facts stand at declaration variables rather than in a row's `let` is at 6474-6482, "device 43"):
+-- `np_files-app` / `np_files-ne-zero-app`        the append split of positivity, no division;
+-- `ceil_div-zero`                               the family's ONLY division step, forward direction,
+--                                               from `native.Nat`'s `div-zero` / `div-eq_of_lt`;
+-- `leaf_file-none-root`                          leaf step, all Bool-level: under `leaf_ok` the
+--                                               `root_shape` clause refuses a positive leaf whose
+--                                               `pieces root` is absent, so a `None` root forces zero
+--                                               length;
+-- `walk_child_zero-root-has_root`                `walk_child_zero-all_files` (5794-5812);
+-- `walk-root-has_root` / `rows_go-root-has_root` / `walk_child-root-has_root`
+--                                                the `-le` mutual block (5829-6044) with the path half
+--                                               DROPPED: `has_root` reads `spec_root` alone, so
+--                                               `all_components_ok`, `not (nilp prefix)`, the
+--                                               `nilp (clean_key k)` split and `walk_child-nilp-cons`
+--                                               have no part here, and `any_row`'s guard is not needed
+--                                               either -- an empty key costs a path, never a root;
+-- `tree-ok-root-has_root` / `tree-files-has_root`  6499-6514 and 6521-6555, including the
+--                                               `f := FUEL - 1` closed-numeral conversion (`FUEL =
+--                                               U64_MAX`, specs/Lib.antt:145-146, is what makes fuel
+--                                               induction impossible);
+-- `has_root-of-v2-body`                          `all_files-of-v2-body` (6561-6571);
+-- `acceptable-v2-arm-tree-roots`                 the dispatch `all_files-of-acceptable-table`
+--                                               (6958-6992), with the family's curried version tail
+--                                               inverted to `eqb mv 2 ≡ true` (7527 is its `false`
+--                                               twin) and CARRIED, not eliminated: a v2-arm version
+--                                               without the arm hypothesis is false (`v1_files_of`
+--                                               rows carry no root, specs/Lib.antt:384-392).
+-- CONSUMERS, zero-inert standard, one per member: `np_files-app` by `np_files-ne-zero-app`;
+-- `ceil_div-zero` and `leaf_file-none-root` by the leaf arms below; `walk_child_zero-root-has_root`
+-- by the two zero-fuel clauses; the trio by each other and by `tree-ok-root-has_root`; that by
+-- `tree-files-has_root`; that by `has_root-of-v2-body`; that by the twin; the twin by this row's
+-- `only` list, where the transport already in the list, `files_meta_eqb-sum-and-has_root`
+-- (7095-7098), copies its conclusion onto `has_root (file_metas_of m.files)` = `has_root (meta_files m)`
+-- (specs/Lib.antt:1203).
+np_files-app : (xs ys : List SpecFile) (ps : ℕ) →
+  np_files (xs ++ ys) ps ≡ np_files xs ps + np_files ys ps
+unfolding np_files
+np_files-app [] ys ps = omega
+np_files-app (f ∷ xs) ys ps = omega (np_files-app xs ys ps)
+
+np_files-ne-zero-app : (xs ys : List SpecFile) (ps : ℕ) →
+  np_files (xs ++ ys) ps ≢ zero → np_files xs ps ≢ zero ⊎ np_files ys ps ≢ zero
+unfolding np_files
+np_files-ne-zero-app xs ys ps h =
+  let da = Nat-decide (np_files xs ps) in
+  elim da
+  [ inl e ↦ inr (grind (h, e, np_files-app xs ys ps))
+  | inr p ↦ inl (grind (h, p.1, np_files-app xs ys ps)) ]
+
+ceil_div-zero : (ps : ℕ) → ceil_div zero ps ≡ zero
+unfolding ceil_div
+ceil_div-zero zero = grind (div-zero)
+ceil_div-zero (suc m) = grind (div-eq_of_lt)
+
+-- A leaf that validates and whose emitted row carries no root is a row of length zero. Everything
+-- here is a Bool test on `get`/`get_nat`/`get_bytes`: `root_of` (specs/Lib.antt:587-591) answers
+-- `None` either at `eqb len zero ≡ true` or when `get_bytes props k_pieces_root` is `None` or is not
+-- `ROOT_LEN` long, and `root_shape` (specs/Lib.antt:483-485), reached from `leaf_ok` through
+-- `props_ok_node` and `props_ok` (:492-507), refuses each of the last two at `len ≢ zero` -- it
+-- demands `get props k_pieces_root ≡ Some (Bytes bs)` with `eqb (length bs) ROOT_LEN ≡ true`. No
+-- division and no arithmetic appear, which is why the positivity step is carried by
+-- `ceil_div-zero` above instead of by an inverse here.
+leaf_file-none-root : (v : Value) (prefix : List (List ℕ)) (f : SpecFile) →
+  leaf_ok v ≡ true → leaf_file v prefix ≡ Some f → spec_root f ≡ None → spec_length f ≡ zero
+unfolding leaf_ok props_ok_node props_ok props_of first_empty_row only_empty_row root_shape root_of
+  length_ok root_ok leaf_file get get_rows get_nat get_bytes nilp some
+leaf_file-none-root v prefix f hl hf hr =
+  grind (hl, hf, hr, leaf_ok, props_ok_node, props_ok, props_of, first_empty_row, only_empty_row,
+    root_shape, root_of, length_ok, root_ok, leaf_file, get, get_rows, get_nat, get_bytes, nilp,
+    some, not, spec_root, spec_length, ROOT_LEN, k_length, k_pieces_root)
+
+-- `walk_child_zero-all_files`' shape (5794-5812), roots instead of paths: `has_empty_key` splits
+-- leaf from refused value, the leaf's row is the one `leaf_file` emitted, and its root is either
+-- `Some` (fold's `cond` takes `true`) or `None`, in which case the row is zero-length
+-- (`leaf_file-none-root`) so `np_files` of the one-row table is `ceil_div zero ps ≡ zero`
+-- (`ceil_div-zero`), which contradicts the positivity `h`.
+walk_child_zero-root-has_root : (v : Value) (prefix : List (List ℕ)) (ps : ℕ) →
+  child_ok_zero v ≡ true →
+  np_files (elim (walk_child_zero v prefix) [ None ↦ [] | Some fs ↦ fs ]) ps ≢ zero →
+  has_root (elim (walk_child_zero v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+unfolding walk_child_zero leaf_file has_empty_key child_ok_zero leaf_ok np_files ceil_div has_root
+  spec_root some
+walk_child_zero-root-has_root v prefix ps ht h =
+  let dh = Bool-decide (has_empty_key v) in
+  elim dh
+  [ inl eh ↦
+    let hl : leaf_ok v ≡ true = grind (ht, eh, child_ok_zero, leaf_ok) in
+    let d = Option-decide (leaf_file v prefix) in
+    elim d
+    [ inl e ↦ grind (h, e, eh, ht, walk_child_zero, leaf_file, np_files, has_root)
+    | inr p ↦
+      let dr = Option-decide (spec_root p.0) in
+      elim dr
+      [ inl er ↦
+        grind (h, p.1, eh, er, hl, ht, walk_child_zero, leaf_file, np_files, has_root,
+          leaf_file-none-root v prefix p.0 hl p.1 er, ceil_div-zero ps)
+      | inr q ↦ grind (h, p.1, eh, q.1, hl, ht, walk_child_zero, leaf_file, np_files, has_root) ] ]
+  | inr eh ↦ grind (h, eh, ht, walk_child_zero, has_empty_key, child_ok_zero, np_files, has_root) ]
+
+-- The `-le` mutual block (5829-6044) with the path half dropped, and the positivity hypothesis
+-- carried where `sum_go`'s overflow guard was: `rows_go`'s cons clause joins the row's answer with
+-- the rows after it by `rows_go_join (Some a) (Some b) = Some (a ++ b)` (specs/Lib.antt:634), so the
+-- split is `np_files-ne-zero-app` over that append and `has_root-app` (506-510) is the fold law that
+-- puts either half's answer in the join. `walk_child zero` IS `walk_child_zero` (:655), and
+-- `tree_child_ok zero` IS `child_ok_zero` (:546) -- the same shape-matched reading
+-- `walk_child-all_files-le`'s zero clause records at 6008-6015, including why `ht` says nothing
+-- until an emission is named. Induction is on the fuel `wf`, which is what `rows_go`'s two
+-- recursive calls decrease (specs/Lib.antt:644-645); the two `zero`-fuel clauses of `walk` and
+-- `walk_child` close on `dir_ok`'s and `tree_child_ok`'s own `cond (eqb vf zero) (nilp rows) true`
+-- conjunct (:541, :548), which at `vf = zero` forces `get_rows = []` and so an empty table, whose
+-- `np_files` is `zero` -- the contradiction with the positivity hypothesis, not a case split.
+mutual
+unfolding walk rows_go walk_child walk_child_zero rows_go_join tree_ok dir_ok every_row_ok
+tree_child_ok child_ok_zero leaf_ok leaf_file props_of first_empty_row props_ok props_ok_node
+root_shape root_of length_ok root_ok only_empty_row get get_rows get_nat get_bytes is_dict nilp
+some has_root spec_files spec_length spec_root np_files ceil_div key_ok clean_key drop_empty
+has_empty_key the
+walk-root-has_root : (wf vf ps : ℕ) (v : Option Value) (prefix : List (List ℕ)) →
+  wf ≤ vf →
+  elim v [ None ↦ true | Some w ↦ is_dict w && dir_ok vf w ] ≡ true →
+  np_files (elim (walk wf v prefix) [ None ↦ [] | Some fs ↦ fs ]) ps ≢ zero →
+  has_root (elim (walk wf v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+walk-root-has_root zero vf ps v prefix hle ht h =
+  grind (h, ht, hle, walk, rows_go, np_files, has_root, cond, the)
+walk-root-has_root (suc wf) zero ps v prefix hle ht h =
+  grind (h, ht, hle, walk, rows_go, rows_go_join, tree_ok, dir_ok, is_dict, every_child_ok,
+    every_row_ok, tree_child_ok, child_ok_zero, nilp, get_rows, np_files, has_root, cond, the)
+walk-root-has_root (suc wf) (suc vf) ps v prefix hle ht h =
+  let dv = Option-decide v in
+  elim dv
+  [ inl e ↦ grind (h, e, walk, np_files, has_root, cond, the)
+  | inr p ↦
+    let di = Bool-decide (is_dict p.0) in
+    elim di
+    [ inl e ↦
+      grind (h, p.1, ht, e, hle, walk, rows_go, rows_go_join, tree_ok, dir_ok, every_child_ok,
+        every_row_ok, tree_child_ok, nilp, is_dict, get_rows, np_files, has_root, cond, the,
+        rows_go-root-has_root wf vf ps (get_rows p.0) prefix (omega hle)
+          (grind (ht, e, dir_ok, every_child_ok-then-every_row_ok vf (get_rows p.0)))
+          (grind (h, walk, rows_go, rows_go_join, tree_ok, dir_ok, is_dict, np_files, cond, the)))
+    | inr e ↦ grind (h, p.1, e, walk, is_dict, np_files, has_root, cond, the) ] ]
+
+rows_go-root-has_root : (wf vf ps : ℕ) (rows : List (List ℕ × Value)) (prefix : List (List ℕ)) →
+  wf ≤ vf → every_row_ok vf rows ≡ true →
+  np_files (elim (rows_go wf rows prefix) [ None ↦ [] | Some fs ↦ fs ]) ps ≢ zero →
+  has_root (elim (rows_go wf rows prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+rows_go-root-has_root zero vf ps [] prefix hle ht h =
+  grind (h, ht, rows_go, np_files, has_root, cond, the)
+rows_go-root-has_root (suc wf) vf ps [] prefix hle ht h =
+  grind (h, ht, rows_go, np_files, has_root, cond, the)
+rows_go-root-has_root zero vf ps ((k , v) ∷ rest) prefix hle ht h =
+  let tl = elim (rows_go zero rest prefix) as (λ x. List SpecFile) [ None ↦ [] | Some fs ↦ fs ] in
+  let d1 = Option-decide (walk_child_zero v (clean_key k ∷ prefix)) in
+  elim d1
+  [ inl e1 ↦ grind (h, e1, ht, walk_child_zero, rows_go, rows_go_join, np_files, has_root, cond, the)
+  | inr p ↦
+    let d2 = Option-decide (rows_go zero rest prefix) in
+    elim d2
+    [ inl e2 ↦ grind (h, p.1, e2, ht, walk_child_zero, rows_go, rows_go_join, np_files, has_root,
+        cond, the)
+    | inr q ↦
+      let hk : has_empty_key v ≡ true =
+        grind (p.1, walk_child_zero, leaf_file, has_empty_key, cond, the) in
+      let hc : child_ok_zero v ≡ true =
+        grind (hk, every_row_ok-cons-head vf k v rest ht, tree_child_ok, child_ok_zero, leaf_ok,
+          has_empty_key, cond, the) in
+      let hpos : np_files (p.0 ++ tl) ps ≢ zero =
+        grind (h, p.1, q.1, walk_child_zero, rows_go, rows_go_join, np_files, cond, the) in
+      elim (np_files-ne-zero-app p.0 tl ps hpos)
+      [ inl epos ↦
+        grind (h, p.1, q.1, epos, hc, ht, walk_child_zero, leaf_file, rows_go, rows_go_join,
+          has_root, has_root-app p.0 tl, np_files-app p.0 tl ps, cond, the,
+          walk_child_zero-root-has_root v (clean_key k ∷ prefix) ps hc
+            (grind (epos, p.1, walk_child_zero, rows_go, rows_go_join, np_files, cond, the)))
+      | inr etl ↦
+        grind (h, p.1, q.1, etl, ht, walk_child_zero, leaf_file, rows_go, rows_go_join, has_root,
+          has_root-app p.0 tl, np_files-app p.0 tl ps, cond, the,
+          rows_go-root-has_root zero vf ps rest prefix (omega hle)
+            (every_row_ok-cons-tail vf k v rest ht)
+            (grind (etl, q.1, rows_go, rows_go_join, np_files, cond, the))) ] ] ]
+rows_go-root-has_root (suc wf) vf ps ((k , v) ∷ rest) prefix hle ht h =
+  let tl = elim (rows_go (suc wf) rest prefix) as (λ x. List SpecFile) [ None ↦ [] | Some fs ↦ fs ] in
+  let d1 = Option-decide (walk_child wf v (clean_key k ∷ prefix)) in
+  elim d1
+  [ inl e1 ↦ grind (h, e1, ht, walk_child, rows_go, rows_go_join, np_files, has_root, cond, the)
+  | inr p ↦
+    let d2 = Option-decide (rows_go (suc wf) rest prefix) in
+    elim d2
+    [ inl e2 ↦ grind (h, p.1, e2, ht, walk_child, rows_go, rows_go_join, np_files, has_root, cond, the)
+    | inr q ↦
+      let hpos : np_files (p.0 ++ tl) ps ≢ zero =
+        grind (h, p.1, q.1, walk_child, rows_go, rows_go_join, np_files, cond, the) in
+      elim (np_files-ne-zero-app p.0 tl ps hpos)
+      [ inl epos ↦
+        grind (h, p.1, q.1, epos, ht, walk_child, walk_child_zero, leaf_file, rows_go, rows_go_join,
+          has_root, has_root-app p.0 tl, np_files-app p.0 tl ps, cond, the,
+          walk_child-root-has_root wf (suc vf) ps v (clean_key k ∷ prefix) (omega hle)
+            (every_row_ok-cons-head (suc vf) k v rest ht)
+            (grind (epos, p.1, walk_child, rows_go, rows_go_join, np_files, cond, the)))
+      | inr etl ↦
+        grind (h, p.1, q.1, etl, ht, walk_child, walk_child_zero, leaf_file, rows_go, rows_go_join,
+          has_root, has_root-app p.0 tl, np_files-app p.0 tl ps, cond, the,
+          rows_go-root-has_root (suc wf) vf ps rest prefix hle
+            (every_row_ok-cons-tail (suc vf) k v rest ht)
+            (grind (etl, q.1, rows_go, rows_go_join, np_files, cond, the))) ] ] ]
+
+walk_child-root-has_root : (wf vf ps : ℕ) (v : Value) (prefix : List (List ℕ)) →
+  wf ≤ vf → tree_child_ok vf v ≡ true →
+  np_files (elim (walk_child wf v prefix) [ None ↦ [] | Some fs ↦ fs ]) ps ≢ zero →
+  has_root (elim (walk_child wf v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+walk_child-root-has_root zero vf ps v prefix hle ht h =
+  let d = Option-decide (walk_child zero v prefix) in
+  elim d
+  [ inl e ↦ grind (h, e, ht, walk_child, walk_child_zero, np_files, has_root, cond, the)
+  | inr p ↦
+    let hk : has_empty_key v ≡ true =
+      grind (p.1, walk_child, walk_child_zero, leaf_file, has_empty_key, cond, the) in
+    let hc : child_ok_zero v ≡ true =
+      grind (hk, ht, tree_child_ok, child_ok_zero, leaf_ok, has_empty_key, cond, the) in
+    grind (h, p.1, hk, hc, ht, walk_child, walk_child_zero, child_ok_zero, tree_child_ok,
+      has_empty_key, leaf_ok, leaf_file, np_files, has_root, cond, the,
+      walk_child_zero-root-has_root v prefix ps hc
+        (grind (h, p.1, walk_child, walk_child_zero, np_files, cond, the))) ]
+walk_child-root-has_root (suc wf) zero ps v prefix hle ht h =
+  grind (h, ht, hle, walk, walk_child, walk_child_zero, rows_go, rows_go_join, tree_child_ok,
+    child_ok_zero, has_empty_key, leaf_ok, leaf_file, dir_ok, is_dict, every_child_ok, get_rows,
+    nilp, np_files, has_root, cond, the)
+walk_child-root-has_root (suc wf) (suc vf) ps v prefix hle ht h =
+  let dh = Bool-decide (has_empty_key v) in
+  elim dh
+  [ inl eh ↦
+    let hl : leaf_ok v ≡ true = grind (ht, eh, tree_child_ok, leaf_ok, cond, the) in
+    let d = Option-decide (leaf_file v prefix) in
+    elim d
+    [ inl e ↦ grind (h, e, eh, hl, ht, leaf_file, walk_child, np_files, has_root, cond, the)
+    | inr p ↦
+      let dr = Option-decide (spec_root p.0) in
+      elim dr
+      [ inl er ↦
+        grind (h, p.1, eh, er, hl, ht, leaf_file, walk_child, np_files, has_root, cond, the,
+          leaf_file-none-root v prefix p.0 hl p.1 er, ceil_div-zero ps)
+      | inr q ↦ grind (h, p.1, eh, q.1, hl, ht, leaf_file, walk_child, np_files, has_root, cond, the) ] ]
+  | inr eh ↦
+    let di = Bool-decide (is_dict v) in
+    elim di
+    [ inl ei ↦
+      grind (h, eh, ei, ht, hle, walk, walk_child, tree_child_ok, dir_ok, is_dict, np_files,
+        has_root, cond, the,
+        walk-root-has_root wf vf ps (Some v) prefix (omega hle)
+          (grind (ht, eh, ei, tree_child_ok, dir_ok, is_dict, cond, the))
+          (grind (h, walk_child, walk, cond, the)))
+    | inr ei ↦
+      grind (h, eh, ei, ht, walk_child, is_dict, tree_child_ok, dir_ok, np_files, has_root,
+        cond, the) ] ]
+
+-- The root arm, one sentence at a time, exactly as `tree-ok-root-all_files` (6499-6514) does it:
+-- `tree-ok-root-files_eq` (6466-6472, already proved) puts the table the caller holds and the table
+-- `rows_go` builds in one class, `tree-ok-root-every_child_ok` plus
+-- `every_child_ok-then-every_row_ok` (5565-5567) hand the row validation, and `ap has_root hs` is
+-- the congruence under `has_root` AS AN ATOM -- no clause of `has_root` is opened here, which is what
+-- makes the line cheap, for the reason 6483-6491 records about `all_files`. No `any_row` hypothesis:
+-- the guard that family needs for paths has no effect on roots.
+tree-ok-root-has_root : (f : ℕ) (info t : Value) (ps : ℕ) →
+  tree_ok (suc f) info ≡ true → get info k_file_tree ≡ Some t →
+  np_files (elim (tree_files_of (suc f) info) [ None ↦ [] | Some fs ↦ fs ]) ps ≢ zero →
+  has_root (elim (tree_files_of (suc f) info) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+tree-ok-root-has_root f info t ps ok hp h =
+  let hs : elim (tree_files_of (suc f) info) [ None ↦ [] | Some fs ↦ fs ]
+      ≡ elim (rows_go f (get_rows t) []) [ None ↦ [] | Some fs ↦ fs ] =
+    tree-ok-root-files_eq f info t ok hp in
+  let hnp : np_files (elim (rows_go f (get_rows t) []) [ None ↦ [] | Some fs ↦ fs ]) ps ≢ zero =
+    grind (h, hs, np_files) in
+  ap has_root hs
+    ∙ rows_go-root-has_root f f ps (get_rows t) [] omega
+        (every_child_ok-then-every_row_ok f (get_rows t)
+          (tree-ok-root-every_child_ok f info t ok hp))
+        hnp
+
+-- The same at the fuel `files_of` and `acceptable` both use, `tree-files-all_files`'s shape
+-- (6521-6555) including the closed-numeral conversion: the arm IS `tree-ok-root-has_root` at
+-- `f := FUEL - 1`, and `FUEL ≡ suc (FUEL - 1)` is computation the checker performs by itself.
+tree-files-has_root : (info : Value) (ps : ℕ) → tree_ok FUEL info ≡ true →
+  np_files (elim (tree_files_of FUEL info) [ None ↦ [] | Some fs ↦ fs ]) ps ≢ zero →
+  has_root (elim (tree_files_of FUEL info) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+unfolding tree_ok tree_files_of walk FUEL get
+tree-files-has_root info ps ok h =
+  let d = Option-decide (get info k_file_tree) in
+  elim d
+  [ inl e ↦ grind (ok, e, tree_ok, tree_files_of, the)
+  | inr p ↦ tree-ok-root-has_root (FUEL - 1) info p.0 ps ok p.1 h ]
+
+-- `all_files-of-v2-body` (6561-6571) with roots, and with the one gate that family never had to read:
+-- `hybrid_ok`'s middle conjunct (specs/Lib.antt:1022, "cond (eqb n (np_files treefiles ps))") is the
+-- positivity, and `hybrid_half`'s `nilp bs ≡ false` (:1032) with `eqb (length bs % HASH_LEN) zero ≡
+-- true` (:1033) is what makes `length bs / HASH_LEN` nonzero -- a short non-empty `bs` fails the
+-- modulo test, so a passing one is at least `HASH_LEN` long. `pp` is what lets `hybrid_half` be
+-- reached at all: `v2_body` (:1050) hands `true` when `pieces` is absent.
+has_root-of-v2-body : (info whole : Value) (name : List ℕ) (ps : ℕ) →
+  v2_body info whole name ps ≡ true →
+  some (get_bytes info k_pieces) ≡ true →
+  has_root (spec_files (tree_files_of FUEL info)) ≡ true
+unfolding v2_body tree_files_of tree_ok spec_files some nilp layers_ok_whole hybrid_half hybrid_ok
+  np_files get_bytes get FUEL
+has_root-of-v2-body info whole name ps h pp =
+  let d = Option-decide (tree_files_of FUEL info) in
+  elim d
+  [ inl e ↦ grind (h, e, v2_body, tree_files_of)
+  | inr p ↦
+    let dg = Option-decide (get_bytes info k_pieces) in
+    elim dg
+    [ inl eg ↦ grind (pp, eg, some, get_bytes)
+    | inr pg ↦
+      let hnp : np_files p.0 ps ≢ zero =
+        grind (h, p.1, pg.1, v2_body, hybrid_half, hybrid_ok, nilp, some, cond, length, HASH_LEN,
+          div-eq_of_lt, mod-lt, ltb-eq-true_iff) in
+      tree-files-has_root info ps (grind (h, p.1, tree_ok, tree_files_of)) hnp ] ]
+
+-- THE TWIN, and the row's citation target: `all_files-of-acceptable-table`'s dispatch (6958-6992)
+-- read at the roots rather than the paths, at the family's own binders (no `known.*` binder -- the
+-- move-out tax recorded at `acceptable-v1-arm-count-pieces`, 7554-7572). Its conclusion is the
+-- transport's `xs`: `files_meta_eqb-sum-and-has_root` (7095-7098, cited in the row already at 8379)
+-- copies `has_root (spec_files (files_of …))` onto `has_root (file_metas_of m.files)`, and `meta_files
+-- m = file_metas_of m.files` (specs/Lib.antt:1203) is disjunct 2 of the ask's test (:1259).
+acceptable-v2-arm-tree-roots : (info whole : Value) (ps : ℕ) →
+  acceptable info whole ≡ true →
+  piece_length_of info ≡ Some ps →
+  some (get_bytes info k_pieces) ≡ true →
+  (mv : ℕ) → meta_version_of info ≡ Some mv → eqb mv 2 ≡ true →
+  has_root (spec_files (files_of info (name_or info))) ≡ true
+unfolding acceptable v2_body v1_body hybrid_half hybrid_ok np_files entries_ok row_ok layer_len_ok
+  big_count layers_ok_whole layers_present layer_pairs byte_rows every_big tree_files_of tree_ok
+  spec_files files_of has_root some get_bytes get nilp name_of name_or meta_version_of
+  piece_length_of is_dict FUEL
+acceptable-v2-arm-tree-roots info whole ps ok plc pp mv dmv et =
+  let di = Bool-decide (is_dict info) in
+  elim di
+  [ inl ed ↦ grind (ok, ed, acceptable, is_dict, cond)
+  | inr eid ↦
+    let dnm = Option-decide (name_of info) in
+    elim dnm
+    [ inl en ↦ grind (ok, eid, dmv, en, acceptable, is_dict, meta_version_of, name_of, cond)
+    | inr pn ↦
+      let dpl = Option-decide (piece_length_of info) in
+      elim dpl
+      [ inl epl ↦ grind (ok, eid, dmv, pn.1, epl, plc, acceptable, is_dict, meta_version_of,
+          name_of, piece_length_of, cond)
+      | inr pp2 ↦
+        let hv2 : v2_body info whole pn.0 ps ≡ true =
+          grind (ok, eid, dmv, pn.1, pp2.1, plc, et, pp, acceptable, is_dict, meta_version_of,
+            name_of, piece_length_of, v2_body, v1_body, cond) in
+        let hfs : files_of info (name_or info) ≡ tree_files_of FUEL info =
+          grind (dmv, et, files_of, meta_version_of, name_or) in
+        grind (hfs, ok, eid, dmv, pn.1, pp2.1, plc, et, files_of, name_or, spec_files, has_root,
+          has_root-of-v2-body info whole pn.0 ps hv2 pp) ] ] ]
 -- THE DISPATCH. Five cuts, one per read `acceptable` (specs/Lib.antt:1057-1083, "cond (is_dict info)") makes
 -- before it chooses a body:
 -- `is_dict`, `meta_version_of`, `name_of`, `piece_length_of`, and then the `eqb mv 2` that `files_of` also
@@ -6786,7 +7163,7 @@ acceptable-v1-arm-count-np-files-zero (f ∷ rest) ps hyp =
 -- eight hypotheses never becoming per-`props` facts; force grind cannot have is the walk, and only
 -- a declaration's proof term carries it (rattle's ruled sentence again, one level up). Ground test
 -- BEFORE writing, L34-STOP discipline: bridge hypotheses ok/dmv/d2/xr/hr with some row
--- spec_length ≠ 0 -- UNSATISFIABLE, the L24 hand-chain note (proofs/Lib.antt:7267,
+-- spec_length ≠ 0 -- UNSATISFIABLE, the L24 hand-chain note (proofs/Lib.antt:7644,
 -- "UNSATISFIABLE -- root_shape") is the written datum: ok + d2 reach v2_body's Some fs
 -- (specs/Lib.antt:1044, "elim (tree_files_of FUEL info)") so tree_ok (specs/Lib.antt:669,
 -- "tree_files_of fuel info = cond (tree_ok fuel info) (walk fuel (get info k_file_tree) []) None")
@@ -6801,7 +7178,7 @@ acceptable-v1-arm-count-np-files-zero (f ∷ rest) ps hyp =
 -- Deviations, disclosed: binder is FIVE hypotheses not eight -- gb/nb/md/plc/pc/ps carry no duty in
 -- row-zero (they close the comparison at t1, not the walk); `ok` re-taken whole because the walk
 -- begins at v2_body, which acceptable's elims bind INTERNALLY (name, ps are not nameable rows --
--- L24 note (proofs/Lib.antt:7253, "NOT the bridge that")); per-row rootlessness arrives transported by the
+-- L24 note (proofs/Lib.antt:7630, "NOT the bridge that")); per-row rootlessness arrives transported by the
 -- proved inversion, never enumerated. The walk segments mirror the proved agreement mutual
 -- (proofs/Lib.antt:1654, "every_child_ok fuel rows ≡ true → some (rows_go fuel rows prefix) ≡ true")
 -- arm by arm; index decomposition over ++ uses (proofs/Lib.antt:13, "at_back, at_bound, at_front")
@@ -7024,7 +7401,7 @@ acceptable-v1-arm-count-bridge info whole m mv ok dmv d2 xr hr =
 -- (proofs/Lib.antt:145, "pub get-lookup : (v : Value) (k : List ℕ) → get v k ≡ lookup (entries_of v) k")
 -- rewrites, supplies no value). tables_agree stays off-list: hybrid_ok's gate case-splits free and
 -- its alignment internals name nothing t1 needs. The walk names enter licensed by the L24
--- hand-chain note (proofs/Lib.antt:7267, "UNSATISFIABLE -- root_shape") -- each owns exactly one
+-- hand-chain note (proofs/Lib.antt:7644, "UNSATISFIABLE -- root_shape") -- each owns exactly one
 -- refutation step, quoted clause by clause above. L37r: dmv joins list -- refusal tm-dev-L37q "list the hypothesis that the call needs"; dmv : meta_version_of info ≡ Some mv own signature binder, move-out left it clause-hypothesis, absent list, no let above carries it.
 -- L37s design-pass A (v2-arm entry, first of A/B/C/D, cited NOBODY yet):
 -- consequence ok + contrary routes S1057-1083 dispatch into the v2 arm; every
@@ -7067,7 +7444,7 @@ acceptable-v1-arm-count-bridge-instance info whole m mv ok dmv d2 xr hr r i e =
 
 -- L37u design-pass C (R2 fold, third of A/B/C/D; cited NOBODY yet):
 -- conclusion np_files treefiles ps ≡ zero over treefiles = tree_files_of FUEL
--- info, family table's statement re-sliced exact: R2 (proofs/Lib.antt:6764,
+-- info, family table's statement re-sliced exact: R2 (proofs/Lib.antt:7141,
 -- "np_files rows ps ≡ zero") takes ONLY the membership-spec_length hypothesis,
 -- no ps-side hyp -- md/nb NOT needed (family-table entry corrected per ruling's
 -- "or re-sliced exact form"). Rows-zero payload supplied by B's proved
@@ -7190,7 +7567,7 @@ acceptable-v1-arm-count-t1-dispatch info whole m bs ps ok plc pc gb xr hr nb md 
 -- ((a + b - 1) / b)") accepts a pieces-less dictionary at `ps = zero` with the count equation still
 -- satisfied, and the row owes that bound anyway as the first conjunct (specs/Lib.antt:1272,
 -- "((leb 1 m.piece_length && leb m.piece_length MAX_PIECE) ≡ true)"). The dispatch is carried as a
--- hypothesis in the file accepted shape, the `mv` tail (proofs/Lib.antt:7151,
+-- hypothesis in the file accepted shape, the `mv` tail (proofs/Lib.antt:7528,
 -- "meta_version_of info ≡ Some mv → eqb mv 2 ≡ false"), because this lemma is v1-arm-only by ruling:
 -- the `mv = 2` world belongs to the M2 twin, priced as the next lever, not bundled here.
 acceptable-v1-arm-count-pieces : (info whole : Value) (ps : ℕ) →
@@ -7281,7 +7658,7 @@ acceptable-v1-arm-count-v1-equation info whole m bs ps ok plc pc gb xr hr nb md 
 -- contain NO row comparing `m.piece_length` against spec-side ℕ (grep of `u32`/`cast` outside comments:
 -- empty), so no in-lemma cast derivation has precedent; the nameable route it is -- the literal
 -- `piece_length: ps as u32` (src/lib.rt:1581, "piece_length: ps as u32,") sits in the `let meta` binding and its frame is
--- `known.at-cast-meta`, which the row already cites (proofs/Lib.antt:7906, "together are what the free `m` was missing"), and `piece_length_of`'s cond (specs/Lib.antt:829,
+-- `known.at-cast-meta`, which the row already cites (proofs/Lib.antt:8283, "together are what the free `m` was missing"), and `piece_length_of`'s cond (specs/Lib.antt:829,
 -- "cond (ltb zero ps && leb ps MAX_PIECE) (Some ps) None") with MAX_PIECE (specs/Lib.antt:123, "MAX_PIECE = 67108864") is
 -- far under 2^32, so `plc` and `pc` are readable there together. `ps` is a parameter so the row
 -- instantiates it at `known.in-Some-piece_length.field-0` and the conclusion keeps the arm's verbatim
@@ -7305,8 +7682,8 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (the MISSING-FACT fork). The elim walk over `info`'s keys needs the bounded family the row's own
   -- `:7318` list carries, mirrored -- same keys, same shape -- instantiated here at the lemma's own
   -- `info`/`whole`, since `known.args.*.now` has no meaning at variables. Row's `get-lookup` family:
-  -- (proofs/Lib.antt:8016-8018, "get-lookup known.args.info.now k_piece_length") and the L22 pair
-  -- (proofs/Lib.antt:8034, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
+  -- (proofs/Lib.antt:8393-8395, "get-lookup known.args.info.now k_piece_length") and the L22 pair
+  -- (proofs/Lib.antt:8411, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
   -- condition (L25; superseded for the `get-Dict` pair at these two keys by L27 at the list -- the bare
   -- claim stands: no `get-lookup` here names a term the row's list does not already carry an instance of -- in
   -- particular NO `get-lookup … k_length` / `… k_files` (absent from the row's list, though
@@ -7319,7 +7696,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (specs/Lib.antt:421-422, "cond (some (get info k_length) && some (get info k_files)) None") is the
   -- gate `v1_files_of` answers through, and (specs/Lib.antt:423, "elim (get_nat info k_length)") is the
   -- `k_length` read -- file's precedent for THAT shape, same value type, is green: the row's own
-  -- `get-lookup … k_piece_length` (proofs/Lib.antt:8016, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
+  -- `get-lookup … k_piece_length` (proofs/Lib.antt:8393, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
   -- and (proofs/Lib.antt:1437, "get-lookup known.args.info.now k_length") is a green `let` at this key.
   -- `k_files`: (specs/Lib.antt:428-429, "elim (get info k_files)") is the read, VList-valued, same shape
   -- as the row's green (proofs/Lib.antt:1438, "get-lookup known.args.info.now k_files") -- direct `get`
@@ -7330,7 +7707,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- L27 (controller ruling, one lever, this list only): the PAIR form at the two ungrounded keys --
   -- `get-Dict-view _ k_length`, `get-Dict-back _ k_length`, `get-Dict-view _ k_files`,
   -- `get-Dict-back _ k_files` -- each pair pinned at its literal key exactly as L22 pinned the green
-  -- pair at k_meta_version, (proofs/Lib.antt:8034, "get-Dict-view _ k_meta_version"). L22's greenness
+  -- pair at k_meta_version, (proofs/Lib.antt:8411, "get-Dict-view _ k_meta_version"). L22's greenness
   -- came from the PAIR (the view half was never tested alone; testing an untested half-form under a
   -- three-run-ungrounded model is how a second burn gets bought), and the pair forces the one shape
   -- choice `info ≡ Dict <rows>` that grounds the `v1_files_of` walk the goal's spine runs through
@@ -7366,7 +7743,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- s3 (xr, pc, hr + transfer instance): sum arm, (specs/Lib.antt:681, "sum_files fs = sum_go fs zero")
   -- and (specs/Lib.antt:932, "ceil_total fs ps = ceil_div"), with pc; has_root arm vs hr, (specs/Lib.antt:1207,
   -- "cond (some (spec_root f)) true"). FINAL composes s1, s2, s3; eqb congruence is pool.
-  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:9449, "Class: `usize_bits`
+  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:9845, "Class: `usize_bits`
   -- non-computable (Ask 4)"), code-side record statement, its rounds notes follow it verbatim.
   let s1 : length bs / HASH_LEN ≡ n_hashes info =
     grind (gb, nb, md, n_hashes, get_bytes, some) in
@@ -7992,7 +8369,7 @@ validate-returns-clause-shape known m eq =
   -- L37za (ruling; fork verdict = model IMPOSSIBLE): the model's `has_root (file_metas_of m.files)` = `true` is dead.
   -- `ok` above + the v1 table answer (specs/Lib.antt:421-429, "cond (some (get info k_length) && some (get info k_files)) None")
   -- builds every row through `v1_entry`, which carries no root (specs/Lib.antt:384-392, "Some (path_bytes (Value-list-view cs) , len , None)"),
-  -- and the transfer already in this list (proofs/Lib.antt:8003-8004, "m.files zero xfer") copies `false` onto `file_metas_of m.files`.
+  -- and the transfer already in this list (proofs/Lib.antt:8380-8381, "m.files zero xfer") copies `false` onto `file_metas_of m.files`.
   -- Pruned under `only`: bare `known` (every field it carried is named below), `known.if-not-acceptable` and
   -- `known.acceptable.ensures.value` (both consumed by `ok`'s closed let), `known.in-Some.is` (`nof` pins the name read).
   -- Added instances: `get-lookup` at `k_length`/`k_files` (the two gates quoted above), `known.ranges-value-field-0` (the get-Dict pair's premise), `known.ranges-ps` (the piece-length bounds), `ok`, `xfer`.
@@ -8002,7 +8379,7 @@ validate-returns-clause-shape known m eq =
       m.files xfer (all_files-of-acceptable-table known.args.info.now known.args.whole.now ok),
     files_meta_eqb-sum-and-has_root (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
       m.files zero xfer,
--- L37y2 (ruling): slot-4 bs : List N per signature 7265; dict_bytes is the K_NAME read (src/lib.rt:1566, "let Some(name) = dict_bytes(info, K_NAME) else {"); L37y census: no in-scope List N pieces term; slot 4 now _ per shut-call license, file precedent (proofs/Lib.antt:8034-8035, "get-Dict-view _ k_meta_version, get-Dict-back _ k_meta_version,") -- checker shut-call clause "compared by its arguments, which is cheap and lets _ be solved".
+-- L37y2 (ruling): slot-4 bs : List N per signature 7666; dict_bytes is the K_NAME read (src/lib.rt:1566, "let Some(name) = dict_bytes(info, K_NAME) else {"); L37y census: no in-scope List N pieces term; slot 4 now _ per shut-call license, file precedent (proofs/Lib.antt:8411-8412, "get-Dict-view _ k_meta_version, get-Dict-back _ k_meta_version,") -- checker shut-call clause "compared by its arguments, which is cheap and lets _ be solved".
     acceptable-v1-arm-count known.args.info.now known.args.whole.now m _
       known.in-Some-piece_length.field-0,
     known.in-Some-files_of.is, known.in-Some-piece_length.is,
@@ -8029,7 +8406,7 @@ validate-returns-clause-shape known m eq =
   -- (proofs/Lib.antt:240-241, "get (Dict (Value-Dict-pair-list-back rows)) k ≡ lookup rows k")
   -- both instantiated at `k ≡ k_meta_version`; the hypothesis each needs to match at all is
   -- `known.args.info.now ≡ Dict <rows>`, nameable at `known.ranges-value-field-0` per this row's
-  -- own note, (proofs/Lib.antt:7563, "that record is the info dictionary's own `field-0`").
+  -- own note, (proofs/Lib.antt:7940, "that record is the info dictionary's own `field-0`").
     known.ranges-value-field-0,
     get-Dict-view _ k_meta_version,
     get-Dict-back _ k_meta_version,
@@ -8040,11 +8417,30 @@ validate-returns-clause-shape known m eq =
   -- side follows through the shape claim sixth conjunct (specs/Lib.antt:1159,
   -- "× pieces_field info ≡ m.v1_pieces") together with (specs/Lib.antt:1089,
   -- "pieces_field info = get_bytes info k_pieces"), both of which this grind owes either way. Binders
-  -- the row cannot name are `_` slots, the closed L37y2 slot-4 shape (proofs/Lib.antt:8006,
+  -- the row cannot name are `_` slots, the closed L37y2 slot-4 shape (proofs/Lib.antt:8383,
   -- "acceptable-v1-arm-count known.args.info.now known.args.whole.now m _"), so no list entry is
   -- consumed by this citation.
   acceptable-v1-arm-count-pieces known.args.info.now known.args.whole.now _ _ _ _ _ _,
     opt_bytes_eqb-name_of known.args.info.now,
+-- L37zc (ruling OPTION 1): the walk-roots bridge family, cited FULLY APPLIED, one lever.
+-- CONSUMER: the ask `if_v2 m ≡ true`, `valid_meta` conjunct 5, whose test is
+-- (specs/Lib.antt:1259) "cond (not (some m.v1_pieces) || has_root (meta_files m) || not
+-- (opt_none m.v2_file_tree_root))"; this entry reaches DISJUNCT 2, `has_root (meta_files m)
+-- ≡ true`. Named path: the conclusion below is the second component of
+-- `files_meta_eqb-sum-and-has_root (spec_files (files_of …)) m.files zero xfer`, already in
+-- this list (proofs/Lib.antt:7096-7099, "(sum_go xs acc ≡ sum_go (file_metas_of fs) acc)
+-- × (has_root xs ≡ has_root (file_metas_of fs))"), and `meta_files m = file_metas_of m.files`
+-- (specs/Lib.antt:1203). Arity nine, off the signature at proofs/Lib.antt:6919-6924: `info
+-- whole ps`, then `acceptable info whole ≡ true`, `piece_length_of info ≡ Some ps`, `some
+-- (get_bytes info k_pieces) ≡ true`, then the carried v2 dispatch `(mv : ℕ) → meta_version_of
+-- info ≡ Some mv → eqb mv 2 ≡ true`. Unnamable slots stay `_`, the closed L37y2 shape
+-- (proofs/Lib.antt:8383). The M1 entry above (8422) is byte-frozen: the twins are siblings,
+-- not replacements -- M1 carries `eqb mv 2 ≡ false`, this one `≡ true`. DISCLOSED HAZARD
+-- (found after the ruling, before the build): the `some (get_bytes info k_pieces) ≡ true`
+-- slot's only other supplier in this list is M1's instance, whose hypotheses want the OPPOSITE
+-- dispatch; if the ask survives with that slot unfilled, this entry is inert and the measured
+-- verdict, not this note, is what says so.
+  acceptable-v2-arm-tree-roots known.args.info.now known.args.whole.now _ _ _ _ _ _,
   -- PROBE 2 (controller, one variable, `tm-dev-EI.log`): the verdict family FLIPPED under the
   -- `EI` unfolding set -- `b58` said “did not look into … the goal fails” (REFUTED) and `b59` says
   -- “`grind` stopped at its own limit of instances of lemmas, so the goal may hold” -- while the ask
