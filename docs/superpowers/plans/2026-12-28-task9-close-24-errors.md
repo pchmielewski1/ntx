@@ -1917,3 +1917,20 @@ defining guards DIRECT, never the report's word; (3) the falsifier gets a checke
 `refl` decider rows) before any contract/implementation ruling — [INFERRED]-by-clause-walk is not [PQ]; (4)
 an "already proved" asset in the WRONG ARM (mv≡2 hypothesis pinned at 7036-7049) is not an asset for the
 mv≠2 arm — arm hypotheses are part of the fact.
+
+**A ground falsifier certified by REFL ROWS is [PQ] -- and `refl` on ground terms needs no row, no only-list,
+no license beyond the fixtures it copies.** L37zd (H, single licensed build, verdict `found 1` = the row only,
+obligations 2 of 2, poison none, `self-check ok: 40 log lines, 2 blocks, 0 ownerless coordinates in both tools`,
+npn-names 0x in log = post-elaboration silence): five `npn-*` declarations prove by `refl`/`cc` that
+`acceptable npn-info npn-whole = true`, field-wise `matches` to the pinned struct, `if_v2 npn-meta = false`
+(`v2_piece_len 16385`: `bit_and 16385 16384` nonzero), the OTHER FOUR valid_meta conjuncts hold, and
+`valid_meta npn-meta -> bot`. `validate D = Some M` is NOT A TERM of the proof language (`crate.code` no
+module; `crate.src.validate` is a `Syntax.Function` -- both refusals oracle-quoted) -- the honest replacement is
+field-wise `matches` + the function's green `ensures` contrapositive (src/lib.rt:1559), labelled [INFERRED]
+on proved mirrors. Controller DIRECT before accepting: live md5 == pin == bytes built; HEAD-prefix byte-equality
+(True, +7483B append-only); frozen fixtures 2816/2827 and frozen row 7497/7522 byte-identical; npn-block cites
+nobody outside and nobody cites it. CAMPAIGN STATE: torrent_meta's last row is FALSE not hard -- escalation
+memo written (2026-12-31-torrent-meta-escalation-memo.md), operator ruling A/B/C required (A gate
+v2_file_tree_root at src/lib.rt:1583 on meta_version = C-faithful, recommended; B narrow if_v2 disjunct 3
+citing the BEP 52 sentence; C split ensures per arm). Zero-gate battery BLOCKED on the ruling; refusal is now
+the crate's honest certificate.

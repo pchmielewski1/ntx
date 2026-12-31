@@ -9625,3 +9625,108 @@ align_ok-loop-i-preserved known =
   rw (known.i.is)
     (grind (known, known.loop-i.invariant, known.off.is, known.entry_length-2.ensures.value,
       st, lt))
+
+
+-- ---- the falsifier of the `if_v2 m ≡ true` ask of `validate-returns-clause-shape` ----------------
+--
+-- That row has to answer `specs.matches info.now whole.now m × specs.valid_meta m` for the struct
+-- `validate` answers with (src/lib.rt:1557, "specs.matches info.now whole.now m × specs.valid_meta m"),
+-- and the fifth conjunct of `valid_meta` demands the dispatch predicate answer `true` of it
+-- (specs/Lib.antt:1276, "× (if_v2 m ≡ true)"). The five rows below give a torrent for which that
+-- conjunct is `false` of the only struct the code can answer with. So the ask is not merely unproved,
+-- it is false: no proof of that row exists for this input, and the `ensures shape` clause it comes from
+-- cannot be satisfied here. What the crate does about that -- `valid_meta`, the `ensures shape` clause,
+-- or the version dispatch -- is a decision for the contract's owner, not a lemma.
+--
+-- The torrent is BEP 3's single-file shape, `name` `mv0` and `length` 16385, whose `piece length` is
+-- 16385 -- NOT a power of two -- and which carries, beside `length`, a BEP 52 file tree with one file
+-- and its 32-byte pieces root. Three facts make it a falsifier:
+--
+--   * the dispatch is by `meta version` alone, which is absent here: an absent key is version 0
+--     (specs/Lib.antt:877, "[ None ↦ Some zero"), so `acceptable` (specs/Lib.antt:1081, "(v1_body info ps))")
+--     and `files_of` (specs/Lib.antt:914, "| Some mv ↦ cond (eqb mv 2) (tree_files_of FUEL info) (v1_files_of info name) ]")
+--     both take the v1 arm. The v1 arm asks nothing of the piece length that `piece_length_of` did not
+--     already ask (specs/Lib.antt:829, "| Some ps ↦ cond (ltb zero ps && leb ps MAX_PIECE) (Some ps) None ]"):
+--     `v1_body` reads the hash count and the byte total and nothing else
+--     (specs/Lib.antt:944, "cond (eqb (n_hashes info) (ceil_total fs ps))"), and the code's `piece_length`
+--     refuses only `0` and above `MAX_PIECE` (src/lib.rt:1314, "ensures { result ≡ specs.piece_length_of info.now }").
+--     So `acceptable` says `true` -- `npn-acceptable`, by `refl` -- and the struct's `piece_length` is
+--     16385;
+--   * `tree_root` reads the tree whatever the version
+--     (src/lib.rt:802, "ensures { specs.opt_eqb (specs.tree_root_of info.now) result ≡ true }"), and the
+--     tree has exactly one file, which has a root, so `tree_root_of` answers that root
+--     (specs/Lib.antt:1099, "cond (eqb (length fs) 1) (elim fs [ [] ↦ None | f ∷ _ ↦ spec_root f ]) None ]") and the struct's `v2_file_tree_root` is a `Some`. That alone makes `if_v2`'s
+--     guard true (specs/Lib.antt:1259, "cond (not (some m.v1_pieces) || has_root (meta_files m) || not (opt_none m.v2_file_tree_root))"),
+--     because `opt_none` of a `Some` is `false`;
+--   * with the guard true, `if_v2` asks `v2_piece_len` of the piece length
+--     (specs/Lib.antt:892, "v2_piece_len ps = leb MIN_PIECE ps && pow2 ps"), and 16385 fails `pow2`
+--     (specs/Lib.antt:885, "pow2 ps = cond (ltb zero ps) (eqb (bit_and ps (ps - 1)) zero) false"):
+--     `bit_and 16385 16384` is 16384, so `eqb (bit_and 16385 16384) zero` is `false`. `npn-if-v2-false`
+--     is that answer, by `refl`.
+--
+-- The struct is not a degenerate one: `npn-valid-minus-if-v2` says the other four conjuncts of
+-- `valid_meta` hold of it, `if_v1` included -- `if_v1`'s guard fails on its third conjunct alone
+-- (specs/Lib.antt:1213, "cond (some m.v1_pieces && not (has_root (meta_files m)) && opt_none m.v2_file_tree_root)")
+-- and the cond then answers `true` -- so `if_v2` is the only conjunct that refuses, and `npn-not-valid`
+-- turns that into `valid_meta npn-meta → ⊥`.
+--
+-- Why `npn-matches` stands for "`npn-meta` is the struct this call answers with". `matches`
+-- (specs/Lib.antt:1151, "abbrev pub matches : Value → Value → TorrentMeta → Type 0") pins every one of
+-- the eight fields `TorrentMeta` has (src/lib.rt:35, "pub struct TorrentMeta {") to a spec reader, one conjunct each, and each of
+-- the code's readers is pinned to that same reader by its own proved `ensures`: `dict_bytes` to
+-- `get_bytes` (src/lib.rt:207, "ensures { result ≡ specs.get_bytes v.now key.now }"), `piece_length` to
+-- `piece_length_of`, `private_flag` to `private_of` (src/lib.rt:1332, "ensures { result ≡ specs.private_of info.now }"),
+-- `webseeds` to `webseeds_of` (src/lib.rt:1344, "ensures { result ≡ specs.webseeds_of whole.now }"), and
+-- `tree_root` to `tree_root_of`. `npn-matches` is therefore as close as proof space comes to
+-- `validate npn-info npn-whole ≡ Some npn-meta`, and it is the weaker claim: the code's `validate` is not
+-- an AnTT term at all, so the equality cannot be written. Measured: `from Rattle.ntx_torrent_meta.crate.code
+-- use validate` is refused `NoModule` (/tmp/opencode/ntx/tm-dev-oracle4.log) and the `validate` that
+-- `Rattle.ntx_torrent_meta.crate.src` does export has type `RattleLanguage.Syntax.Function` and takes no
+-- arguments (/tmp/opencode/ntx/tm-dev-oracle3.log). Nor is `npn-acceptable` itself a computation over the
+-- code: that the call answers `Some` at all is `validate`'s own `ensures none` read the other way
+-- (src/lib.rt:1559, "ensures none { result ≡ None → specs.acceptable info.now whole.now ≡ false }"), a
+-- contract fact, not a refl. What the five rows do give is ground: every one of them is `refl` or `cc` on
+-- literals, checked by `bash /tmp/opencode/ntx/tm-dev.sh --only validate` with the crate's own trial
+-- runner (/tmp/opencode/ntx/tm-dev-oracle7.log), whose only error is the `grind only (…)` stop of
+-- `validate-returns-clause-shape` itself -- the same single error the file gives without this block
+-- (/tmp/opencode/ntx/tm-dev-oracle-base.log).
+--
+abbrev pub npn-info : Value
+npn-info =
+  Dict (dict_of [ (k_file_tree , mv-tree) , (k_name , Bytes [ 0x6d, 0x76, 0x30 ])
+                , (k_piece_length , Int (pos 16385)) , (k_length , Int (pos 16385))
+                , (k_pieces , Bytes [ 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33 ]) ])
+
+abbrev pub npn-whole : Value
+npn-whole =
+  Dict (dict_of [ (k_piece_layers , Dict (dict_of [])) , ([ 0x69, 0x6e, 0x66, 0x6f ] , npn-info) ])
+
+abbrev pub npn-meta : TorrentMeta
+npn-meta = record
+  { name = [ 0x6d, 0x76, 0x30 ]
+  ; piece_length = 16385
+  ; v1_pieces = Some [ 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33 ]
+  ; v2_file_tree_root = Some [ 0xf5, 0x45, 0x3c, 0xd4, 0x01, 0xf0, 0x31, 0xc4, 0x41, 0x39, 0x82, 0x1a, 0x30, 0x5b, 0x79, 0x54, 0x7d, 0x1b, 0x31, 0x33, 0xd4, 0x9e, 0x19, 0x6d, 0xcc, 0xa3, 0x11, 0x00, 0xcd, 0xef, 0x03, 0x54 ]
+  ; files = [ record { path = [ [ 0x6d, 0x76, 0x30 ] ]; length = 16385; pieces_root = None } ]
+  ; private = false
+  ; announce = None
+  ; webseeds = [] }
+
+pub npn-acceptable : acceptable npn-info npn-whole ≡ true
+npn-acceptable = refl
+
+pub npn-matches : matches npn-info npn-whole npn-meta
+npn-matches = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub npn-if-v2-false : if_v2 npn-meta ≡ false
+npn-if-v2-false = refl
+
+pub npn-valid-minus-if-v2 :
+    (leb 1 npn-meta.piece_length && leb npn-meta.piece_length MAX_PIECE ≡ true)
+      × (not (nilp npn-meta.files) ≡ true)
+      × (all_files (meta_files npn-meta) ≡ true)
+      × (if_v1 npn-meta ≡ true)
+npn-valid-minus-if-v2 = (refl, refl, refl, refl)
+
+pub npn-not-valid : valid_meta npn-meta → ⊥
+npn-not-valid vm = cc (npn-if-v2-false, vm.4)
