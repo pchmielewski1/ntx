@@ -1757,3 +1757,11 @@ declaration PROVED (arbiter bytes), the falsifier MOVED (pin table, refutation-a
 retry earned its keep: the burn's scanner became the gate that cleared the repair, fired on the archived burn,
 and the same lever that burned delivered the verdict — burn, gate, retry, verdict is now the campaign's standard
 elaboration-defect cycle.
+
+**The refusal's own vocabulary distinguishes "stopped at limit" from "found no proof" — read which one you are
+looking at before calling anything a wall.** RM2 (merkle): the declaration-out killed the 12.8M-steps ceiling at
+R2 — the wall five lever classes had bounced off — and the row now stands where `only` found no proof with one
+entry the CHECKER itself says to either apply with arguments or take out. That instruction is a licensed lever:
+when the checker names the entry and prints the remedy, following it is not off-map self-selection. Also: an
+inert-check that names everyone-except your new citation is consumption proven (the `9ecf06d` semantics cutting
+both ways), and a real-valued model with no unknowns is a weak hypothesis, not a refutation.
