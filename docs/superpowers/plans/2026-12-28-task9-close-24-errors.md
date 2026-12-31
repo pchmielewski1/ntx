@@ -1799,3 +1799,15 @@ declaration-out at own binders on the named family, with the cap declared FINAL 
 park + all-levers-measured + escalation memo, no fifth build, no off-map self-selection. Distinguishing a dead
 lever from an unprinted one is the controller's job; the writer named the territory and selected nothing —
 correct on both counts.
+
+**A cap exception is earned only when the blocking demand has shrunk to a SINGULAR printed ask — progress under
+dictation, not cap-running.** RM4 (merkle): the proved-declaration class closed `layer_fits` outright (lemma +
+3 lets silent), leaving exactly one refused `let` — and the checker escalated its own head with the instance
+clause: it NAMED the three universally-quantified fact families whose instance the search took, printed the
+offending equation, and even the import to paste. That is dictation-grade material: the second (and final) cap
+exception is ruled for supplying those instances with arguments, with the ratchet written into the ruling — no
+close means permanent park + all-levers-measured + escalation memo, no sixth build. Two campaign notes: a
+model value beside contradictory components (`layer_L = 33` with `2^layer_L = 2`) is a grind-I-STOPPED atom —
+the equation is measured UNPROVED-FROM-LISTED-FACTS, not FALSE; and the failed-lets bucket mis-splitting again
+(caret verifiably inside a let's grind) keeps the chronicle rule: read the caret against live bytes before
+trusting any bucket.
