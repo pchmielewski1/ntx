@@ -1724,3 +1724,15 @@ elaborated, was consumed (`was not used so far` 0×), and printed a byte-identic
 both dead under `only`; imports 1/5. The honest-zero posture from `67aeeaa` applies again: consumed-clean
 changes stay, the wall-count answer is stated plainly, and the row keeps ONLY its map-named remaining levers —
 no lever inertia, no second shape picked at the table.
+
+**Names on an `unfolding` line are a licensable class, not a wish list — a library name there is an
+elaboration abort, and the checker prints the antt table's own sentence verbatim.** L37zb (torrent_meta): the
+M1 move-out declaration was accepted in every respect except its author speculatively added `cond` (imported
+from std.Bool — neither `unfoldable pub` nor `abbrev pub`) and `nilp` (specs-side `abbrev pub`, needs no
+naming) to the `unfolding` line; result = obligations 0 of 2, a brand-new refusal kind, and one self-inflicted
+poison edge from the citing row. Three rules: (1) author `unfolding` lines by byte-alignment to the file's
+accepted neighbor lines, never by listing every name the proof touches — the family reduces `cond` natively
+green without naming it; (2) the pipeline absorbs the class — the well-formedness scanner now checks every
+`unfolding` name against abbrev-pub/unfoldable-pub/file-local and always fires on library-imported names,
+self-tested on the archived burned line; (3) shelf-then-gated-retry again: one token-level repair, one build,
+no speculative second changes.
