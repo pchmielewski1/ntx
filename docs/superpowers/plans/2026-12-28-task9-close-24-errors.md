@@ -1746,3 +1746,14 @@ each row's field inventory from the specs bytes and self-tests on the archived b
 `known.*` path is licensed by the specs declaration for THAT row's variant plus a green use in the live file,
 never by a citation elsewhere in the file; (2) a NOT-A-VERDICT burn does not kill a lever (XA3 precedent) — the
 spelling repair rides as the same lever's second build, and only a second burn shelves the class.
+
+**A missing-fact fork that says "IMPOSSIBLE" is a work order, and the falsifier's migration is the payment
+receipt.** L37zb2 (torrent_meta): the fork round-2 table named M1 as the fact grind could not reach; the M1
+move-out declaration proved silently (poison none, post-elaboration silence, the call's `_` slots resolved) and
+the model MIGRATED — pieces presence granted, disjunct-1 killed exactly as designed, the refutation now parked
+in M2's roots/tree vocabulary the block has never reduced. Three readings kept separate and stated: the
+declaration PROVED (arbiter bytes), the falsifier MOVED (pin table, refutation-attempt not proof), and
+"I-STOPPED" unknowns (v2 vocabulary zero in the block's own lines licenses not-available-HERE only). The gated
+retry earned its keep: the burn's scanner became the gate that cleared the repair, fired on the archived burn,
+and the same lever that burned delivered the verdict — burn, gate, retry, verdict is now the campaign's standard
+elaboration-defect cycle.
