@@ -1841,3 +1841,14 @@ parse burn measures nothing about the lever, and refusing a pure-indent repair t
 accepted template and gated on the exact burn class is economy becoming suicide; the ratchet instead binds the
 NEXT shape burn (family shelves, toolchain-side skeleton check becomes the precondition). (2) `rc` is quotable
 only from a bare `$?` immediately after the command — `$(basename $f)` on the same line clobbers it.
+
+**A census hit outside your region is a collision signal, never noise — grep `^NAME\b` file-wide before a new
+name enters the file.** L37zc3 (torrent_meta): the family's first elaborating build died half on a duplicate
+declaration whose twin the writer's own census had printed and written off as a "pre-existing homonym" — the hits
+were that declaration's signature and body, and the poison reached pre-existing green code. Three self-inflicted
+classes in three builds (col-0 continuations, empty `mutual` block, duplicate name) share one root: trusting a
+census or a rendering over bytes. Companion ruling: the shelf ratchet binds what the CHECKER EXECUTED —
+`parse aborts 0` with tactics run and model printed is a verdict build, and a fixable self-inflicted scope
+defect does not shelve an untested lever; the ratchet instead arms against the NEXT new self-inflicted class.
+And when the checker itself prints the lever ("name the hypotheses that the call needs after `only`"), that is
+licensed dictation — conditional, per `8259b85`, on occurrence-counting the goal before writing.
