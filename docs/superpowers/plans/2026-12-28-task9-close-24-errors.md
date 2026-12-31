@@ -1778,3 +1778,14 @@ lives — one class, one build, zero-inert at the call is the acceptance test. C
 only the FIRST failing ask — the if_v2 chain behind disjunct 2 (v2_piece_len, files_have_roots, root_is_single,
 hybrid_count) prices M2 as a class of >=2 lemmas; do not read a non-close as a dead lever when the ask moved
 deeper.
+
+**A checker-printed remedy is conditional: "list it with the arguments" licenses the upgrade only while the
+conclusion still matches something in the goal.** RM3 (merkle, design-stop, zero builds): the wall-killing
+lemma had itself deleted the entry's firing site — `l_is_layer` makes grind match the stuck call argumentwise
+(`Definitions are shut`) instead of opening the spec to its `take`, and the failing conjunct (`layer_fits`) is
+take-free in every clause on its path (controller grep: the whole log holds four `take` tokens, all naming the
+entry itself). An applied-but-unmatched entry under `only` is inert = error, so the honest full application
+re-strands: the inert head was a RECEIPT, not a wall. Rule: before buying a build on a printed remedy, grep the
+goal bytes for the conclusion's pattern; when the occurrence is gone, the checker's own next branch (take it
+out of `only`) is the licensed move — and a stale comment about the removed entry gets made true in the same
+hunk, attributed as comment-class.
