@@ -1863,3 +1863,13 @@ controller-read bytes at real lines, not by the report's word — relative paths
 prefixes; (2) vacuous instances are EXCLUDED WITH REASON under zero-inert, not cited to satisfy a report; (3)
 undecided-by-reading syntax questions get a decider invocation (print of the generated declarations) before any
 build spends on them.
+
+**Each build peels one layer — `type errors 0` on build N is never evidence the statements are sound.**
+L37zc4 (torrent_meta): the duplicate declaration had ABORTED the whole mutual group in build 3, so the family
+body was never typechecked there; when the rename lifted the abort, a pre-existing fuel-typo (`vf` vs `suc vf`)
+surfaced as the fourth self-inflicted class and the shelf ratchet fired exactly as pre-ruled — the writer ruled
+its own class dead and spent nothing. Companion data: (1) the checker's DEPTH limit is a third species beside
+steps-ceiling and distance-limit, and it prints NO model — a depth stop licenses "not available HERE" only, and
+it explicitly says `no option changes that`: the `only` lever is spent at that wall; (2) verdict commits must
+LAND the bytes — `--allow-empty` verdict records left HEAD carrying never-parsed burn bytes while the pins held
+the truth; check `git show HEAD:<file> | md5sum` when the posture says "live = committed".
