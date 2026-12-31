@@ -1736,3 +1736,13 @@ green without naming it; (2) the pipeline absorbs the class — the well-formedn
 `unfolding` name against abbrev-pub/unfoldable-pub/file-local and always fires on library-imported names,
 self-tested on the archived burned line; (3) shelf-then-gated-retry again: one token-level repair, one build,
 no speculative second changes.
+
+**`known` is a per-row generated record — a field path byte-verified in one row is an UNLICENSED claim in the
+next.** RM (merkle): the campaign's best-designed build (decision located by quoted clauses, four non-decisions
+rejected with reasons, lemma surviving its own declaration check) died at elaboration because three fillers
+copied `known.k.result` across record variants — R2's `-30` variant has no `k` field. The writer gates could not
+see it: generated-record fields live in the checker's world, so the pipeline grew a record-field gate that reads
+each row's field inventory from the specs bytes and self-tests on the archived burned line. Two rules: (1) a
+`known.*` path is licensed by the specs declaration for THAT row's variant plus a green use in the live file,
+never by a citation elsewhere in the file; (2) a NOT-A-VERDICT burn does not kill a lever (XA3 precedent) — the
+spelling repair rides as the same lever's second build, and only a second burn shelves the class.
