@@ -27,12 +27,25 @@ GENERATED per-row by the compiler (sandboxed), and bare listing was insufficient
 same class bare — weak hypothesis, not license). This is the `6df086d` class: the ask cannot be spelled
 from readable bytes.
 
-## What would unblock it (override class, ratchet-compatible)
-Binder types / statement shapes of the three ranges-facts, obtained as READABLE BYTES from the toolchain
-source (`/home/user/Projects/rattle` — precedent: `take_of_length-le` found at
-`antt/lib/native/src/List.antt:117`, `7ce6bb7`). A read-only recon is dispatched; if it returns the
-generator's output shape, the controller rules the typed-instance build explicitly. Builds remain
-controller-ruled one at a time; no worker self-selects.
+## Override class EXECUTED AND CLOSED (2026-12-31, RM6 round) — memo FINAL
+The recon returned the generator's shapes (`6c7f9f0`); the print decider ran on the bazel-cache `.oantt`
+files (E2's `--standalone` form fails — module resolution needs a project file; the cache print works
+outside bazel, rc 0), and the `{l}` question was ANSWERED: no binder at the `-facts.1` projection
+(green precedent `crates/ntx_torrent_meta/proofs/Lib.antt:2629`). The seventh build was RULED on the
+condition "launch ONLY if the instances type" — the ground work proved BOTH DESIGN-STOP keys and spent
+zero builds:
+1. **Untypable from row bytes** — block census over RM5's own lines: `get_elem?` 0×, `HasAt` 0×,
+   `vec-Vec` 0×, `2^8` 0×; no element of `loop-k.out` or `loop-i.lev` is ever named; the only available
+   `take`↔element lemma has an element fact as its own conclusion (a new `native.List` lemma = the
+   `6df086d` tax, not a row instance).
+2. **Unreachable** — instance conclusions are byte-bound (`item < 2^8`) / length-bound
+   (`2 * length items < address_space target`) claims; the goal is one ℕ-equation with no `<`, no
+   element, no shared reducing head; even a manufactured index-0 instance has no subgoal to fire at.
+The vacuous `new-out.range-facts.1` (carrier `[]`, `get_elem? [] i ≡ none` List.antt:35) was excluded
+with the quoted reason. The no-instance line is a REPORT (`matter.rs:806`, "It is no advice: such a
+hypothesis is often idle") and the census proved the named hypotheses idle for this goal — RM5's re-print
+of the same three names was the idleness datum, not an unfollowed demand. **All levers measured,
+including typed instances. No build for this ask, ever, unless new bytes appear.**
 
 ## Banked assets (usable cross-row by controller ruling)
 `file_piece_layer-of-fold` (+6 lets, RM2) · `layer_fits-of-guards` (own binders, shut-`next_pow2`) +
