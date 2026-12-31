@@ -7199,7 +7199,7 @@ acceptable-v1-arm-count-pieces : (info whole : Value) (ps : ℕ) →
   ltb zero ps ≡ true →
   (mv : ℕ) → meta_version_of info ≡ Some mv → eqb mv 2 ≡ false →
   some (get_bytes info k_pieces) ≡ true
-unfolding acceptable v1_body n_hashes piece_length_of name_or get_bytes some nilp cond
+unfolding acceptable v1_body n_hashes piece_length_of name_or get_bytes some
 acceptable-v1-arm-count-pieces info whole ps ok plc ps1 mv dmv ef =
   let dce = Bool-decide (eqb mv 2) in
   elim dce
