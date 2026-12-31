@@ -1811,3 +1811,11 @@ model value beside contradictory components (`layer_L = 33` with `2^layer_L = 2`
 the equation is measured UNPROVED-FROM-LISTED-FACTS, not FALSE; and the failed-lets bucket mis-splitting again
 (caret verifiably inside a let's grind) keeps the chronicle rule: read the caret against live bytes before
 trusting any bucket.
+
+**Indentation is a byte property — measure it with `repr`, never with a display that strips it.** L37zc (torrent_meta):
+a parse-abort burn came from "matching the template" read through `awk|cut`, which eats leading whitespace; the
+frozen green file's `repr` showed 12/12 wrapped `unfolding` continuations indented and col-0 legal only inside
+`mutual` groups — the pre-edit bytes were already right, the defect was self-inflicted by trusting a rendering.
+Companion rule: a scanner that reads only the first physical line of a statement checks nothing below line one —
+the unfolding-class gate now joins physical lines and self-tests on the archived burned bytes (its own class's
+burn, `4575f42`). Third confirmation of `Habits to drop`: bytes, never renderings.
