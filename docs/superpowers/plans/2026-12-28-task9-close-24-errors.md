@@ -1571,3 +1571,16 @@ declaration `t1-dispatch`; grind then correctly printed a model where `mv = 2` f
 new refusal species (`ways to fit one lemma to the terms in sight` = lemma-fitting limit) + a model where a
 binder is unconnected to the structure it came from. The fix is the checker's own "list the hypothesis that
 the call needs" — the hypothesis from the declaration's own signature, not a new name from elsewhere.
+
+**Sliced donor lines carry their own terminators: any `qline`-sliced line used as proof bytes gets an
+`endswith`/`removesuffix` assert pair on the RAW donor line — never blind append.** WF (merkle build 35)
+burned on one `in in`: the donor's whole line already ended `… (length leaves)) in` (a let-terminator), the
+join appended a second; the checker printed `expected an expression, found `in`` and never reached typing —
+statement, record-freeness, instance premise and both grind suppliers all UNMEASURED, and the 5→1 count drop
+is the elaboration artifact the arbiter names itself ("prints a LOWER count, which reads as progress and is
+not"). Companion ledger rule: after any failed proof declaration, never trust `found` counts — the poison
+line ("a proof cites a declaration that did not prove") is the only safe read; a cited row will not elaborate
+while its citation fails. This is the tail variant of the render trap (leading whitespace → line tails) and
+the session's third same-class self-inflicted burn (torrent_meta's L37p carried an orphan ` in` via a
+move-out): run a let/in keyword-balance scan over every insertion region pre-launch — `let_check` cannot see
+this class because it does not parse `in` position.
