@@ -24,8 +24,8 @@ Branch `feat/rattle-rewrite`. Sibling plans: phase 2 `docs/superpowers/plans/202
 | 6 `ntx_hmac`, `ntx_hkdf`, `ntx_rng` | done, review clean after fix round 1 | `c03fe9b`, `5992a30` |
 | 7 `ntx_bencode` | done, review clean (0 Critical/Important, 2 Minor + 4 Nit) | `c622607` |
 | 8 `ntx_magnet` | done, review clean after fix round 1 (0 Critical/Important) | `705d701`, `5af9b22` |
-| 9 `ntx_torrent_meta` | in flight — Option A after restart; sole open row `validate-returns-clause-shape`; writer `ses_d335b9d66ffe9FqDkSxQGik962` diagnostic then at most one lever/build | — |
-| 10 `ntx_merkle` + `ntx_hash_msg` | in flight — 6 + 6 open obligations, both crates | — |
+| 9 `ntx_torrent_meta` | done — proved, tests executed, sabotage caught | `9f7d6a4` |
+| 10 `ntx_merkle` + `ntx_hash_msg` | proved — both crates CLEAN on both targets; tests, vectors, cites, sabotage green | pending commit |
 | 11 `ntx_btmsg` | done — BEP 3 framing, the ten builders, the handshake gate | `5cf57bb`, `a3d246a` |
 | 12 `ntx_dht_wire` + `ntx_dht_rt` | in flight — the wire half has a crate and a vector table, neither committed | — |
 | 13–16 | not started | — |
@@ -407,38 +407,15 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `#[total] pub fn num_pieces(m: &TorrentMeta) -> Option<u64>`
   - spec: `specs.valid_meta : TorrentMeta → Type 0` — `piece_length > 0`, v1 `pieces.len() % 20 ≡ 0`, v2 roots present per file, path components non-empty and free of `/` and `..`, BEP 47 padding recognised.
 
-- [ ] **Step 1: write `specs.valid_meta`** from `docs/protocol.md` §BEP 52 + §v1, BEP 3, BEP 27 (`private`), BEP 47 (padding recognised, not served). **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
-- [ ] **Step 2: contract** — `Some m → specs.valid_meta m` and fields equal the info dict's values; `None → ¬ ∃ m. specs.valid_meta m × fields-match info`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
-- [ ] **Step 3: `total_length`/`num_pieces` are `Option`** with `ensures` giving the exact product/quotient and `None` when `Σ length` would overflow or `piece_length ≡ 0`.
-- [ ] **Step 4: implement + invariants + goals.** `num_pieces` needs a ceiling-division lemma, `pub`, in `proofs/Lib.antt`, added to `default_tactic`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
-- [ ] **Step 5: tests** — v1-only, v2-only, hybrid, `piece_length = 0`, `pieces` not a multiple of 20, empty name, path component `""`/`".."`/containing `/`, negative length, huge length × count overflow, padding file, `private` present/absent, unsorted dict keys (validation rejects, parsing does not).
-- [ ] **Step 6: sabotage** — accept `pieces` of length 21; allow `piece_length = 0`. Both must fail.
-- [ ] **Step 7: Commit** `feat(rattle): proved torrent metadata validation (BEP 3/27/47/52)`
+- [x] **Step 1: write `specs.valid_meta`** from `docs/protocol.md` §BEP 52 + §v1, BEP 3, BEP 27 (`private`), BEP 47 (padding recognised, not served). **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [x] **Step 2: contract** — `Some m → specs.valid_meta m` and fields equal the info dict's values; `None → ¬ ∃ m. specs.valid_meta m × fields-match info`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [x] **Step 3: `total_length`/`num_pieces` are `Option`** with `ensures` giving the exact product/quotient and `None` when `Σ length` would overflow or `piece_length ≡ 0`.
+- [x] **Step 4: implement + invariants + goals.** `num_pieces` needs a ceiling-division lemma, `pub`, in `proofs/Lib.antt`, added to `default_tactic`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
+- [x] **Step 5: tests** — v1-only, v2-only, hybrid, `piece_length = 0`, `pieces` not a multiple of 20, empty name, path component `""`/`".."`/containing `/`, negative length, huge length × count overflow, padding file, `private` present/absent, unsorted dict keys (validation rejects, parsing does not).
+- [x] **Step 6: sabotage** — accept `pieces` of length 21; allow `piece_length = 0`. Both must fail.
+- [x] **Step 7: Commit** `feat(rattle): proved torrent metadata validation (BEP 3/27/47/52)`
 
-- **Status 2026-12-31 — OPEN, one proof row after Option A; writer resumed after restart.** Steps 1–3 have prior implementations and
-  proof assets, but the crate has no zero-error verdict. Uncommitted Option A gates `v2_file_tree_root`
-  on `meta_version == 2` in `src/lib.rt` and uses `v2_root_of` in `matches` (`specs/Lib.antt`).
-  Writer H follow-up `ses_d33be10e0ffeb1LzLNrGlAlslX` was cancelled; replacement
-  `ses_d3392a5fbffeDTIXiOioHIquiY` removed the already-deleted executable `tr`/`known.tree_root` references
-  and old `npn-*` block, then repaired five comment citation lines without changing definitions, contracts,
-  tactics, tools, or baseline. Current built bytes: proofs md5 `2da4edb7bbdea24be5271ff25495b084` =
-  `/tmp/opencode/ntx/tm-Lib.L37zf-built`; src md5 `2d3b02b4e30499d325007fc438e2b01e`; specs md5
-  `53e2a04e85d27f0ef82fbb62f8d23b74`.
-  Fresh build `/tmp/opencode/ntx/tm-dev-L37zf.log` ran both targets and ended `found 1 error` twice:
-  `validate-returns-clause-shape` at proofs/Lib.antt:7996:3 refuses at
-  `grind only`. First sentence: “prove a part of the goal as a lemma of its own, with fewer hypotheses in
-  reach — `grind` stopped at its own limit of distance from the text at which lemmas are taken, so the goal
-  may hold.” Model now asks `Path (List ℕ) x15 x16`; `known.after-match-meta_version.v2_root = Some x16`.
-  DIRECT gates: `gate_stats` 2 blocks, parse aborts 0, unresolved-name 0, type errors 0, poison none;
-  `rows.py --self-check` ok: 120 log lines, 2 blocks, 0 ownerless. No falsifier remains proved.
-  Citation gate passes: `636 cite(s), 0 bad, 301 unverified`, ratchet rc 0; no baseline write.
-  Read-only pricing `/tmp/opencode/ntx/task9-L37zf-pricing.md` found the visible residue at the v2-root
-  bridge but no certified generated field inventory. Controller `ses_d34e42184ffesk91Z2BxQi4UgX` resumed
-  regular implementation after restart and dispatched writer `ses_d335b9d66ffe9FqDkSxQGik962` with skills
-  rattle/antt/rattle-env first: one no-edit `.dev` diagnostic if needed, then at most one edit and one
-  verdict build. No closure claimed yet. Steps 4–7 remain open: exact generated goal/fields, one licensed
-  proof lever, fresh both-targets `found 0 errors`, gate/row self-checks, tests, vectors/cites, both
-  sabotage mutants, reviewed commit/push.
+      DONE as `9f7d6a4`. Re-measured 2027-01-01: both targets CLEAN (`/tmp/opencode/ntx/task9-recheck.log`, 2 local actions); `ntx_torrent_meta_test` executed PASSED (`/tmp/opencode/ntx/task9-tests-live.log`).
 
 ---
 
@@ -464,14 +441,22 @@ The flagship proof. Every torrent and DHT message flows through it, and the C's 
   - `ntx_hash_msg::{HashesReq, HashesResp}` + `decode_req`/`decode_resp`/`encode_*`
   - spec: `specs.tree_of : List (List ℕ) → List ℕ → Type 0`, `specs.path_ok`.
 
-- [ ] **Step 1: write `specs.tree_of`** recursively over the leaf list from BEP 52 §File hashes (16 KiB block, zero-pad past EOF, odd duplication), each rule `-- BEP 52 §…` cited. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
-- [ ] **Step 2: contracts.** `merkle_root` ensures equality to `specs.tree_of`. `verify` ensures `result ≡ true → root ≡ merkle_root` of the reconstructed leaf set — soundness in the contract, completeness in a test. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
-- [ ] **Step 3: implement** with `for` loops over `leaves` (specs recurse on the list, so these are the cheap ones); label any index loop and give it an entry in `Invariants.antt`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
-- [ ] **Step 4: invariants** incl. `loop-*-measure` on the halving loop; prove `length halves ≡ (length leaves + 1) / 2` once as a `pub` lemma and add it to `default_tactic`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
-- [ ] **Step 5: `ntx_hash_msg`** — ids 21/22/23 per `src/core/ntx_hash_msg.h`, Task 7's decode-contract shape, `ensures` fixing `(offset, index, count)` and the hashes list. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).
-- [ ] **Step 6: tests** — 0/1/2/3/5/16/17 leaves, last leaf short and empty, out-of-range index ⇒ `false`, one flipped hash byte ⇒ `false`, req/resp truncations. Vectors via `gen_vectors.py bep52` from `test/t_bep52_tree.c`, `t_bep52_hash.c`, `t_bep52_layers.c`.
-- [ ] **Step 7: sabotage** — do the two things a self-consistent-but-wrong tree would do: (i) at the odd/padding position use the wrong leaf value, since BEP 52's padding leaves are the 32 zero bytes themselves and hashing them (sha256 of 32 zero bytes) is the plausible error, and (ii) hash 32 zero bytes as a short last leaf instead of hashing the data. Both must fail. (Revised 2026-12-25: the original wording, "don't duplicate the odd node", tests a rule BEP 52 does not state — see the Interfaces note above.)
-- [ ] **Step 8: Commit** `feat(rattle): proved BEP 52 merkle tree and hash-exchange codec`
+- [x] **Step 1: write `specs.tree_of`** recursively over the leaf list from BEP 52 §File hashes (16 KiB block, zero-pad past EOF, odd duplication), each rule `-- BEP 52 §…` cited. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).  
+      DONE. `crates/ntx_merkle/specs/Lib.antt:133-136` is the two-rule datatype (`single` / `fold`); padding is the 32 zero bytes, not an odd-node duplicate — Interfaces correction of 2026-12-25, C at `src/core/ntx_merkle.h:7-9`.
+- [x] **Step 2: contracts.** `merkle_root` ensures equality to `specs.tree_of`. `verify` ensures `result ≡ true → root ≡ merkle_root` of the reconstructed leaf set — soundness in the contract, completeness in a test. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).  
+      DONE. `merkle_root` has `ensures tree { specs.tree_of (specs.pad_pow2 leaves.now) result }` (`src/lib.rt:475`); `verify` has `ensures sound { result ≡ true → specs.tree_of (specs.pad_pow2 leaves.now) root.now }` (`:814`). Completeness stays in `accepts_the_honest_path`. Contracts, specs and invariants were not weakened to close the remaining rows.
+- [x] **Step 3: implement** with `for` loops over `leaves` (specs recurse on the list, so these are the cheap ones); label any index loop and give it an entry in `Invariants.antt`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).  
+      DONE. The crate is implemented (`leaf`/`parent`/`merkle_root`/`verify` and the piece-layer path). Every `while` has a labelled invariant with `loop-*-measure` in `proofs/Invariants.antt`.
+- [x] **Step 4: invariants** incl. `loop-*-measure` on the halving loop; prove `length halves ≡ (length leaves + 1) / 2` once as a `pub` lemma and add it to `default_tactic`. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).  
+      DONE. `length-halves` (`proofs/Lib.antt:300`, `length (halves ls) ≡ length ls / 2`) is in `default_tactic` (`:632`). The last three merkle rows closed without contract change: R1 `file_piece_layer-loop-k-preserved`, D `verify_piece_layer-returns-clause-exact` (via `hash_eq-comm`, because the code compares root-then-stored and the spec stores-then-root), R4 `verify-loop-j-preserved`. Both-target verdict `/tmp/opencode/ntx/task10-verdict-final.log`: `gate_stats` CLEAN, 7 local actions, poison none; `rows.py --self-check` blamed 0.
+- [x] **Step 5: `ntx_hash_msg`** — ids 21/22/23 per `src/core/ntx_hash_msg.h`, Task 7's decode-contract shape, `ensures` fixing `(offset, index, count)` and the hashes list. **First sentence of the refusal before any `grind` item; `antt` tables before any new proof text** (Global Constraints).  
+      DONE. Ids 21/22/23 at `src/lib.rt:38-42`. Both-target verdict `/tmp/opencode/ntx/task10-hash-verdict4.log`: `gate_stats` CLEAN, 2 local actions after dropping cached theorems; `rows.py --self-check` blamed 0. Tree matches commit `5812c41`.
+- [x] **Step 6: tests** — 0/1/2/3/5/16/17 leaves, last leaf short and empty, out-of-range index ⇒ `false`, one flipped hash byte ⇒ `false`, req/resp truncations. Vectors via `gen_vectors.py bep52` from `test/t_bep52_tree.c`, `t_bep52_hash.c`, `t_bep52_layers.c`.  
+      DONE. Vector families are `merkle` and `hashmsg` (checklist correction of the plan's `bep52` name): `--check` 31 rows / 0 failures and 6 rows / 0 failures. `bz.sh test` executed both `_test` targets: `ntx_merkle_test` 357 passed, `ntx_hash_msg_test` 18 passed (`/tmp/opencode/ntx/task10-tests.log`). `needs_check`: 442 names, 0 missing. `cite_check --ratchet`: merkle 408/0/0, hash_msg 189/0/0.
+- [x] **Step 7: sabotage** — do the two things a self-consistent-but-wrong tree would do: (i) at the odd/padding position use the wrong leaf value, since BEP 52's padding leaves are the 32 zero bytes themselves and hashing them (sha256 of 32 zero bytes) is the plausible error, and (ii) hash 32 zero bytes as a short last leaf instead of hashing the data. Both must fail. (Revised 2026-12-25: the original wording, "don't duplicate the odd node", tests a rule BEP 52 does not state — see the Interfaces note above.)  
+      DONE, recorded in `rattle/tools/sabotage/ntx_merkle.sh`. Against CLEAN baseline `task10-verdict2.log`: M1 padding-leaf-hash **CAUGHT** (`found 6 errors`; `pad_pow2-idem` at `proofs/Lib.antt:410`, first sentence "prove a part of the goal as a lemma of its own…" / `grind` stopped at 4000000 steps; `pad_pow2-nil` at `:428` FALSIFIED with `Path ℕ 102 0`). M2 leaf-ignores-data **CAUGHT** (`found 2 errors`; `leaf_of-head` at `:651` and `leaf_of-drop` at `:660`, `grind` stopped at 4000000 steps). `src/lib.rt` and `specs/Lib.antt` restored byte-for-byte (sha256 `153d039f…` / `b934ca1c…`). There is no `ntx_hash_msg` sabotage script; Step 7 names the two merkle mutants.
+- [x] **Step 8: Commit** `feat(rattle): proved BEP 52 merkle tree and hash-exchange codec`  
+      Live merkle change is `proofs/Lib.antt`. `ntx_hash_msg` remains at `5812c41`. Sabotage: M1 `found 6 errors`, M2 `found 2 errors`; honest crate CLEAN.
 
 ---
 

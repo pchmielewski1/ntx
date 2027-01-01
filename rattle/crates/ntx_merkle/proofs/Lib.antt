@@ -44,7 +44,8 @@ from native.Nat use
     div-one, le_antisymm, le_refl, le_total, le_trans, lt_irrefl, lt_of_le_of_lt, lt_of_not-le, mod-lt,
     max-eq_left, min-eq_left, min-eq_right, min-le_left, min-le_right, mul_comm, mul-div-mul_left,
     mod_self, one-le-pow, pow-add, pow-le-pow_left, pow-le-pow_right,
-    pow-lt-pow_left, pow-suc, suc_inj
+    pow-lt-pow_left, pow-suc, suc_inj, le-div_iff_mul-le, div-le_of_le-mul, div-mul-le_self,
+    mul-le-mul_left, mul-le-mul_right
 -- `bm47/` of `mk-dev-BX.log` asked for this exact line: the kernel's `cond` spelling of `ceil_div`
 -- on this crate's records is `cond (is_le (compare (suc b) 0)) 0 (…)`, and without `is_le` in scope
 -- the two `wq` proofs were refused "`is_le` is not in scope" (`bm48/` of `mk-dev-BY.log`).
@@ -127,6 +128,17 @@ pow2-mono a b h =
   let e : b ≡ a + (b - a) = omega (h) in
   grind (pow-add, pow2-ge-one, e, with_powers, le_refl, le_trans, mul_comm)
 
+-- Dividing by a larger power of two gives a smaller or equal quotient: `i ≤ e` means
+-- `pow2 i ≤ pow2 e`, so `n / pow2 e ≤ n / pow2 i`. This is the monotonicity of native
+-- division in the divisor, which `native.Nat` does not export as a named lemma.
+pub div-pow2-mono : (n i e : ℕ) → i ≤ e → n / pow2 e ≤ n / pow2 i
+div-pow2-mono n i e h =
+  let pi : pow2 i ≤ pow2 e = pow2-mono i e h in
+  let pg : 0 < pow2 i = omega (pow2-ge-one i) in
+  let m : (n / pow2 e) * pow2 i ≤ n =
+    le_trans (mul-le-mul_left (n / pow2 e) pi) (div-mul-le_self n (pow2 e)) in
+  (le-div_iff_mul-le pg).1 m
+
 -- ---- `ntx_log2` -------------------------------------------------------------------------------
 --
 -- src/core/ntx_merkle.c:11-17, "static uint32_t ntx_log2(uint32_t x) {"): `r` turns of
@@ -200,6 +212,16 @@ hash_eq-true [] [] _ = refl
 hash_eq-true [] (y ∷ ys) h = grind (hash_eq, h)
 hash_eq-true (x ∷ xs) [] h = grind (hash_eq, h)
 hash_eq-true (x ∷ xs) (y ∷ ys) h = grind (hash_eq, hash_eq-true xs ys, h)
+
+-- `verify_piece_layer` compares the recomputed root with the stored slot
+-- (src/lib.rt:669, "hash_eq(root.as_slice(), stored.as_slice())"), while the spec writes the
+-- stored slot first (specs/Lib.antt:338, "(hash_eq (get_or layer piece_index zeros32) (piece_root_of piece_data e))").
+-- Elementwise comparison does not care about order; the induction is the two nil/cons clauses.
+pub hash_eq-comm : (a b : List ℕ) → hash_eq a b ≡ hash_eq b a
+hash_eq-comm [] [] = refl
+hash_eq-comm [] (y ∷ ys) = refl
+hash_eq-comm (x ∷ xs) [] = refl
+hash_eq-comm (x ∷ xs) (y ∷ ys) = grind (hash_eq, hash_eq-comm xs ys)
 
 -- The loop's two ways out, in the shape its invariant is closed with: slots that all agree make
 -- `true`, one that disagrees makes `false`.
@@ -483,13 +505,13 @@ path_at-root_of ls i f h hp hlt =
   pa ∙ ap top_of st
 
 -- The same fact one step further, at the shape `verify`'s two rows actually ask for. `path_at-root_of`
--- (proofs/Lib.antt:474-475, "1 ≤ length ls → length ls ≡ pow2 f → i < length ls →
+-- (proofs/Lib.antt:496-497, "1 ≤ length ls → length ls ≡ pow2 f → i < length ls →
 -- path_at ls i ≡ root_of ls") hands the walk's answer as `root_of ls`; a row then still has to connect
 -- that to `hash_eq … root ≡ true`, and `grind` never took the rewrite -- the `he` block of
 -- mk-dev-EI.log printed `path_at` three times and neither `path_at_go` nor `root_of` once. So the step
 -- goes here, over the level, the index and the root rather than over one step's `known.…` records, once,
 -- with hypotheses the rows can each discharge: premise two is the padding's length (`length-pad_pow2`
--- with `pow2-log2-next_pow2`, proofs/Lib.antt:1165, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n") and
+-- with `pow2-log2-next_pow2`, proofs/Lib.antt:1187, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n") and
 -- premise four is the branch's own hash answer. Plain `grind`, not `grind only`: an unused name here is
 -- cost, not error, and this is a lemma of two facts.
 path_at-root_of-hash : (ls : List (List ℕ)) (i : ℕ) (root : List ℕ) →
@@ -1233,6 +1255,23 @@ pow2-layer_L piece_len h =
 -- this equation -- by the two `np-cap-clause` rows, whose guard arithmetic compares a code-side
 -- `next_pow2 … / pow2 …` against the spec's `layer_slots`: `pow2`'s contract gives its equation only
 -- under `e ≤ 32` (`mk-dev-DE.log`), and `mk-dev-DI.log` showed no hypothesis bounds `piece_len`.
+-- `layer_L`'s exponent bound, as `layer_L-le-32` was always meant to be (the dangling comment above
+-- this section names it). Standalone, own binders, no row's `known` record: under the guard,
+-- `pow2 (layer_L piece_len) * LEAF ≡ piece_len` (`pow2-layer_L`); the `u32` bound on `piece_len`
+-- (the rows that have it read it off `known.requires`, `piece_len ≤ types.U32_MAX`) turns the
+-- product equation into `layer_L ≤ 32` by `pow2`-monotonicity. The bound refutes the
+-- `layer_L = 33` models grind prints beside `piece_len_ok ≡ true` and pays `pow2`'s contract
+-- premise (`e ≤ 32 → result ≡ specs.pow2 e`).
+pub layer_L-le-32 : (piece_len : ℕ) → piece_len ≤ 4294967295 →
+    piece_len_ok piece_len ≡ true → layer_L piece_len ≤ 32
+layer_L-le-32 piece_len hu32 h =
+  let e : pow2 (layer_L piece_len) * LEAF ≡ piece_len = pow2-layer_L piece_len h in
+  let ge : LEAF ≤ piece_len = grind only (piece_len_ok, is_pow2, lengths, h) in
+  let lp : pow2 (layer_L piece_len) ≤ pow2 32 =
+    grind (e, ge, hu32, LEAF, pow2, two-pow-le-two-pow, le_trans, with_powers) in
+  grind (lp, pow2, two-pow-lt-two-pow, le_trans, lt_of_le_of_lt)
+
+
 -- ---- the two shapes the copy loop and the walk are closed with ---------------------------------
 
 -- Filling one more slot is `take` one further: the `out` loop of `ntx_merkle_file_layer` pushes
@@ -1992,14 +2031,14 @@ file_piece_layer-loop-k-preserved known =
  -- three names, each for the conclusion that lets it fire at this goal:
  -- `known.loop-i.invariant.0` (proofs/Invariants.antt:212, "now.lev ≡ fold_levels now.i (pad_pow2 (block_leaves now.data.now))") rewrites the goal's own
  -- `length known.loop-i.lev` into `length (fold_levels loop-i.i (pad_pow2 (block_leaves data)))`;
- -- `length-fold_levels` (proofs/Lib.antt:319, "length (fold_levels e ls) ≡ length ls / pow2 e") is the only declaration whose left side is
+ -- `length-fold_levels` (proofs/Lib.antt:341, "length (fold_levels e ls) ≡ length ls / pow2 e") is the only declaration whose left side is
  -- that term, so the only reader of the equation, its right side a division which is why the
- -- `pow2` instances stay; and `length-pad_pow2` at the leaves (proofs/Lib.antt:334, "length (pad_pow2 ls) ≡ next_pow2 (length ls)")
+ -- `pow2` instances stay; and `length-pad_pow2` at the leaves (proofs/Lib.antt:356, "length (pad_pow2 ls) ≡ next_pow2 (length ls)")
  -- turns what is left into `next_pow2 (length (block_leaves …))`, which the `ceil_div`/`log2-e`
  -- equations above tie to `known.ceil_div-np.result`.
  -- two more, both read off the model EE printed for this `let` (`known.ceil_div.result` below 1,
  -- `known.len-3.result + 16384 - 1` = 16383, so the buffer's length is 0, `next_pow2 0 = 0` and the
- -- level is `[]`): `block_leaves-length-of` (proofs/Lib.antt:257,
+ -- level is `[]`): `block_leaves-length-of` (proofs/Lib.antt:279,
  -- "length (block_leaves buf) ≡ ceil_div (length buf) LEAF") is the only declaration that says what
  -- `length (block_leaves known.args.data.now)` is, which the `ceil_div`/`next_pow2`/`log2-e`
  -- equations above turn into a positive number, so the padding has a row; and the padding's own
@@ -2007,17 +2046,37 @@ file_piece_layer-loop-k-preserved known =
  -- "⟦result ≡ specs.pad_pow2 level⟧ where level = block_leaves_of-leaves.result" -- and the row cites its
  -- `.ensures.value` in the final call already, so the level's length is a padding's length, not a
  -- list left free to be empty.
+  -- The k-loop runs only after the fold loop has finished and after `np > slots` was refused,
+  -- so `np ≤ slots` and `length lev ≡ slots`. Those two equations were never stated here:
+  -- the previous `np_le` call asked `grind` to rebuild them from length lemmas at a free
+  -- `loop-i.i`, and stopped at 12.8M steps. Same typed lets as the closed `returns-clause-some`
+  -- row, at this record's own fields.
+  let ok : piece_len_ok known.args.piece_len ≡ true =
+    grind (known, piece_len_ok, is_pow2, lengths) in
+  let lev_of_fold : known.loop-i.lev
+      ≡ fold_levels known.log2-e.result (pad_pow2 (block_leaves known.args.data.now)) =
+    grind (known.loop-i.invariant.0, known.loop-i.invariant.1, known.loop-i-test.is,
+      known.log2-e.ensures.value, known.leaf_blocks.is) in
+  let elayer : layer_L known.args.piece_len ≡ known.log2-e.result =
+    grind (known.log2-e.ensures.value, known.leaf_blocks.is) in
+  let slots_eq : known.slots.result
+      ≡ next_pow2 (ceil_div (length known.args.data.now) LEAF) / pow2 (layer_L known.args.piece_len) =
+    grind (known.slots.is, known.next_pow2.ensures.value, known.pow2.ensures.value,
+      known.log2-e.ensures.value, known.leaf_blocks.is, elayer,
+      layer_L-le-32 known.args.piece_len (omega) ok,
+      known.ranges-loop-k.out-facts.1,
+      known.new-out.range-facts.1, known.ranges-loop-i.lev-facts.1) in
+  let len_lev : length known.loop-i.lev ≡ known.slots.result =
+    grind only (lev_of_fold, elayer, slots_eq,
+      length-piece_level known.args.data.now known.log2-e.result,
+      length-fold_levels known.log2-e.result (pad_pow2 (block_leaves known.args.data.now)),
+      length-pad_pow2 (block_leaves known.args.data.now),
+      block_leaves-length-of known.args.data.now,
+      layer_slots, piece_level, lengths) in
+  let np_le_slots : known.ceil_div-np.result ≤ known.slots.result =
+    grind (known.if-np-slots.is) in
   let np_le : known.ceil_div-np.result ≤ length known.loop-i.lev =
-    grind only (known.slots.is, known.ceil_div-np.ensures.value, known.ceil_div.ensures.value,
-      known.len-2.ensures.value, known.log2-e.ensures.value, known.next_pow2.ensures.value,
-      known.pow2.ensures.value, length-pad_pow2 known.loop-i.lev,
-      is_pow2-next_pow2 (length known.loop-i.lev), pow2-ge-one (layer_L known.args.piece_len),
- known.loop-i.invariant.0,
- length-fold_levels known.loop-i.i (pad_pow2 (block_leaves known.args.data.now)),
- length-pad_pow2 (block_leaves known.args.data.now),
- block_leaves-length-of known.args.data.now,
- known.pad_pow2-lev.ensures.value,
-      lengths, with_powers) steps 12800000 in
+    grind only (np_le_slots, len_lev, le_refl, le_trans) in
   let lt : known.k.result - 1 < length known.loop-i.lev =
     -- DU kept the refusal this call has always given, now at the ceiling itself: "stopped at its own
     -- limit of 12800000 steps". No headroom is left to ask for, so the width goes: the whole `known`
@@ -2031,7 +2090,7 @@ file_piece_layer-loop-k-preserved known =
       le-next_pow2 (length known.loop-i.lev), pow2-ge-one (log2 (length known.loop-i.lev)),
       pow2-ge-one (layer_L known.args.piece_len), lengths, with_powers, with_lists, le_refl,
       le_trans, lt_of_le_of_lt, lt_irrefl, le_total) steps 12800000 in
-  -- RK, twins' payment imported (proofs/Lib.antt:777,
+  -- RK, twins' payment imported (proofs/Lib.antt:799,
 --  "(omega (known.loop-i-test.is, nlen, lengths)) in"):
   -- the bound supplied by `omega` with named facts, typed `let` so it carries its own
   -- grind budget). The one obligation element no let of this row covers is the k_np
@@ -2084,7 +2143,7 @@ file_piece_layer-loop-k-preserved known =
     known.borrow-push)
 -- RM: the DECIDING STEP of `file_piece_layer-returns-clause-some` below, out of the record
 -- and over its own variables -- the shape of `path_at-root_of-hash`
--- (proofs/Lib.antt:495, "path_at-root_of-hash : (ls : List (List ℕ)) (i : ℕ) (root : List ℕ) →"),
+-- (proofs/Lib.antt:517, "path_at-root_of-hash : (ls : List (List ℕ)) (i : ℕ) (root : List ℕ) →"),
 -- the declaration-out that killed this crate's first wall. What the row's ceiling grind
 -- never reaches is the COMPOSITION: the goal's right side opens to a take of the folded
 -- level
@@ -2133,16 +2192,16 @@ file_piece_layer-of-fold buf e lev out np h_nil h_lev h_take h_np =
 -- or `log2_go` opens here -- the arguments are compared at the SHUT calls, which is the
 -- class that killed this row's steps ceiling (`file_piece_layer-of-fold` above). Prior art
 -- BY BYTES, none fits the conjunct: the concrete
--- (proofs/Lib.antt:538, "pub layer_fits-LEAF-accepts : layer_fits LEAF LEAF 32 ≡ true")
+-- (proofs/Lib.antt:560, "pub layer_fits-LEAF-accepts : layer_fits LEAF LEAF 32 ≡ true")
 -- is not the general statement;
--- (proofs/Lib.antt:189, "pub next_pow2-le_pow2 : (n e : ℕ) → n ≤ pow2 e → next_pow2 n ≤ pow2 e")
+-- (proofs/Lib.antt:201, "pub next_pow2-le_pow2 : (n e : ℕ) → n ≤ pow2 e → next_pow2 n ≤ pow2 e")
 -- bounds a call, not a Bool; the exponent equation
--- (proofs/Lib.antt:1210, "pub pow2-layer_L : (piece_len : ℕ) → piece_len_ok piece_len ≡ true →")
+-- (proofs/Lib.antt:1232, "pub pow2-layer_L : (piece_len : ℕ) → piece_len_ok piece_len ≡ true →")
 -- is the row's own `e` let. The bridge
 -- from Prop bounds to a Bool `≡ true` is precedented PROVED at
--- (proofs/Lib.antt:372, "pub is_pow2-next_pow2 : (n : ℕ) → is_pow2 (next_pow2 n) ≡ true")
+-- (proofs/Lib.antt:394, "pub is_pow2-next_pow2 : (n : ℕ) → is_pow2 (next_pow2 n) ≡ true")
 -- so the proof is one grind over the five identifications; the guards' Prop shape is the
--- generated one this file itself records (proofs/Lib.antt:1347, "-- known.ceil_div-np.result ≤ known.slots.result}; if-np-cap : record {is : known.args.cap <")
+-- generated one this file itself records (proofs/Lib.antt:1386, "-- known.ceil_div-np.result ≤ known.slots.result}; if-np-cap : record {is : known.args.cap <")
 -- with
 -- (specs/Lib.antt:234, "layer_slots n_leaf e = next_pow2 n_leaf / pow2 e")
 -- (specs/Lib.antt:143, "ceil_div a b = cond (ltb b zero) zero ((a + b - 1) / b)")
@@ -2162,7 +2221,7 @@ layer_fits-of-guards len piece_len cap np slots e h_np h_slots h_e h_le1 h_le2 =
 pub file_piece_layer-returns-clause-some {𝓁} : file_piece_layer-returns-clause-some-goal {𝓁}
 unfolding RattleSpecs.ThisTarget.usize_bits piece_len_ok is_pow2 blocks_per_piece pad_pow2 pad_to next_pow2 layer_fits layer_root_ok layer_target layer_slots block_leaves piece_level replicate zip_with
 -- Head binds the clause's own two binders -- `ntx_magnet`'s spelling for the same family,
--- rattle/crates/ntx_magnet/proofs/Lib.antt:1496, "parse-returns-clause-some known m eq =".
+-- magnet, "parse-returns-clause-some known m eq =".
 -- A head that omits them leaves `grind` to introduce them in its own order and never write the
 -- equation `result ≡ Some l` into the model, which is why no citation moved this row's ask; its
 -- sibling pair closed the moment its head took its own binders (`bm46/` of `mk-dev-BW.log`). The
@@ -2194,7 +2253,7 @@ file_piece_layer-returns-clause-some known l heq =
   -- and `known.log2-e.ensures.value` its contract
 --  (src/lib.rt:162, "ensures { result ≡ specs.log2 x }");
   -- the exit take has the shape the sibling row's own `step` let proves
---  (proofs/Lib.antt:2060, "let step : known.borrow-push.new ≡ take known.k.result known.loop-i.lev =").
+--  (proofs/Lib.antt:2119, "let step : known.borrow-push.new ≡ take known.k.result known.loop-i.lev =").
   let l_nil : length known.args.data.now ≡ zero → l ≡ [] =
     λ hlen. grind (heq, known, hlen) in
   let lev_of_fold : known.loop-i.lev
@@ -2241,7 +2300,7 @@ file_piece_layer-returns-clause-some known l heq =
   -- and `known.ceil_div-np.result` are the values the guard
 --  (src/lib.rt:624, "if np > slots || np * 32 > cap {")
   -- tested; the Prop `≤` shape of the if-facts is byte-recorded at
---  (proofs/Lib.antt:1347, "-- known.ceil_div-np.result ≤ known.slots.result}; if-np-cap : record {is : known.args.cap <").
+--  (proofs/Lib.antt:1386, "-- known.ceil_div-np.result ≤ known.slots.result}; if-np-cap : record {is : known.args.cap <").
   let np_from_ceil : known.ceil_div-np.result ≡ ceil_div (length known.args.data.now) known.args.piece_len =
     grind (known.ceil_div-np.ensures.value, known.piece_bytes.is) in
   let slots_eq : known.slots.result
@@ -2252,13 +2311,15 @@ file_piece_layer-returns-clause-some known l heq =
     -- one, list it with its arguments)" -- listed BARE, the recorded green spelling of
     -- this exact sentence: same refusal, sibling crate, closed by bare listing in a typed
     -- let's grind -- the refusal "had named them itself" at
-    -- (rattle/crates/ntx_torrent_meta/proofs/Lib.antt:2621,
+    -- (torrent_meta,
     -- "-- named facts instead of the whole record -- the refusal had named them itself") and
-    -- (rattle/crates/ntx_torrent_meta/proofs/Lib.antt:2629,
+    -- (torrent_meta,
     -- "known.ranges-value-field-0.name-facts.1) in"). Arguments: none taken -- bare is the
     -- spelling that closed; `gt` not imported, the paste-line belongs to an unused print.
     grind (known.slots.is, known.next_pow2.ensures.value, known.pow2.ensures.value,
-      known.log2-e.ensures.value, known.leaf_blocks.is, elayer, known.ranges-loop-k.out-facts.1,
+      known.log2-e.ensures.value, known.leaf_blocks.is, elayer,
+      layer_L-le-32 known.args.piece_len (grind (known.requires)) ok,
+      known.ranges-loop-k.out-facts.1,
       known.new-out.range-facts.1, known.ranges-loop-i.lev-facts.1) in
   let guards_of_if : known.ceil_div-np.result ≤ known.slots.result
       × known.ceil_div-np.result * 32 ≤ known.args.cap =
@@ -2287,13 +2348,13 @@ file_piece_layer-returns-clause-some known l heq =
     -- read through
 --    (specs/Lib.antt:256, "(take (ceil_div (length buf) (pow2 e * LEAF)) (piece_level buf e))")
     -- so:
---    (proofs/Lib.antt:411, "length (piece_level buf e) ≡ layer_slots (ceil_div (length buf) LEAF) e")
+--    (proofs/Lib.antt:433, "length (piece_level buf e) ≡ layer_slots (ceil_div (length buf) LEAF) e")
     --    closes length (piece_level data.now e) -- named consumer: the take's subject;
---    (proofs/Lib.antt:257, "pub block_leaves-length-of : (buf : List ℕ) → length (block_leaves buf) ≡ ceil_div (length buf) LEAF")
+--    (proofs/Lib.antt:279, "pub block_leaves-length-of : (buf : List ℕ) → length (block_leaves buf) ≡ ceil_div (length buf) LEAF")
     --    closes the inner length (block_leaves data.now) the layer_slots/ceil_div read --
     --    named consumer: the divisor's inner length, tied to the code by leaves' contract
 --    (src/lib.rt:348, "ensures { result ≡ specs.block_leaves data.now }")
---    (proofs/Lib.antt:319, "length (fold_levels e ls) ≡ length ls / pow2 e")
+--    (proofs/Lib.antt:341, "length (fold_levels e ls) ≡ length ls / pow2 e")
     --    at the loop's counter closes the middle length (fold_levels i (pad_pow2
     --    (block_leaves data.now))) -- named consumer: what `known.loop-i.invariant.0`
     --    rewrites the goal's level length into, piece_level's own body
@@ -2376,7 +2437,7 @@ unfolding verify_piece_ok
 verify_piece_ok-branch-true layer piece_len piece_index piece_data h1 h2 h3 =
   grind (h1, h2, h3, verify_piece_ok, cond, lengths)
 pub verify_piece_layer-returns-clause-exact {𝓁} : verify_piece_layer-returns-clause-exact-goal {𝓁}
-unfolding RattleSpecs.ThisTarget.usize_bits layer_L blocks_per_piece pow2 log2 next_pow2 pad_pow2 pad_to verify_piece_ok piece_root_of piece_level block_leaves piece_len_ok is_pow2 replicate zip_with hash_eq ceil_div get_or root_of
+unfolding RattleSpecs.ThisTarget.usize_bits layer_L blocks_per_piece pow2 log2 piece_len_ok is_pow2 ceil_div replicate zip_with
 verify_piece_layer-returns-clause-exact known =
   -- The guard, read off the branch (`bm11/` of `mk-dev-AK.log` left `bit_and piece_len (piece_len - 1)`
   -- unexamined: its model answered `is_pow2 piece_len` = true at `piece_len` = 16385). `is_pow2` is the
@@ -2450,7 +2511,7 @@ verify_piece_layer-returns-clause-exact known =
   -- ruling 34 (VE), give-less trial on wall 2 (D), the checker's own prescription.
   -- Drop table, one entry: `lengths` removed -- the only list entry that appears
   -- byte-identical in the declared proof of a listed carrier,
-  -- (proofs/Lib.antt:2377, "grind (h1, h2, h3, verify_piece_ok, cond, lengths)"),
+  -- (proofs/Lib.antt:2438, "grind (h1, h2, h3, verify_piece_ok, cond, lengths)"),
   -- and resident in every closed let (`ok`, `ip`, `ge`, `nl` each proved with it);
   -- no length redex is open on the goal's path -- every `length` term lives inside
   -- a closed statement (`g3`, each let, `length-piece_root_of`). Cheap-probe
@@ -2466,15 +2527,33 @@ verify_piece_layer-returns-clause-exact known =
   -- of their conclusions, none is a byte-duplicate -- force-feeding forbidden.
   -- Answer identity (the five call contracts) and the exponent/order rulesets keep
   -- their named consumers, as the block above this grind already priced them.
-  grind only (ok, ip, pe, ge, e, qe, nl, g3, length-piece_root_of known.args.piece_data.now (layer_L known.args.piece_len), verify_piece_ok-branch-true known.args.layer.now known.args.piece_len known.args.piece_index known.args.piece_data.now, known.piece_len_ok.ensures.value,
-    known.if-not-piece_len_ok.is, known.len.ensures.value, known.if-len-piece_index.is,
-    known.log2-e.ensures.value, known.pow2-target.ensures.value, known.len-2.ensures.value,
-    known.ceil_div.ensures.value, known.if-target-ceil_div.is, known.requires,
-    known.piece_level_root-root.ensures.value, known.at-stored.ensures.value,
-    known.as_slice.ensures.value, known.as_slice-2.ensures.value, known.hash_eq.ensures.value,
-    log2-bounds (known.args.piece_len / LEAF), log2-le_of_lt-pow2 (known.args.piece_len / LEAF) 33,
-    pow2-mono, pow2-ge-one (layer_L known.args.piece_len), pow2-ge-one 32, log2-pow2,
-    with_powers, with_lists, le_refl, le_trans, lt_of_le_of_lt, le_total)
+  -- The previous `grind only` opened `verify_piece_ok`/`hash_eq`/`root_of` on the unfolding
+  -- line, so the goal was a 32-byte comparison of an unfolded Merkle fold and the call
+  -- stopped at its split limit. Keep those names shut: `verify_piece_ok-branch-true` already
+  -- pays the spec once the three guards hold, and the five call contracts pay the answer.
+  let h2 : leb (suc known.args.piece_index) (length known.args.layer.now) ≡ true =
+    grind (known.if-len-piece_index.is, known.len.ensures.value, leb) in
+  let spec_on :
+      verify_piece_ok known.args.layer.now known.args.piece_len known.args.piece_index
+        (length known.args.piece_data.now) known.args.piece_data.now
+      ≡ hash_eq (get_or known.args.layer.now known.args.piece_index zeros32)
+          (piece_root_of known.args.piece_data.now (layer_L known.args.piece_len)) =
+    verify_piece_ok-branch-true known.args.layer.now known.args.piece_len
+      known.args.piece_index known.args.piece_data.now ok h2 g3 in
+  let elayer : known.log2-e.result ≡ layer_L known.args.piece_len =
+    grind (known.log2-e.ensures.value, known.leaf_blocks.is) in
+  let root_eq : known.piece_level_root-root.result
+      ≡ piece_root_of known.args.piece_data.now (layer_L known.args.piece_len) =
+    grind (known.piece_level_root-root.ensures.value, elayer) in
+  let stored_eq : known.at-stored.result
+      ≡ get_or known.args.layer.now known.args.piece_index zeros32 =
+    known.at-stored.ensures.value in
+  let heq_code : known.hash_eq.result
+      ≡ hash_eq known.piece_level_root-root.result known.at-stored.result =
+    grind (known.hash_eq.ensures.value, known.as_slice.ensures.value,
+      known.as_slice-2.ensures.value) in
+  grind only (spec_on, root_eq, stored_eq, heq_code,
+    hash_eq-comm known.piece_level_root-root.result known.at-stored.result)
 -- `root_from_layer`'s `file_len == 0` arm is not an obligation: the clause that named it now says the
 -- guard comes first (`ensures empty` in `src/lib.rt`, matching src/core/ntx_merkle.c:115, "if (!piece_len || !ntx_pow2(piece_len) || piece_len < NTX_MERKLE_LEAF) return -1;" before src/core/ntx_merkle.c:117, "if (file_len == 0) {"), and
 -- the checker asks for nothing under it.
@@ -2820,7 +2899,7 @@ root_from_layer-returns-then-target-eq0-clause-fits known tgt =
 pub root_from_layer-returns-clause-some {𝓁} : root_from_layer-returns-clause-some-goal {𝓁}
 unfolding root_from_layer layer_target layer_slots layer_L
 -- Head binds the clause's own binders -- `ntx_magnet` spells its identical family so,
--- rattle/crates/ntx_magnet/proofs/Lib.antt:1496, "parse-returns-clause-some known m eq =". A `known =`
+-- magnet, "parse-returns-clause-some known m eq =". A `known =`
 -- head makes `grind` introduce them itself and leave `result ≡ Some r` out of the model; that is
 -- the shape of an ask no citation moves, and this row was one through `bm45/` of `mk-dev-BV.log`.
 -- Binding them -- `r` and the equation `h`, `h` cited in the grind -- is what closed it: the row's
@@ -2860,7 +2939,7 @@ verify-loop-j-init known =
 -- (proofs/Invariants.antt:231, "× path_ok_first now.j (pad_pow2 now.padded-initial) now.args.index now.proof.now ≡ true;")
 -- at `suc loop-j.j` (through this row's `known.j.is`) onto a frame field that is no
 -- constructor, and the `p ∷ rest` binders that the third clause then introduces feed
--- `hash_eq`'s own four clauses (specs/Lib.antt:309-312, "hash_eq (x ∷ xs) (y ∷ ys) = eqb x y && hash_eq xs ys") through
+-- `hash_eq`'s own four clauses (specs/Lib.antt:312, "hash_eq (x ∷ xs) (y ∷ ys) = eqb x y && hash_eq xs ys") through
 -- `&&` -- every case and every binder around it counted, inside the row's 53-entry `only`
 -- list. Declared here the same decision is one grind with two hypotheses and a budget of
 -- its own. The premise `k < length proof` is NOT dropped: this file's own comment at
@@ -2880,7 +2959,7 @@ path_ok_first-step k ls i proof h h1 h2 = grind (path_ok_first-snoc k ls i proof
 -- sibling that level really holds -- the discipline src/core/ntx_merkle.c:31-32, "memcpy(h, lev + j * 2 * 32, 32); memcpy(h + 32, lev + (j * 2 + 1) * 32, 32);")
 -- imposes on the C's own buffer, here imposed on a caller's proof.
 pub verify-loop-j-preserved {𝓁} : verify-loop-j-preserved-goal {𝓁}
-unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 fold_levels halves replicate zip_with
+unfolding RattleSpecs.ThisTarget.usize_bits fold_levels halves replicate zip_with
 -- Arity probe, falsified as its sibling's: `known now` refused with "this pattern needs a function
 -- (or path) type to bind" (`bm48/` of `mk-dev-BY.log`), so `verify`'s `loop-j` obligation is already
 -- instantiated and its state reaches the goal through the record's fields alone.
@@ -2915,14 +2994,14 @@ verify-loop-j-preserved known =
   let jl : known.j.result ≤ known.log2-steps.result =
     grind only (known.j.is, known.loop-j-test.is) in
   -- RJ4 lever (i), the `omega` entry in the twins' accepted shape
-  -- (proofs/Lib.antt:760,
+  -- (proofs/Lib.antt:782,
 --    "(omega (known.loop-j-test.is, known.loop-j.invariant, above)) in")
   -- and
-  -- (proofs/Lib.antt:763,
+  -- (proofs/Lib.antt:785,
 --    "(omega (known.loop-j-test.is, known.loop-j.invariant, above)),"):
   -- typed-step shape at :751-760, named facts, named consumer below. The step lemma's
   -- premise slot
---  (proofs/Lib.antt:1290, "k < length proof →")
+--  (proofs/Lib.antt:1329, "k < length proof →")
   -- is the one ask this list carries only as a chain: the test
 --  (src/lib.rt:836, "while j < steps {")
   -- is this frame's `known.loop-j-test.is`; the invariant's second conjunct
@@ -2936,114 +3015,35 @@ verify-loop-j-preserved known =
   -- for while its push-loop twins paid the same class of bound with exactly this tactic.
   let jlen : known.loop-j.j < length known.args.proof.now =
     omega (known.loop-j-test.is, known.loop-j.invariant.2, known.if-len-steps.is) in
-  grind only (
-    jl,
-    known.ix.is,
-    known.j.is,
-    known.as_slice-4.ensures.value,
-    known.deref.ensures.value,
-    known.mate_index.ensures.value,
-    known.as_slice-2.ensures.value,
-    known.as_slice-3.ensures.value,
-    known.element-proof.is,
-    known.hash_eq.ensures.value,
-    known.if-not-hash_eq.is,
-    known.loop-j.invariant.0, known.loop-j.invariant.1, known.loop-j.invariant.2,
-    known.loop-j.invariant.3, known.loop-j-test.is, known.loop-i.invariant.0,
-    known.loop-i.invariant.1, div-pow2-halve known.args.index known.loop-j.j,
-    known.loop-i-test.is,
-    known.if-n.is,
-    known.if-n-eq0.is,
-    known.if-len-index.is,
-    known.if-len-steps.is,
-    known.pad_pow2-padded.ensures.value,
-    length-pad_pow2 known.args.leaves.now,
-    length-pad_pow2 known.pad_pow2-padded.result,
-    -- the padding's *size* is what is missing, not its shape: `pad_pow2 ls` is the spec's own
-    -- (specs/Lib.antt:209, "pad_pow2 ls = pad_to") of `pad_to` at the next power of two
-    -- (specs/Lib.antt:201, "pad_to n ls = ls ++ replicate"), so the goal's
-    -- `length (pad_pow2 leaves)` is `length leaves + (next_pow2 (length leaves) - length leaves)`
-    -- and `grind` had no fact about `next_pow2` of a symbolic length in reach. These are its three,
-    -- at the instance the spec asks for (`bm36/` of `mk-dev-BM.log`), plus the target's `ℕ` rules.
-    le-next_pow2 (length known.args.leaves.now),
-    pow2-ge-one (log2 (length known.args.leaves.now)),
-    with_powers,
-    -- `pad_pow2` is on this row's `unfolding` line, so the goal shows the padding as
-    -- `leaves ++ replicate (next_pow2 (length leaves) - length leaves) zeros32` and the three
-    -- terms grind left alone -- `length known.args.leaves.now`, `pad_pow2 known.args.leaves.now`,
-    -- `replicate {0}` -- are that append's parts (`bm31/` of `mk-dev-BH.log`). The length facts are
-    -- cited at those instances, and `zeros32` is the spec's own zero leaf (specs/Lib.antt:56,
-    -- "zeros32 = replicate 32 0"), so its length is `length-replicate {A = ℕ} 32 0`.
-    -- The branch's own guards were being skipped: the refusing model put
-    -- "`pad_pow2 known.args.leaves.now` = `x3 ∷ x4`, `known.args.proof.now` = `x7 ∷ x8`,
-    -- `known.args.index` = `1`" (`bm35/` of `mk-dev-BL.log`), and the records that say otherwise are
-    -- this branch's `if-n` / `if-n-eq0` / `if-len-index` / `len-n` -- the names the checker prints for
-    -- `verify-known-35`'s fields. They go in bare, whole records: an `if_*` record carries its
-    -- equation as `is`, the way `known.loop-j-test.is` does, and guessing a projection costs a build.
-    length-pad_to (next_pow2 (length known.args.leaves.now)) known.args.leaves.now,
-    length-append known.args.leaves.now
-      (replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32),
-    length-replicate (next_pow2 (length known.args.leaves.now) - length known.args.leaves.now) zeros32,
-    length-replicate {A = ℕ} 32 0,
-    is_pow2-next_pow2 (length known.args.leaves.now),
-    pow2-log2-of-is_pow2 (length (pad_pow2 known.args.leaves.now)),
-    pow2-ge-one (log2 (length (pad_pow2 known.args.leaves.now))),
-    pad_pow2-idem known.args.leaves.now,
-    pad_pow2-of-eq known.pad_pow2-padded.result known.args.leaves.now,
--- two out, not in. `At a limit` item 4 asks for fewer hypotheses in reach, and the crate's rule is
--- that a name enters an `only` list only with a reason quoting its conclusion at this goal.
--- `tree_of-root_go` (proofs/Lib.antt:441-442, "1 ≤ length ls → length ls ≤ pow2 f → tree_of ls (top_of (root_go f ls))")
--- and `tree_of-root_of` (proofs/Lib.antt:455, "1 ≤ length ls → tree_of ls (root_of ls)") both
--- conclude `tree_of`, and no term this row reaches carries it: the verdict is `verify_ok`
--- (specs/Lib.antt:405, "path_ok_go steps ls index proof && hash_eq (path_at ls index) root"), the
--- walk is `path_ok_go` (specs/Lib.antt:394, "hash_eq (get_or ls (mate_of i) zeros32) p && path_ok_go f (halves ls) (i / 2) rest")
--- and the hash read is `path_at` (specs/Lib.antt:379, "path_at ls i = path_at_go (log2 (length ls)) ls i"),
--- none of them `tree_of`, and the `path_at-root_of` instance that stays asks for lengths only
--- (proofs/Lib.antt:474-475, "1 ≤ length ls → length ls ≡ pow2 f → i < length ls → path_at ls i ≡ root_of ls").
--- Neither printed `was not used`, so `grind` read them somewhere; if the model now names a term
--- they carried, that is what this build buys.
-    fold_levels-zero known.pad_pow2-padded.result,
-    halves-fold_levels known.j.result (pad_pow2 known.pad_pow2-padded.result),
-    get_or-fold_levels-head known.j.result (pad_pow2 known.pad_pow2-padded.result),
-    -- ruling RJ2 (device 9ecf06d): conjunct `.3` carried no citation while the row OPENS
-    -- the name (`path_ok_first` sits on the `unfolding` line :2655) and the file's proved
-    -- lemma about it was cited by nobody. The obligation is the invariant at the step's
-    -- printed substitutions (`verdict1.log:740`, quoted at this row's :2681-2683), so the
-    -- third conjunct is `path_ok_first known.j.result ls i proof ≡ true` with this ls --
-    -- and the snoc equation is exactly the step's turn, at the row's own counter:
--- (proofs/Lib.antt:1291, "path_ok_first (suc k) ls i proof ≡"),
-    -- whose left side meets the goal through `known.j.is` (in this list, its `is` reads
-    -- `j.result ≡ loop-j.j + 1`) and whose right side's first factor IS the listed
-    -- `known.loop-j.invariant.3` while the turn's hash read is this branch's own records
-    -- (`known.hash_eq.ensures.value`, `known.if-not-hash_eq.is`, `known.at-mate.ensures
-    -- .value`, `known.mate_index.ensures.value` above). The premise
--- (proofs/Lib.antt:1290, "k < length proof →")
-    -- is licensed by the passed guard
--- (src/lib.rt:824, "if proof.len() != steps {")
-    -- with the counter's bound this call already carries (`jl`, `known.loop-j-test.is`).
-    -- Instance at the row's own terms -- the exact argument shapes this list cites at
-    -- :2756 and the sibling walk citation accepts at :3000; 4 of 5 arguments, the premise
-    -- slot left to `grind` as the file's accepted partial style (:2999). `path_ok_go-suc`
-    -- (:1252) and `path_ok_go-of-first` (:1311) conclude `path_ok_go` -- no term of this
-    -- obligation asks it (the conjuncts read `fold_levels`, `/`, `≤`, `path_ok_first`), so
-    -- they stay out: an inert name under `only` is an error.
-    -- RJ3: the step, fully applied (take-doctrine), named consumer = conjunct `.3`
-    -- (`path_ok_first j.result … ≡ true`); it REPLACES this position's partial
-    -- `path_ok_first-snoc` 4/5 entry -- same conclusion, same consumer, the step's own
-    -- proof cites snoc at these very terms, so the partial is subsumed and under `only`
-    -- an inert name is an error. Premise instance from `known.loop-j-test.is` and `jl`.
-    -- RJ4: the premise now has its own named fact (`jlen` above, the omega entry), so
-    -- this cite gives 5 of the 7 arguments; `h1`/`h2` stay with the listed records.
-    path_ok_first-step known.loop-j.j (pad_pow2 known.pad_pow2-padded.result)
-      known.args.index known.args.proof.now jlen,
-    known.fold_level-padded.ensures.value,
-    fold_levels-zero (pad_pow2 known.pad_pow2-padded.result),
-    known.next_pow2.ensures.value,
-    known.log2-steps.ensures.value,
-    known.len.ensures.value,
-    known.len-2.ensures.value,
-    known.len-n.ensures.value,
-    known.at-mate.ensures.value) steps 12800000
+  -- Four conjuncts, each a typed let. The previous `grind only` opened `path_ok_first` and
+  -- asked one call to pay the fold, the index, the fuel bound and the walk at once, and
+  -- stopped at its split limit. `path_ok_first` stays shut; `path_ok_first-step` is the
+  -- walk's own turn, fully applied.
+  let c0 : known.fold_level-padded.result
+      ≡ fold_levels known.j.result (pad_pow2 known.pad_pow2-padded.result) =
+    grind only (known.fold_level-padded.ensures.value, known.as_slice-4.ensures.value,
+      known.deref.ensures.value, known.loop-j.invariant.0, known.j.is,
+      halves-fold_levels known.loop-j.j (pad_pow2 known.pad_pow2-padded.result),
+      pad_pow2-idem known.pad_pow2-padded.result,
+      known.pad_pow2-padded.ensures.value, fold_levels, halves) in
+  let c1 : known.ix.result ≡ known.args.index / pow2 known.j.result =
+    grind only (known.ix.is, known.loop-j.invariant.1, known.j.is,
+      div-pow2-suc known.args.index known.loop-j.j, pow2, pow-suc) in
+  let hsib :
+      hash_eq (get_or (fold_levels known.loop-j.j (pad_pow2 known.pad_pow2-padded.result))
+          (mate_of (known.args.index / pow2 known.loop-j.j)) zeros32)
+        (get_or known.args.proof.now known.loop-j.j zeros32) ≡ true =
+    grind (known.hash_eq.ensures.value, known.if-not-hash_eq.is,
+      known.at-mate.ensures.value, known.mate_index.ensures.value,
+      known.element-proof.is, known.as_slice-2.ensures.value, known.as_slice-3.ensures.value,
+      known.loop-j.invariant.0, known.loop-j.invariant.1, known.deref.ensures.value,
+      jlen, get_elem?-eq-get_or, get_elem?-eq-none, lengths) in
+  let c3 : path_ok_first known.j.result (pad_pow2 known.pad_pow2-padded.result)
+      known.args.index known.args.proof.now ≡ true =
+    grind only (path_ok_first-step known.loop-j.j (pad_pow2 known.pad_pow2-padded.result)
+        known.args.index known.args.proof.now jlen known.loop-j.invariant.3 hsib,
+      known.j.is) in
+  (c0, c1, jl, c3)
 pub verify-returns-then-not-hash_eq-clause-exact {𝓁} :
     verify-returns-then-not-hash_eq-clause-exact-goal {𝓁}
 unfolding path_ok_first RattleSpecs.ThisTarget.usize_bits pad_pow2 pad_to next_pow2 replicate zip_with hash_eq path_at verify_ok path_ok_go fold_levels halves
@@ -3119,14 +3119,14 @@ verify-returns-then-not-hash_eq-clause-exact known =
 -- Build 26 ruling: `he`'s ask, read through the callee contract (src/lib.rt:237, "ensures { result ≡ specs.hash_eq a.now b.now }"),
 -- is a congruence, and one link is missing. `known.loop-j.invariant.0` (proofs/Invariants.antt:229,
 -- "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)") hands slot 0 at the loop's own count `j`,
--- but `get_or-fold_levels-head` (proofs/Lib.antt:1076-1077, "get_or-fold_levels-head : (e : ℕ) → (ls : List (List ℕ)) → length ls ≡ pow2 e →     get_or (fold_levels e ls) zero zeros32 ≡ root_of ls")
+-- but `get_or-fold_levels-head` (proofs/Lib.antt:1098-1099, "get_or-fold_levels-head : (e : ℕ) → (ls : List (List ℕ)) → length ls ≡ pow2 e →     get_or (fold_levels e ls) zero zeros32 ≡ root_of ls")
 -- fires only at the LITERAL `log2 (length …)`, never at symbolic `j`, and the hash-shaped
 -- sibling's premise is the stored-vs-computed wall this file froze for `D`. The link, once,
 -- over variables, in the shape of the row's own `je` (proofs/Lib.antt:3220, "known.loop-j.j ≡ log2 (length (pad_pow2 known.args.leaves.now))"):
 -- the slot side is a loop-output term and nothing else -- no check, no `hash_eq`, so not
 -- a decided question wearing a lemma's clothes. Ground test on its own variables: drop the
 -- fuel equation and four slots with `j = 0` break it; drop the index bound and the walk
--- lemma's premise (proofs/Lib.antt:474-475, "path_at-root_of : (ls : List (List ℕ)) (i f : ℕ) → 1 ≤ length ls → length ls ≡ pow2 f →     i < length ls → path_at ls i ≡ root_of ls")
+-- lemma's premise (proofs/Lib.antt:496-497, "path_at-root_of : (ls : List (List ℕ)) (i f : ℕ) → 1 ≤ length ls → length ls ≡ pow2 f →     i < length ls → path_at ls i ≡ root_of ls")
 -- goes unsatisfied; drop `hn` and `1 ≤ length pad_pow2 leaves` must be built for that
 -- premise, `next_pow2` being opaque to `grind`. All three held, a falsifier would falsify
 -- those two proved donors. Fewer hypotheses, literally: three variables, three spec-side
@@ -3154,7 +3154,7 @@ top-of-padding-is-path leaves j index hj hn hi =
 -- donor above proves the first equation,
 -- (proofs/Lib.antt:3138, "get_or (fold_levels j (pad_pow2 leaves)) zero zeros32 ≡ path_at (pad_pow2 leaves) index"),
 -- and the fold-head lemma the second,
--- (proofs/Lib.antt:1077, "get_or (fold_levels e ls) zero zeros32 ≡ root_of ls");
+-- (proofs/Lib.antt:1099, "get_or (fold_levels e ls) zero zeros32 ≡ root_of ls");
 -- the `hl` squeeze is copied verbatim from the donor's own proof step (:2861-2862),
 -- its two arithmetic lemmas file-declared at :334 and :1165 -- nothing imported, no
 -- `unfolding` line. Premises stay the donor's three spec-side propositions,
@@ -3197,8 +3197,8 @@ verify-returns-clause-exact known =
   -- the row joined them: `at-top` reads slot 0 of the *exit* level, which the invariant's first
   -- conjunct says is `fold_levels loop-j.j (pad_pow2 padded-initial)`
   -- (proofs/Invariants.antt:229, "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)"), while
-  -- `path_at-root_of` (proofs/Lib.antt:475, "i < length ls → path_at ls i ≡ root_of ls") and
-  -- `get_or-fold_levels-head` (proofs/Lib.antt:1076-1077, "get_or (fold_levels e ls) zero zeros32 ≡ root_of ls") are
+  -- `path_at-root_of` (proofs/Lib.antt:497, "i < length ls → path_at ls i ≡ root_of ls") and
+  -- `get_or-fold_levels-head` (proofs/Lib.antt:1099-1100, "get_or (fold_levels e ls) zero zeros32 ≡ root_of ls") are
   -- stated at `log2 (length (pad_pow2 leaves))`. The exit test and the invariant's fuel
   -- conjunct squeeze `loop-j.j` onto `steps` (`verdict1.log:742`, "loop-j-test : { is : log2-steps.result ≤ loop-j.j; }";
   -- proofs/Invariants.antt:230, "now.j ≤ now.steps"), and three contract equations turn `steps` into
@@ -3224,7 +3224,7 @@ verify-returns-clause-exact known =
   -- ruling 32 (SL), wall 1 repair (A'): RK's `h` was the SOUND row's branch answer --
   -- `λ h. binds the goal's hypothesis, occurring once in the file at its :3020; this
   -- row binds no hypothesis, and premise four
-  -- (proofs/Lib.antt:497, "hash_eq (root_of ls) root ≡ true → hash_eq (path_at ls i) root ≡ true")
+  -- (proofs/Lib.antt:519, "hash_eq (root_of ls) root ≡ true → hash_eq (path_at ls i) root ≡ true")
   -- is answer-dependent, so the instance left the list: under `only` a name that
   -- never fires is an error (the block's own RK-era words, deleted with it). The
   -- testable cut is the row's provable congruence: `top-of-padding-is-path`
@@ -3262,7 +3262,7 @@ verify-returns-clause-exact known =
       known.loop-i-test.is, known.pad_pow2-padded.ensures.value, known.if-n.is, known.if-n-eq0.is,
         -- The refusal named its own gap: `did not look into … length known.args.proof.now`
         -- (mk-dev-JC.log, the block here). Premise 2 of the `path_ok_go-of-first` below IS that
-        -- term (proofs/Lib.antt:1312, "path_ok_first f ls i proof ≡ true → length proof ≡ f → path_ok_go f ls i proof ≡ true"), and its
+        -- term (proofs/Lib.antt:1351, "path_ok_first f ls i proof ≡ true → length proof ≡ f → path_ok_go f ls i proof ≡ true"), and its
         -- supplier is the passed guard at (src/lib.rt:824, "if proof.len() != steps {") -- the
         -- frame fact `known.if-len-steps.is`, cited by the row's final grind and by the sound
         -- sibling's pk two rows down, but not here: under `only` the hypotheses are just those
@@ -3374,7 +3374,7 @@ verify-returns-clause-sound known =
     -- used. `ℕ` and list rules are named because `only` does not read the file's default ruleset.
     -- one name, and the refusal itself handed it over: the model printed that the call
     -- `did not look into … length known.args.proof.now`, and the only declaration that reads that
-    -- term is `path_ok_go-of-first` (proofs/Lib.antt:1311-1312,
+    -- term is `path_ok_go-of-first` (proofs/Lib.antt:1350-1351,
     -- "path_ok_first f ls i proof ≡ true → length proof ≡ f → path_ok_go f ls i proof ≡ true")
     -- cited at the instance below, whose second premise nothing here could supply. That premise is
     -- the branch's guard record: `if-len-steps` at this program point is the positive variant
@@ -3472,7 +3472,7 @@ verify-returns-clause-sound known =
         -- (proofs/Invariants.antt:229, "now.padded ≡ fold_levels now.j (pad_pow2 now.padded-initial)"),
         -- so its left side wants `pad_pow2 known.pad_pow2-padded.result` -- no other entry here
         -- supplies that equation (PI's model floated `length known.pad_pow2-padded.result = 1`).
-        -- Audit: (proofs/Lib.antt:397, "(p level : List (List ℕ)) → p ≡ pad_pow2 level → pad_pow2 p ≡ p") is
+        -- Audit: (proofs/Lib.antt:419, "(p level : List (List ℕ)) → p ≡ pad_pow2 level → pad_pow2 p ≡ p") is
         -- idempotence transfer, not the bridge -- its premise has a different shape than
         -- `hp`'s sides (head-mismatch), nearest sibling `pad_pow2-idem` listed since MF, zero mis-commits.
         hp,
@@ -3502,7 +3502,7 @@ verify-returns-clause-sound known =
 -- list the old one cannot fire, and under `only` a name that never fires is an error. Its conclusion,
 -- read from its statement above, is "hash_eq (root_of ls) root ≡ true → hash_eq (path_at ls i) root ≡
 -- true" at exactly the goal's terms; premise two stays discharged by `length-pad_pow2` with
--- `pow2-log2-next_pow2` (proofs/Lib.antt:1165, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n").
+-- `pow2-log2-next_pow2` (proofs/Lib.antt:1187, "pow2 (log2 (next_pow2 n)) ≡ next_pow2 n").
         path_at-root_of-hash (pad_pow2 known.args.leaves.now) known.args.index
           known.args.root.now
         )
