@@ -1,0 +1,87 @@
+-- Loop invariants for `src/tests.rt`. Overflow of `20 * i` / `16 * i` is the fact the default
+-- tactic cannot invent: `i` is bounded by a row length, and the product is required to stay inside
+-- the address space before the index `20 * i + k` is formed.
+from RattleGenerated.Prelude use ThisTarget
+mod Tests {𝓁} ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use length, ℕ, ◌≡◌, ◌≤◌
+use Rattle.ntx_dht_wire.crate.given {𝓁} as goal
+
+abbrev pub tests-same : goal.tests-same-given {0}
+tests-same = record {
+  loop-k = λ now.
+    (now.k ≤ length now.args.a.now)
+    × (now.k ≤ length now.args.b.now)
+    × (length now.args.a.now ≡ length now.args.b.now)
+}
+
+abbrev pub tests-copy20 : goal.tests-copy20-given {0}
+tests-copy20 = record {
+  loop-i = λ now. (now.i ≤ 20) × (now.i ≤ length now.args.b.now)
+}
+
+abbrev pub tests-copy16 : goal.tests-copy16-given {0}
+tests-copy16 = record {
+  loop-i = λ now. (now.i ≤ 16) × (now.i ≤ length now.args.b.now)
+}
+
+abbrev pub tests-copy8 : goal.tests-copy8-given {0}
+tests-copy8 = record {
+  loop-i = λ now. (now.i ≤ 8) × (now.i ≤ length now.args.b.now)
+}
+
+abbrev pub tests-fill20 : goal.tests-fill20-given {0}
+tests-fill20 = record {
+  loop-i = λ now. now.i ≤ 20
+}
+
+abbrev pub tests-id_ramp : goal.tests-id_ramp-given {0}
+tests-id_ramp = record {
+  loop-i = λ now. now.i ≤ 20
+}
+
+abbrev pub tests-nodes_of_cmp : goal.tests-nodes_of_cmp-given {0}
+tests-nodes_of_cmp = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.n ≡ length now.args.kat.now.ports.now);
+  loop-k = λ now. now.k ≤ 20;
+  loop-k-2 = λ now. now.k ≤ 16
+}
+
+abbrev pub tests-peers_of_cmp : goal.tests-peers_of_cmp-given {0}
+tests-peers_of_cmp = record {
+  loop-i = λ now. now.i ≤ length now.ns
+}
+
+abbrev pub tests-nodes_match : goal.tests-nodes_match-given {0}
+tests-nodes_match = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.got.now)
+    × (length now.args.got.now ≡ length now.args.kat.now.ports.now);
+  loop-k = λ now. now.k ≤ 20;
+  loop-k-2 = λ now. now.k ≤ 16
+}
+
+abbrev pub tests-peers_match : goal.tests-peers_match-given {0}
+tests-peers_match = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.got.now)
+    × (length now.args.got.now ≡ length now.args.kat.now.ports.now);
+  loop-k = λ now. now.k ≤ 16
+}
+
+abbrev pub tests-xor_known : goal.tests-xor_known-given {0}
+tests-xor_known = record {
+  loop-i = λ now. now.i ≤ 20
+}
+
+abbrev pub tests-cmp_xor_rows : goal.tests-cmp_xor_rows-given {0}
+tests-cmp_xor_rows = record {
+  loop-i = λ now. now.i ≤ 20;
+  loop-i-2 = λ now. now.i ≤ 20
+}
+
+abbrev pub tests-nodes23_tail_ignored : goal.tests-nodes23_tail_ignored-given {0}
+tests-nodes23_tail_ignored = record {
+  loop-i = λ now. now.i ≤ 23
+}

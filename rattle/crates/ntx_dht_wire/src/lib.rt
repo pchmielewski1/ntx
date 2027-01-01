@@ -1,0 +1,1561 @@
+#![targets("x86_64-linux")]
+
+//! BEP 5's wire half: the bencode DHT message codec, the token, the transaction-id map, the XOR metric and
+//! the compact node/peer strings. The routing table, the buckets, RPC scheduling and the socket are
+//! `ntx_dht_rt`, the other half of Task 12.
+//!
+//! Four C files stand behind this crate and all four are read as the specification.
+//! `src/proto/ntx_dht_msg.{h,c}` is the message codec — four query builders, three response builders and
+//! `ntx_dht_msg_parse`, whose two arms are read line by line below. `src/proto/ntx_dht_token.{h,c}` is the
+//! token. `src/proto/ntx_dht_tid.{h,c}` is the transaction-id map. `src/proto/ntx_dht_xor.h` is the XOR
+//! metric, and the compact strings are `dht_compact_nodes_v4`/`dht_compact_nodes_v6`/`dht_hash_values` in
+//! `src/proto/ntx_dht.c`.
+//!
+//! What the C gives this crate:
+//!
+//!   * the token hashes the family byte and a **32-bit** bucket:
+//!     src/proto/ntx_dht_token.c:24, "buf[n++] = addr->family;" then
+//!     src/proto/ntx_dht_token.c:25-28, "buf[n++] = (uint8_t)(bucket >> 24); buf[n++] = (uint8_t)(bucket >> 16); buf[n++] = (uint8_t)(bucket >> 8); buf[n++] = (uint8_t)bucket;", and the bucket is
+//!     `unix_sec / NTX_DHT_TOKEN_WINDOW_S` -- src/proto/ntx_dht_token.h:7, "#define NTX_DHT_TOKEN_WINDOW_S 600u" is that window and
+//!     src/proto/ntx_dht_token.c:44, "build(c, addr, b - 1, prev);" is why `b - 1` wraps to 4294967295 there rather than going
+//!     negative;
+//!   * the tid map is a dense array -- src/proto/ntx_dht_tid.h:7, "#define NTX_DHT_TID_MAX 64" over
+//!     src/proto/ntx_dht_tid.h:26, "typedef struct { ntx_dht_tid_ent e[NTX_DHT_TID_MAX]; int n; } ntx_dht_tid_map;": a put that finds the tid **overwrites that entry in place**
+//!     (src/proto/ntx_dht_tid.c:33-34, "if (m->e[i].tid[0] == tid[0] && m->e[i].tid[1] == tid[1]) { m->e[i].addr = *addr;") and a take compacts the survivors down over the hole with
+//!     src/proto/ntx_dht_tid.c:69-70, "memmove(&m->e[i], &m->e[i + 1], (size_t)(m->n - i - 1) * sizeof m->e[0]); m->n--;", so the order of the rest survives;
+//!   * `ntx_dht_msg_parse` is tolerant and asymmetric: `want` is read at the **outer** level
+//!     src/proto/ntx_dht_msg.c:302, "const ntx_be *want = ntx_be_dict_get(&be, \"want\");" while the encoders emit it there too
+//!     (src/proto/ntx_dht_msg.c:111-112, "if (!want_n4 && !want_n6) return; mcur_key(c, \"want\");", called from src/proto/ntx_dht_msg.c:177, "mcur_want(&c, want_n4, want_n6);"), `port` and
+//!     `token` are read in `a` first and then at the top level
+//!     src/proto/ntx_dht_msg.c:311-312, "const ntx_be *ap = (a && a->t == NTX_BE_DICT) ? ntx_be_dict_get(a, \"port\") : NULL; const ntx_be *port = ntx_be_dict_get(&be, \"port\");" and src/proto/ntx_dht_msg.c:315-316, "const ntx_be *atok = (a && a->t == NTX_BE_DICT) ? ntx_be_dict_get(a, \"token\") : NULL; const ntx_be *qtok = ntx_be_dict_get(&be, \"token\"); /* announce_peer (legacy top-level) */", `target` and
+//!     `info_hash` have a top-level `n`/`info_hash` fallback (src/proto/ntx_dht_msg.c:286-287, "const ntx_be *nh = ntx_be_dict_get(&be, \"n\"); if (!nh) nh = ntx_be_dict_get(&be, \"info_hash\");" and
+//!     src/proto/ntx_dht_msg.c:293-294, "const ntx_be *at = ntx_be_dict_get(a, \"target\"); if (at && at->t == NTX_BE_STR && at->sn == 20) t = at;"), `port` is a wrapping cast src/proto/ntx_dht_msg.c:313, "if (ap && ap->t == NTX_BE_INT) v->port = (uint16_t)ap->i;",
+//!     the octets past the bencode value are accepted because the consumed count is never checked
+//!     src/proto/ntx_dht_msg.c:254-255, "size_t consumed = 0; if (ntx_be_parse(buf, n, &be, &consumed, 32, 65536) != 0) return -1;", and the response arm runs on `r` being a dictionary -- `y`
+//!     is never compared src/proto/ntx_dht_msg.c:324, "} else if (r && r->t == NTX_BE_DICT) {".
+//!
+//! What the C does not give it: an error encoder. `src/proto/ntx_dht_msg.h` declares *seven* builders
+//! and nothing else -- src/proto/ntx_dht_msg.h:41, "size_t ntx_dht_msg_enc_ping(uint8_t *pkt, size_t cap, const uint8_t tid[2], const uint8_t id[20]);" is the first of the four queries and
+//! src/proto/ntx_dht_msg.h:59, "size_t ntx_dht_msg_enc_r_get_peers(uint8_t *pkt, size_t cap, const uint8_t tid[2]," the last of the three responses -- and they answer `0`/`-1` with no
+//! error enum behind them, so this crate exports `None` and `false` and no `Err` type.
+//!
+//! Two shapes differ from the C by necessity, both disclosed where they are used. The stateful part of the
+//! tid map is a `struct ntx_dht_tid_map` behind a mutex; here the entries live in a caller-owned
+//! `Vec<TidEnt>` and the operations are free functions over `&mut Vec<TidEnt>`, exactly as ntx_btmsg's
+//! already-proven `bitfield_set(bf: &mut Vec<u8>, ...)` does it. And three reads the C takes from the
+//! environment are parameters instead: src/proto/ntx_dht_tid.c:8-12, "static uint64_t tid_mono_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L); }", whose clock becomes
+//! `tid_put`'s `now_ms` and the compact parsers' `now_ms`, and
+//! src/proto/ntx_dht_tid.c:92, "ntx_rand_bytes(tid, NTX_DHT_TID_LEN);", which becomes `tid_fresh`'s `draws`.
+
+use ntx_bencode::{Value, decode, dict_get, encode};
+use ntx_sha1::digest;
+
+#[cfg(test)]
+mod tests;
+
+// ---- the keys -------------------------------------------------------------------------
+//
+// `ntx_be_dict_add(b, "id", NTX_BE_STR, v->id, 20)` passes each name twice, once as a literal and once as
+// its length; here the two are one `&[u8]`. `specs/Lib.antt`'s `nm_*` are the same octets, so a contract
+// cannot be satisfied by a key different from the one the code writes.
+
+const K_A: &[u8] = b"a";
+const K_Q: &[u8] = b"q";
+const K_R: &[u8] = b"r";
+const K_T: &[u8] = b"t";
+const K_Y: &[u8] = b"y";
+const K_ID: &[u8] = b"id";
+const K_TARGET: &[u8] = b"target";
+const K_INFO_HASH: &[u8] = b"info_hash";
+const K_PORT: &[u8] = b"port";
+const K_TOKEN: &[u8] = b"token";
+const K_VALUES: &[u8] = b"values";
+const K_VALUES6: &[u8] = b"values6";
+const K_NODES: &[u8] = b"nodes";
+const K_NODES6: &[u8] = b"nodes6";
+const K_WANT: &[u8] = b"want";
+const K_N: &[u8] = b"n";
+const K_N4: &[u8] = b"n4";
+const K_N6: &[u8] = b"n6";
+const K_PING: &[u8] = b"ping";
+const K_FIND_NODE: &[u8] = b"find_node";
+const K_GET_PEERS: &[u8] = b"get_peers";
+const K_ANNOUNCE_PEER: &[u8] = b"announce_peer";
+
+// ---- the XOR metric --------------------------------------------------------------------
+//
+// mirrors src/proto/ntx_dht_xor.h. The three functions agree with each other by construction and with
+// nothing else, so each gets its own contract and the relations between them are in
+// proofs/Invariants.antt.
+
+/// `ntx_dht_xor` src/proto/ntx_dht_xor.h:9, "for (int i = 0; i < 20; i++) out[i] = (uint8_t)(a[i] ^ b[i]);", the whole of it at :8-10. The arguments are node ids,
+/// which is why they are arrays rather than slices: the C indexes
+#[total]
+pub fn xor(a: &[u8; 20], b: &[u8; 20]) -> [u8; 20]
+    ensures { result ≡ specs.xor_of a.now b.now }
+{
+    let mut out: [u8; 20] = [0; 20];
+    let mut i: usize = 0;
+    while i < 20 {
+        out[i] = a[i] ^ b[i];
+        i += 1;
+    }
+    out
+}
+
+/// `ntx_dht_id_cmp_xor` src/proto/ntx_dht_xor.h:20, "return memcmp(xa, xb, 20);", over the two XORs against `self_id` that
+/// src/proto/ntx_dht_xor.h:17-18, "xa[i] = (uint8_t)(a[i] ^ self[i]); xb[i] = (uint8_t)(b[i] ^ self[i]);" builds. The C hands back `memcmp`'s own `int` and only its
+/// **sign** is documented and consumed — by the closest-nodes sort — so the port returns the sign:
+/// ids are equal, 1 when `b` is. Not the differing octet's value, which is the other obvious reading of
+/// "the first difference" and would sort the same but compare different numbers.
+#[total]
+pub fn cmp_xor(a: &[u8; 20], b: &[u8; 20], self_id: &[u8; 20]) -> i64
+    ensures { result ≡ specs.cmp_xor_of a.now b.now self_id.now }
+{
+    let mut i: usize = 0;
+    while i < 20 {
+        let x = a[i] ^ self_id[i];
+        let y = b[i] ^ self_id[i];
+        if x < y {
+            return 0 - 1;
+        }
+        if x > y {
+            return 1;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// `ntx_dht_prefix_len` src/proto/ntx_dht_xor.h:25-27, "int n = 0; while (n < 20 && a[n] == b[n]) n++; return n;" — leading equal **octets**, 0..20. Not bits:
+/// the bit-level bucket key the brief described is src/proto/ntx_dht_rt.c:14, "return (int)((id[0] ^ rt->self_id[0]) >> 4);" under
+/// src/proto/ntx_dht_rt.h:22, "\"Split\" = fixed granularity NTX_DHT_RT_BUCKETS=16 (key = (id[0]^self_id[0])>>4,", which is `ntx_dht_rt`'s, not this crate's.
+#[total]
+pub fn prefix_len(a: &[u8; 20], b: &[u8; 20]) -> u8
+    ensures { result ≡ specs.prefix_len_of a.now b.now }
+{
+    let mut n: usize = 0;
+    while n < 20 {
+        if a[n] != b[n] {
+            return n as u8;
+        }
+        n += 1;
+    }
+    20
+}
+
+// ---- the token -------------------------------------------------------------------------
+//
+// mirrors src/proto/ntx_dht_token.{h,c}. Twenty-byte secret, an eight-byte token
+// src/proto/ntx_dht_token.h:6, "#define NTX_DHT_TOKEN_LEN 8", a 32-bit bucket, the family byte hashed, and one `'|'` for the
+// whole comparison.
+
+/// src/proto/ntx_dht_token.h:9, "typedef struct { uint8_t secret[20]; } ntx_dht_token_ctx;" is the whole context: the twenty-octet secret, an array rather
+/// than a `Vec` because `ntx_dht_token_init` fills exactly those twenty octets
+/// src/proto/ntx_dht_token.c:8, "ntx_rand_bytes(c->secret, sizeof(c->secret));" and the preimage hashes exactly twenty
+/// src/proto/ntx_dht_token.c:15, "memcpy(buf + n, c->secret, 20);". There is nothing else in the C's struct, so there is nothing
+/// else here.
+#[derive(Clone, Copy, Drop)]
+pub struct TokenCtx {
+    pub secret: [u8; 20],
+}
+
+/// The C's `build` src/proto/ntx_dht_token.c:13, "uint8_t buf[20 + 16 + 1 + 4];" — the whole of it is :11-32 — as a preimage and a
+/// digest: twenty secret octets, then the address — sixteen for a v6
+/// src/proto/ntx_dht_token.c:17-19, "if (addr->family == NTX_AF_INET6) { memcpy(buf + n, addr->u.v6, 16); n += 16;" and the **four stored** bytes otherwise
+/// src/proto/ntx_dht_token.c:20-23, "} else { memcpy(buf + n, &addr->u.v4, 4); n += 4; }" — then the family byte itself src/proto/ntx_dht_token.c:24, "buf[n++] = addr->family;",
+/// then the bucket big-endian src/proto/ntx_dht_token.c:25-28, "buf[n++] = (uint8_t)(bucket >> 24); buf[n++] = (uint8_t)(bucket >> 16); buf[n++] = (uint8_t)(bucket >> 8); buf[n++] = (uint8_t)bucket;".
+///
+/// Nothing in this function is optional: hashing sixteen zero-padded bytes for a v4 instead of four, or
+/// 0/1 instead of src/net/ntx_addr.h:8, "enum { NTX_AF_INET = 4, NTX_AF_INET6 = 6 };", is a different token, and `specs/preimage_of` is the one
+/// place the shape is written down.
+#[total]
+fn token_build(secret: &[u8; 20], addr: &Addr, bucket: u32) -> [u8; 8]
+    ensures { result ≡ specs.tok_of secret.now (specs.sa_of addr.now) bucket }
+{
+    let mut buf: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < 20 {
+        buf.push(secret[i]);
+        i += 1;
+    }
+    if addr.family == 6 {
+        i = 0;
+        while i < 16 {
+            buf.push(addr.octets[i]);
+            i += 1;
+        }
+    } else {
+        i = 0;
+        while i < 4 {
+            buf.push(addr.octets[i]);
+            i += 1;
+        }
+    }
+    buf.push(addr.family);
+    buf.push((bucket / 16777216) as u8);
+    buf.push(((bucket / 65536) % 256) as u8);
+    buf.push(((bucket / 256) % 256) as u8);
+    buf.push((bucket % 256) as u8);
+    let d = digest(&buf);
+    [ d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7] ]
+}
+
+/// `ntx_dht_token_issue` src/proto/ntx_dht_token.c:36, "build(c, addr, unix_sec / NTX_DHT_TOKEN_WINDOW_S, out);" — the whole of it is :34-36. Two things kept
+/// exactly: the **current** bucket only — there is no previous-bucket retry on the issue side and no
+/// failure answer, so the port returns eight octets and cannot say no — and `unix_sec` as a
+/// parameter rather than a `time(NULL)` read, which is what lets a proof and a KAT row name a moment
+/// at all src/proto/ntx_dht_token.h:13, "uint32_t unix_sec, uint8_t out[8]);".
+///
+/// The address is used **as given**. The C's `build` reads `addr->family` and the union straight out
+/// of the argument and nothing on this path folds a v4-mapped-v6 address, so a token minted for a
+/// v4-mapped-v6 address is *not* the token minted for the same v4 address. `norm_addr` is a
+/// `ntx_dht_tid.c` static and only `ntx_dht_tid_take` calls it (src/proto/ntx_dht_tid.c:60, "norm_addr(&src);" and
+/// src/proto/ntx_dht_tid.c:66, "norm_addr(&ea);"); `ntx_dht_token_verify` does not call it either, so neither does
+/// this port. A caller that wants the fold must do it before minting --
+/// src/proto/ntx_dht.c:498, "if (!ntx_dht_token_verify(&g_dht.tok, src, (uint32_t)time(NULL), v->token))" does not.
+#[total]
+pub fn token_issue(ctx: TokenCtx, addr: &Addr, unix_sec: u32) -> [u8; 8]
+    ensures { result ≡ specs.issue_of ctx.secret (specs.sa_of addr.now) unix_sec }
+{
+    token_build(&ctx.secret, addr, unix_sec / 600)
+}
+
+/// `ntx_dht_token_verify` — the whole of it is :39-47. Two buckets are built,
+/// src/proto/ntx_dht_token.c:43-44, "build(c, addr, b, cur); build(c, addr, b - 1, prev);", and both are compared src/proto/ntx_dht_token.c:46, "return ntx_ct_eq(cur, tok, NTX_DHT_TOKEN_LEN) | ntx_ct_eq(prev, tok, NTX_DHT_TOKEN_LEN);".
+///
+/// Three facts, each with its line:
+///
+///   * the window is **two** buckets — src/proto/ntx_dht_token.c:41, "uint32_t b = unix_sec / NTX_DHT_TOKEN_WINDOW_S;" is `unix_sec /` the window —
+///     so a token two buckets old fails (`test/t_dht_token.c`'s
+///     `verify-two-back` at `sec + 1200u`), which makes it an anti-replay window and not a cache;
+///   * src/proto/ntx_dht_token.c:44, "build(c, addr, b - 1, prev);" is unsigned arithmetic, so at bucket 0 the second arm compares
+///     against the token of bucket
+///     4294967295 — reachable by no `unix_sec`, since the largest issuable bucket is 7158278.
+///     `specs/wrap32_pred` is where the port says that out loud instead of letting a subtraction hide it;
+///   * the `|` is not `||` — src/proto/ntx_dht_token.c:45, "both compares always run: no early exit that leaks which window matched / how far */" says so in the C's own words — and
+///     src/crypto/ntx_ct.h:19, "1 iff a[0..n) == b[0..n). Always reads all n bytes; no early exit. */" is the same promise for the comparison itself.
+///     `octets_eq` below keeps that shape
+///     property, so it is said here and tested by a sabotage.
+///
+/// The address is **not** normalised: neither `build` nor `verify` folds a v4-mapped-v6 address, so
+/// a token minted for `::ffff:a.b.c.d` does not verify against `a.b.c.d`. The fold belongs to
+/// `ntx_dht_tid.c` and to `tid_take` alone.
+#[total]
+pub fn token_verify(ctx: TokenCtx, addr: &Addr, unix_sec: u32, tok: &[u8; 8]) -> bool
+    ensures { result ≡ specs.verify_of ctx.secret (specs.sa_of addr.now) unix_sec tok.now }
+{
+    let b = unix_sec / 600;
+    let cur = token_build(&ctx.secret, addr, b);
+    if octets_eq(&cur, tok) {
+        return true;
+    }
+    let prev = token_build(&ctx.secret, addr, specs_wrap32_pred(b));
+    octets_eq(&prev, tok)
+}
+
+/// src/crypto/ntx_ct.h:19, "1 iff a[0..n) == b[0..n). Always reads all n bytes; no early exit. */" with the shape of it kept: src/crypto/ntx_ct.h:24, "for (size_t i = 0; i < n; i++) d |= (uint8_t)(x[i] ^ y[i]);" folds the XOR of
+/// every pair, then the fold is compared with zero. No `!=` inside the loop — that would be the early
+/// return the C goes out of its way to avoid, and the crate's sabotage list is aimed at exactly
+/// here.
+#[total]
+fn octets_eq(x: &[u8; 8], y: &[u8; 8]) -> bool
+    ensures { result ≡ specs.beq x.now y.now }
+{
+    let mut acc: u8 = 0;
+    let mut i: usize = 0;
+    while i < 8 {
+        acc = acc | (x[i] ^ y[i]);
+        i += 1;
+    }
+    acc == 0
+}
+
+/// `b - 1` where `b` is the C's `uint32_t` — src/proto/ntx_dht_token.c:44, "build(c, addr, b - 1, prev);", read with
+/// src/proto/ntx_dht_token.h:13, "uint32_t unix_sec, uint8_t out[8]);". The wrap is the interesting
+/// part and it is a value, so it is a function: at 0 the answer is 4294967295.
+#[total]
+fn specs_wrap32_pred(b: u32) -> u32
+    ensures { result ≡ specs.wrap32_pred b }
+{
+    if b == 0 {
+        return 4294967295;
+    }
+    b - 1
+}
+
+// ---- addresses -------------------------------------------------------------------------
+//
+// mirrors src/net/ntx_addr.{h,c} and `ntx_dht_tid.c`'s `norm_addr`, which together decide what "the same
+// address" means on this wire.
+
+/// src/net/ntx_addr.h:10-17, "typedef struct ntx_addr { uint8_t family; /* NTX_AF_INET | NTX_AF_INET6 */ uint8_t _pad[3]; union { uint32_t v4; /* network byte order */ uint8_t v6[16]; /* network byte order */ } u; } ntx_addr;" seen as the union's sixteen bytes. src/net/ntx_addr.h:8, "enum { NTX_AF_INET = 4, NTX_AF_INET6 = 6 };" is why
+/// `family` is 4 or 6, and nothing is equal to anything across families until
+/// src/net/ntx_addr.c:64, "if (x->family != y->family) return 0;" has said so (see `addr_eq` below, and `specs/addr_eq_sa`).
+///
+/// A v4 keeps its four octets at 0..4 **in the order the wire wrote them** and zeros after that, because
+/// `ntx_addr_set_v4` src/net/ntx_addr.c:8-11, "void ntx_addr_set_v4(ntx_addr *a, uint32_t ip_net) { ntx_addr_clear(a); a->family = NTX_AF_INET; a->u.v4 = ip_net;" clears the union and stores the word unchanged —
+/// there is no `htonl` in that function, and
+/// adding a byteswap anywhere in this crate changes every token, every compact string and every equality.
+#[derive(Clone, Copy, Drop)]
+pub struct Addr {
+    pub family: u8,
+    pub octets: [u8; 16],
+}
+
+/// The v4-mapped fold, src/proto/ntx_dht_tid.c:14-15, "static void norm_addr(ntx_addr *a) { if (a->family != NTX_AF_INET6) return;" on this type. Only family 6 folds, the
+/// twelve-byte test is exact src/proto/ntx_dht_tid.c:17-18, "for (int i = 0; i < 10; i++) { if (v[i] != 0) return;" and src/proto/ntx_dht_tid.c:20, "if (v[10] != 0xFF || v[11] != 0xFF) return;", and
+/// the four surviving bytes keep their order because the word is assembled big-endian
+/// src/proto/ntx_dht_tid.c:21-22, "uint32_t ip = ((uint32_t)v[12] << 24) | ((uint32_t)v[13] << 16) | ((uint32_t)v[14] << 8) | (uint32_t)v[15];" and then stored plainly.
+///
+/// Private because it is a step of `tid_take` alone -- `ntx_dht_tid.c`'s static, and
+/// src/proto/ntx_dht_tid.c:60, "norm_addr(&src);" and src/proto/ntx_dht_tid.c:66, "norm_addr(&ea);" are its only two calls -- which
+/// states its own contract.
+#[total]
+fn norm_addr(a: &Addr) -> Addr
+    ensures { specs.sa_of result ≡ specs.norm_sa (specs.sa_of a.now) }
+{
+    if a.family != 6 {
+        return Addr { family: a.family, octets: a.octets };
+    }
+    let mut mapped = true;
+    let mut i: usize = 0;
+    while i < 10 {
+        if a.octets[i] != 0 {
+            mapped = false;
+        }
+        i += 1;
+    }
+    if a.octets[10] != 0xff || a.octets[11] != 0xff {
+        mapped = false;
+    }
+    if !mapped {
+        return Addr { family: 6, octets: a.octets };
+    }
+    let mut out: [u8; 16] = [0; 16];
+    i = 0;
+    while i < 4 {
+        out[i] = a.octets[12 + i];
+        i += 1;
+    }
+    Addr { family: 4, octets: out }
+}
+
+/// src/net/ntx_addr.c:63-67, "int ntx_addr_eq(const ntx_addr *x, const ntx_addr *y) { if (x->family != y->family) return 0; if (x->family == NTX_AF_INET) return x->u.v4 == y->u.v4; return memcmp(x->u.v6, y->u.v6, 16) == 0; }".
+///
+/// The v4 arm compares the **word**, so bytes past index 4 of a family-4 entry are not part of its
+/// equality; the C relies on every producer having cleared the union, and so does this port, which is why
+/// `parse_values_v4` and `parse_nodes_v4` write twelve explicit zeros. A v4 and a v6 are never equal —
+/// The first line of that quote, :64, runs before the mapped fold that `norm_addr` would have done,
+/// which is why `tid_take` normalises both sides itself and `test/t_dht_tid.c`'s `take_plain_v6_miss`
+/// passes.
+///
+/// By value, as the two readers above are: the contract is about the bytes, and the C takes pointers only
+/// to read them.
+#[total]
+pub fn addr_eq(x: Addr, y: Addr) -> bool
+    ensures { result ≡ specs.addr_eq_p x y }
+{
+    if x.family != y.family {
+        return false;
+    }
+    let n = if x.family == 4 { 4 } else { 16 };
+    let mut i: usize = 0;
+    let mut eq = true;
+    while i < n {
+        if x.octets[i] != y.octets[i] {
+            eq = false;
+        }
+        i += 1;
+    }
+    eq
+}
+
+/// A peer: the address and the port -- the `ntx_dht_stored_peer.p` that
+/// src/proto/ntx_dht.c:433, "memcpy(p, &h->peers4[i].p.addr.u.v4, 4);" and src/proto/ntx_dht.c:426, "memcpy(p, h->peers6[i].p.addr.u.v6, 16);" write into the compact strings.
+#[derive(Clone, Copy, Drop)]
+pub struct Peer {
+    pub addr: Addr,
+    pub port: u16,
+}
+
+/// A node: src/proto/ntx_dht_rt.h:13-19, "typedef struct { uint8_t id[20]; ntx_addr addr; uint16_t port; uint64_t last_seen_ms; uint8_t replied; } ntx_dht_node;" — the id, the address,
+/// the port, and the two bookkeeping fields the compact parsers fill in (`last_seen_ms` from the clock,
+/// `replied = 0`). `int replied` stays an integer: the C says `int`, `0`/`1`.
+#[derive(Clone, Copy, Drop)]
+pub struct Node {
+    pub id: [u8; 20],
+    pub addr: Addr,
+    pub port: u16,
+    pub last_seen_ms: u64,
+    pub replied: u8,
+}
+
+// ---- the compact parsers ---------------------------------------------------------------
+//
+// mirrors the four loops src/proto/ntx_dht_msg.c:14, "while (off + 26 <= n && count < cap) {", src/proto/ntx_dht_msg.c:33, "while (off + 6 <= n && count < cap) {",
+// src/proto/ntx_dht_msg.c:49, "while (off + 38 <= n && count < cap) {" and src/proto/ntx_dht_msg.c:66, "while (off + 18 <= n && count < cap) {", each behind
+// src/proto/ntx_dht_msg.c:11, "if (!p || !out || cap <= 0) return 0;", and they run from src/proto/ntx_dht_msg.c:9-10, "int ntx_dht_msg_parse_nodes(const uint8_t *p, size_t n, ntx_dht_node *out, int cap, uint64_t now_ms) {" to :73. A tail
+// shorter than one record is **ignored** — never an error, never a partial node, and no `% 26` or
+// `% 6` divisibility test anywhere in the file. `cap == 0` is zero records.
+
+/// `ntx_dht_msg_parse_nodes_v4`: 26 octets each, the id, the four stored address octets, and the port as
+/// it was written by src/proto/ntx_dht.c:344, "uint16_t be = htons(ns[i].port);", i.e. big-endian, read back by
+/// src/proto/ntx_dht_msg.c:21, "nd->port = (uint16_t)(((uint16_t)p[off + 24] << 8) | p[off + 25]);". The family is
+/// not in the string — the record's width says it — so the twelve trailing zeros `addr_eq` needs are
+/// written here.
+///
+/// `now_ms` is the octet-string-less field the C's parser fills from its own argument --
+/// src/proto/ntx_dht_msg.c:22, "nd->last_seen_ms = now_ms;" — a clock read the caller supplies instead; it is not part of the
+/// string, so the port takes it as a parameter and `test/t_dht_msg.c` can pin it.
+#[total]
+pub fn parse_nodes_v4(b: &[u8], cap: usize, now_ms: u64) -> Vec<Node>
+    ensures { specs.nodes_eqb (specs.nodes_v4_of b.now cap now_ms) result ≡ true }
+{
+    let mut out: Vec<Node> = Vec::new();
+    let mut off: usize = 0;
+    while off + 26 <= b.len() && out.len() < cap {
+        let mut id: [u8; 20] = [0; 20];
+        let mut k: usize = 0;
+        while k < 20 {
+            id[k] = b[off + k];
+            k += 1;
+        }
+        let mut octets: [u8; 16] = [0; 16];
+        k = 0;
+        while k < 4 {
+            octets[k] = b[off + 20 + k];
+            k += 1;
+        }
+        out.push(Node {
+            id,
+            addr: Addr { family: 4, octets },
+            port: 256 * (b[off + 24] as u16) + (b[off + 25] as u16),
+            last_seen_ms: now_ms,
+            replied: 0,
+        });
+        off += 26;
+    }
+    out
+}
+
+/// `ntx_dht_msg_parse_nodes_v6`: 38 octets, sixteen of address
+/// src/proto/ntx_dht.c:358, "memcpy(p + 20, ns[i].addr.u.v6, 16);" and the port src/proto/ntx_dht.c:359-360, "uint16_t be = htons(ns[i].port); memcpy(p + 36, &be, 2);", nothing padded.
+#[total]
+pub fn parse_nodes_v6(b: &[u8], cap: usize, now_ms: u64) -> Vec<Node>
+    ensures { specs.nodes_eqb (specs.nodes_v6_of b.now cap now_ms) result ≡ true }
+{
+    let mut out: Vec<Node> = Vec::new();
+    let mut off: usize = 0;
+    while off + 38 <= b.len() && out.len() < cap {
+        let mut id: [u8; 20] = [0; 20];
+        let mut k: usize = 0;
+        while k < 20 {
+            id[k] = b[off + k];
+            k += 1;
+        }
+        let mut octets: [u8; 16] = [0; 16];
+        k = 0;
+        while k < 16 {
+            octets[k] = b[off + 20 + k];
+            k += 1;
+        }
+        out.push(Node {
+            id,
+            addr: Addr { family: 6, octets },
+            port: 256 * (b[off + 36] as u16) + (b[off + 37] as u16),
+            last_seen_ms: now_ms,
+            replied: 0,
+        });
+        off += 38;
+    }
+    out
+}
+
+/// `ntx_dht_msg_parse_values_v4`: 6 octets each, the four stored address bytes and the port — the peers
+/// arm of `dht_hash_values` src/proto/ntx_dht.c:433, "memcpy(p, &h->peers4[i].p.addr.u.v4, 4);", which
+/// is why a `Peer` parsed here and written back with `compact_peers_v4` gives its own bytes.
+#[total]
+pub fn parse_values_v4(b: &[u8], cap: usize) -> Vec<Peer>
+    ensures { specs.peers_eqb (specs.values_v4_of b.now cap) result ≡ true }
+{
+    let mut out: Vec<Peer> = Vec::new();
+    let mut off: usize = 0;
+    while off + 6 <= b.len() && out.len() < cap {
+        let mut octets: [u8; 16] = [0; 16];
+        let mut k: usize = 0;
+        while k < 4 {
+            octets[k] = b[off + k];
+            k += 1;
+        }
+        out.push(Peer {
+            addr: Addr { family: 4, octets },
+            port: 256 * (b[off + 4] as u16) + (b[off + 5] as u16),
+        });
+        off += 6;
+    }
+    out
+}
+
+/// `ntx_dht_msg_parse_values_v6`: 18 octets, the sixteen of `u.v6` and the port,
+/// src/proto/ntx_dht.c:426, "memcpy(p, h->peers6[i].p.addr.u.v6, 16);" and src/proto/ntx_dht.c:427-428, "uint16_t be = htons(h->peers6[i].p.port); memcpy(p + 16, &be, 2);".
+#[total]
+pub fn parse_values_v6(b: &[u8], cap: usize) -> Vec<Peer>
+    ensures { specs.peers_eqb (specs.values_v6_of b.now cap) result ≡ true }
+{
+    let mut out: Vec<Peer> = Vec::new();
+    let mut off: usize = 0;
+    while off + 18 <= b.len() && out.len() < cap {
+        let mut octets: [u8; 16] = [0; 16];
+        let mut k: usize = 0;
+        while k < 16 {
+            octets[k] = b[off + k];
+            k += 1;
+        }
+        out.push(Peer {
+            addr: Addr { family: 6, octets },
+            port: 256 * (b[off + 16] as u16) + (b[off + 17] as u16),
+        });
+        off += 18;
+    }
+    out
+}
+
+// ---- the compact writers ---------------------------------------------------------------
+//
+// mirrors src/proto/ntx_dht.c:336, "static size_t dht_compact_nodes_v4(const ntx_dht_node *ns, int n, uint8_t *out, size_t cap) {", its v6 twin src/proto/ntx_dht.c:351, "static size_t dht_compact_nodes_v6(const ntx_dht_node *ns, int n, uint8_t *out, size_t cap) {" (the three run to :364
+// and :435) and the peers half of src/proto/ntx_dht.c:416-417, "static int dht_hash_values(const struct dht_hash *h, int family, uint8_t *out, size_t cap, size_t *out_len) {". All three are all-or-nothing:
+// src/proto/ntx_dht.c:338-339, "size_t need = (size_t)n * 26; if (cap < need) return 0;" and src/proto/ntx_dht.c:422, "if ((size_t)n * rec > cap) return 0;" mean a
+// cap that cannot hold every record yields **no** bytes, never a prefix — `specs/cap_pick` again.
+
+/// `dht_compact_nodes_v4`: id, the four stored address octets
+/// src/proto/ntx_dht.c:343, "memcpy(p + 20, &ns[i].addr.u.v4, 4);", and the `htons`'d port src/proto/ntx_dht.c:344-345, "uint16_t be = htons(ns[i].port); memcpy(p + 24, &be, 2);".
+/// a shift and a mask because that is `specs/be16_of`'s shape, and the two must agree byte for byte.
+#[total]
+pub fn compact_nodes_v4(ns: &[Node], cap: usize) -> Vec<u8>
+    ensures { result ≡ specs.cap_pick cap (specs.nodes_bytes4_of ns.now) }
+{
+    if cap / 26 < ns.len() {
+        return Vec::new();
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < ns.len() {
+        let mut k: usize = 0;
+        while k < 20 {
+            out.push(ns[i].id[k]);
+            k += 1;
+        }
+        k = 0;
+        while k < 4 {
+            out.push(ns[i].addr.octets[k]);
+            k += 1;
+        }
+        out.push((ns[i].port / 256) as u8);
+        out.push((ns[i].port % 256) as u8);
+        i += 1;
+    }
+    out
+}
+
+/// `dht_compact_nodes_v6`: the same with 38-octet records, sixteen address octets
+/// src/proto/ntx_dht.c:358, "memcpy(p + 20, ns[i].addr.u.v6, 16);" and the port src/proto/ntx_dht.c:359-360, "uint16_t be = htons(ns[i].port); memcpy(p + 36, &be, 2);". The two writers are
+/// named rather than their text quoted alone because :339 and :354 are the same five characters.
+#[total]
+pub fn compact_nodes_v6(ns: &[Node], cap: usize) -> Vec<u8>
+    ensures { result ≡ specs.cap_pick cap (specs.nodes_bytes6_of ns.now) }
+{
+    if cap / 38 < ns.len() {
+        return Vec::new();
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < ns.len() {
+        let mut k: usize = 0;
+        while k < 20 {
+            out.push(ns[i].id[k]);
+            k += 1;
+        }
+        k = 0;
+        while k < 16 {
+            out.push(ns[i].addr.octets[k]);
+            k += 1;
+        }
+        out.push((ns[i].port / 256) as u8);
+        out.push((ns[i].port % 256) as u8);
+        i += 1;
+    }
+    out
+}
+
+/// The peers form, `dht_hash_values` (`:423-434`): "size_t rec = (family == AF_INET) ? 6 : 18;" and the
+/// records without the id.
+#[total]
+pub fn compact_peers_v4(ps: &[Peer], cap: usize) -> Vec<u8>
+    ensures { result ≡ specs.cap_pick cap (specs.peers_bytes4_of ps.now) }
+{
+    if cap / 6 < ps.len() {
+        return Vec::new();
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < ps.len() {
+        let mut k: usize = 0;
+        while k < 4 {
+            out.push(ps[i].addr.octets[k]);
+            k += 1;
+        }
+        out.push((ps[i].port / 256) as u8);
+        out.push((ps[i].port % 256) as u8);
+        i += 1;
+    }
+    out
+}
+
+/// The v6 peers, 18 octets each.
+#[total]
+pub fn compact_peers_v6(ps: &[Peer], cap: usize) -> Vec<u8>
+    ensures { result ≡ specs.cap_pick cap (specs.peers_bytes6_of ps.now) }
+{
+    if cap / 18 < ps.len() {
+        return Vec::new();
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < ps.len() {
+        let mut k: usize = 0;
+        while k < 16 {
+            out.push(ps[i].addr.octets[k]);
+            k += 1;
+        }
+        out.push((ps[i].port / 256) as u8);
+        out.push((ps[i].port % 256) as u8);
+        i += 1;
+    }
+    out
+}
+
+// ---- the encoders ----------------------------------------------------------------------
+//
+// mirrors the seven builders of `src/proto/ntx_dht_msg.c` — src/proto/ntx_dht_msg.c:132-133, "size_t ntx_dht_msg_enc_ping(uint8_t *pkt, size_t cap, const uint8_t tid[2], const uint8_t id[20]) {" and
+// its three query twins to :248, and the three responses from src/proto/ntx_dht_msg.c:414-415, "size_t ntx_dht_msg_enc_r_get_peers(uint8_t *pkt, size_t cap, const uint8_t tid[2], const uint8_t id[20]," to
+// :431. Each of the C's is a sequence of `mcur_*` writes into a capped cursor and answers the
+// number of bytes written, 0 when the cap was too small: src/proto/ntx_dht_msg.c:120, "return c->fail ? 0 : c->pos;" behind
+// src/proto/ntx_dht_msg.c:86-88, "if (c->pos + n > c->cap) { c->fail = 1; return;". The port builds a `Value`, hands it to ntx_bencode's proven
+// `encode`, and applies the same all-or-nothing cap: a failure has no bytes to report, so `cap` is
+// the only observable refusal left and it stays a parameter in the C's position.
+//
+// The key order is the `mcur_key` sequence and it is the trap of this half of the crate. A query is `a`,
+// `q`, `t`, [`want`], `y` at the outer level, with the request's own fields inside `a` in the order of the
+// calls there. `want` is the one that surprises: BEP 5 documents it inside `a`, the C emits it at the
+// **outer** level between `t` and `y` — src/proto/ntx_dht_msg.c:110-112, "static void mcur_want(mcur *c, int want_n4, int want_n6) { if (!want_n4 && !want_n6) return; mcur_key(c, \"want\");" is the writer,
+// src/proto/ntx_dht_msg.c:177, "mcur_want(&c, want_n4, want_n6);" and src/proto/ntx_dht_msg.c:206, "mcur_want(&c, want_n4, want_n6);" are its two calls, and the
+// parser only ever reads it at the outer level src/proto/ntx_dht_msg.c:302, "const ntx_be *want = ntx_be_dict_get(&be, \"want\");". Both halves are the
+// C's, both are pinned by rows in `src/tests.rt`, and the list is emitted only when a flag is set,
+// src/proto/ntx_dht_msg.c:111, "if (!want_n4 && !want_n6) return;".
+
+/// `ntx_dht_msg_encode_ping` src/proto/ntx_dht_msg.c:136, "mcur_byte(&c, 'd');": the body is :135-153. `a` holds the
+/// twenty-octet `id` src/proto/ntx_dht_msg.c:140-142, "mcur_slen(&c, 20); mcur_raw(&c, id, 20); mcur_byte(&c, 'e');" and the outer level is
+#[total]
+pub fn encode_ping(cap: usize, tid: &[u8; 2], id: &[u8; 20]) -> Vec<u8>
+    ensures { result ≡ specs.cap_pick cap (specs.enc_ping_of tid.now id.now) }
+{
+    let mut a: Vec<(Vec<u8>, Value)> = Vec::new();
+    a.push((copy_bytes(K_ID), Value::Bytes(arr20(id))));
+    let mut top: Vec<(Vec<u8>, Value)> = Vec::new();
+    top.push((copy_bytes(K_A), Value::Dict(a)));
+    top.push((copy_bytes(K_Q), Value::Bytes(copy_bytes(K_PING))));
+    top.push((copy_bytes(K_T), Value::Bytes(arr2(tid))));
+    top.push((copy_bytes(K_Y), Value::Bytes(copy_bytes(K_Q))));
+    let msg = Value::Dict(top);
+    emit(encode(&msg), cap)
+}
+
+/// `ntx_dht_msg_encode_find_node` src/proto/ntx_dht_msg.c:160-161, "mcur c = {pkt, cap, 0, 0}; mcur_byte(&c, 'd');": `a` is `{id, target}` —
+/// src/proto/ntx_dht_msg.c:167-169, "mcur_key(&c, \"target\"); mcur_slen(&c, 20); mcur_raw(&c, n, 20);" puts the target in — `q` is `"find_node"`, and `want` is
+/// emitted when a flag is set src/proto/ntx_dht_msg.c:177, "mcur_want(&c, want_n4, want_n6);".
+#[total]
+pub fn encode_find_node(
+    cap: usize,
+    tid: &[u8; 2],
+    id: &[u8; 20],
+    target: &[u8; 20],
+    want_n4: bool,
+    want_n6: bool,
+) -> Vec<u8>
+    ensures {
+        result ≡ specs.cap_pick cap (specs.enc_find_node_of tid.now id.now target.now want_n4 want_n6)
+    }
+{
+    let mut a: Vec<(Vec<u8>, Value)> = Vec::new();
+    a.push((copy_bytes(K_ID), Value::Bytes(arr20(id))));
+    a.push((copy_bytes(K_TARGET), Value::Bytes(arr20(target))));
+    let mut top: Vec<(Vec<u8>, Value)> = Vec::new();
+    top.push((copy_bytes(K_A), Value::Dict(a)));
+    top.push((copy_bytes(K_Q), Value::Bytes(copy_bytes(K_FIND_NODE))));
+    top.push((copy_bytes(K_T), Value::Bytes(arr2(tid))));
+    if want_n4 || want_n6 {
+        top.push((copy_bytes(K_WANT), want_value(want_n4, want_n6)));
+    }
+    top.push((copy_bytes(K_Y), Value::Bytes(copy_bytes(K_Q))));
+    let msg = Value::Dict(top);
+    emit(encode(&msg), cap)
+}
+
+/// `ntx_dht_msg_encode_get_peers` src/proto/ntx_dht_msg.c:189-190, "mcur c = {pkt, cap, 0, 0}; mcur_byte(&c, 'd');": `a` is `{id, info_hash}` —
+/// src/proto/ntx_dht_msg.c:196-198, "mcur_key(&c, \"info_hash\"); mcur_slen(&c, 20); mcur_raw(&c, info_hash, 20);" is that key, `info_hash`, not `target`;
+/// detail a KAT row catches and a reviewer's eye does not.
+#[total]
+pub fn encode_get_peers(
+    cap: usize,
+    tid: &[u8; 2],
+    id: &[u8; 20],
+    info_hash: &[u8; 20],
+    want_n4: bool,
+    want_n6: bool,
+) -> Vec<u8>
+    ensures {
+        result ≡ specs.cap_pick cap (specs.enc_get_peers_of tid.now id.now info_hash.now want_n4 want_n6)
+    }
+{
+    let mut a: Vec<(Vec<u8>, Value)> = Vec::new();
+    a.push((copy_bytes(K_ID), Value::Bytes(arr20(id))));
+    a.push((copy_bytes(K_INFO_HASH), Value::Bytes(arr20(info_hash))));
+    let mut top: Vec<(Vec<u8>, Value)> = Vec::new();
+    top.push((copy_bytes(K_A), Value::Dict(a)));
+    top.push((copy_bytes(K_Q), Value::Bytes(copy_bytes(K_GET_PEERS))));
+    top.push((copy_bytes(K_T), Value::Bytes(arr2(tid))));
+    if want_n4 || want_n6 {
+        top.push((copy_bytes(K_WANT), want_value(want_n4, want_n6)));
+    }
+    top.push((copy_bytes(K_Y), Value::Bytes(copy_bytes(K_Q))));
+    let msg = Value::Dict(top);
+    emit(encode(&msg), cap)
+}
+
+/// `ntx_dht_msg_encode_announce_peer` src/proto/ntx_dht_msg.c:219, "mcur_byte(&c, 'd');": the body is :218-247 and `a` is
+/// `{id, info_hash, port, token}` — `port` as a bencode **integer**
+/// src/proto/ntx_dht_msg.c:229, "int plen = snprintf(portbuf, sizeof portbuf, \"4:porti%ue\", (unsigned)port);", unsigned, so the port is the number and not its bytes — and the
+/// token only when the C has one, src/proto/ntx_dht_msg.c:231, "if (token && token_len > 0) {": an empty token is an absent
+/// token, which is `specs/enc_announce_of`'s `has` flag.
+/// this function.
+#[total]
+pub fn encode_announce_peer(
+    cap: usize,
+    tid: &[u8; 2],
+    id: &[u8; 20],
+    info_hash: &[u8; 20],
+    port: u16,
+    token: &[u8],
+) -> Vec<u8>
+    ensures {
+        result ≡ specs.cap_pick cap (specs.enc_announce_of tid.now id.now info_hash.now port token.now
+          (ltb 0 (length token.now)))
+    }
+{
+    let mut a: Vec<(Vec<u8>, Value)> = Vec::new();
+    a.push((copy_bytes(K_ID), Value::Bytes(arr20(id))));
+    a.push((copy_bytes(K_INFO_HASH), Value::Bytes(arr20(info_hash))));
+    a.push((copy_bytes(K_PORT), Value::Int(port as i64)));
+    if 0 < token.len() {
+        a.push((copy_bytes(K_TOKEN), Value::Bytes(copy_bytes(token))));
+    }
+    let mut top: Vec<(Vec<u8>, Value)> = Vec::new();
+    top.push((copy_bytes(K_A), Value::Dict(a)));
+    top.push((copy_bytes(K_Q), Value::Bytes(copy_bytes(K_ANNOUNCE_PEER))));
+    top.push((copy_bytes(K_T), Value::Bytes(arr2(tid))));
+    top.push((copy_bytes(K_Y), Value::Bytes(copy_bytes(K_Q))));
+    let msg = Value::Dict(top);
+    emit(encode(&msg), cap)
+}
+
+/// The `ping` response, one of the three that run from src/proto/ntx_dht_msg.c:414-415, "size_t ntx_dht_msg_enc_r_get_peers(uint8_t *pkt, size_t cap, const uint8_t tid[2], const uint8_t id[20]," to :431 and
+/// share the two helpers src/proto/ntx_dht_msg.c:375, "static void mcur_r_head(mcur *c, const uint8_t id[20]) {" and src/proto/ntx_dht_msg.c:384-386, "static void mcur_r_tail(mcur *c, const uint8_t tid[2]) { mcur_byte(c, 'e'); /* closes r */ mcur_key(c, \"t\");". The
+/// C's own comment says the outer shape:
+/// src/proto/ntx_dht_msg.c:373, "Response (BEP9): outer { r: {...}, t: <tid> } — keys sorted: \"r\" < \"t\";" — `r` then `t`, and there is **no `y`**: the response builders never
+/// write one, which is why `View.is_q` needs only two values and why `parse` never compares `y`.
+#[total]
+pub fn encode_r_ping(cap: usize, tid: &[u8; 2], id: &[u8; 20]) -> Vec<u8>
+    ensures { result ≡ specs.cap_pick cap (specs.enc_r_ping_of tid.now id.now) }
+{
+    let mut r: Vec<(Vec<u8>, Value)> = Vec::new();
+    r.push((copy_bytes(K_ID), Value::Bytes(arr20(id))));
+    let mut top: Vec<(Vec<u8>, Value)> = Vec::new();
+    top.push((copy_bytes(K_R), Value::Dict(r)));
+    top.push((copy_bytes(K_T), Value::Bytes(arr2(tid))));
+    let msg = Value::Dict(top);
+    emit(encode(&msg), cap)
+}
+
+/// A `find_node` answer: `r` is `{id, nodes, nodes6}`, the two compact strings `dht_compact_nodes_v4` and
+/// `dht_compact_nodes_v6` produce. An empty string is an **absent** field here, not `4:nodes0:` —
+/// `mcur_opt_str` (`:366-371`, "if (!p || n == 0) return;") drops a NULL and a zero length alike, so the
+/// two write identical bytes and the port says "absent" with the empty slice.
+#[total]
+pub fn encode_r_find_node(
+    cap: usize,
+    tid: &[u8; 2],
+    id: &[u8; 20],
+    nodes: &[u8],
+    nodes6: &[u8],
+) -> Vec<u8>
+    ensures {
+        result ≡ specs.cap_pick cap (specs.enc_r_find_node_of tid.now id.now nodes.now nodes6.now)
+    }
+{
+    let mut r: Vec<(Vec<u8>, Value)> = Vec::new();
+    r.push((copy_bytes(K_ID), Value::Bytes(arr20(id))));
+    if 0 < nodes.len() {
+        r.push((copy_bytes(K_NODES), Value::Bytes(copy_bytes(nodes))));
+    }
+    if 0 < nodes6.len() {
+        r.push((copy_bytes(K_NODES6), Value::Bytes(copy_bytes(nodes6))));
+    }
+    let mut top: Vec<(Vec<u8>, Value)> = Vec::new();
+    top.push((copy_bytes(K_R), Value::Dict(r)));
+    top.push((copy_bytes(K_T), Value::Bytes(arr2(tid))));
+    let msg = Value::Dict(top);
+    emit(encode(&msg), cap)
+}
+
+/// A `get_peers` answer, the encoder with the most fields and the one whose order is easiest to get wrong:
+/// inside `r` the `mcur` calls run id, nodes, nodes6, **token**, values, values6 — `token` lands between
+/// `nodes6` and `values`, not at the end — and every string field goes through `mcur_opt_str`, so an empty
+/// one is absent.
+#[total]
+pub fn encode_r_get_peers(
+    cap: usize,
+    tid: &[u8; 2],
+    id: &[u8; 20],
+    token: &[u8],
+    values: &[u8],
+    values6: &[u8],
+    nodes: &[u8],
+    nodes6: &[u8],
+) -> Vec<u8>
+    ensures {
+        result ≡ specs.cap_pick cap (specs.enc_r_get_peers_of tid.now id.now token.now values.now
+          values6.now nodes.now nodes6.now)
+    }
+{
+    let mut r: Vec<(Vec<u8>, Value)> = Vec::new();
+    r.push((copy_bytes(K_ID), Value::Bytes(arr20(id))));
+    if 0 < nodes.len() {
+        r.push((copy_bytes(K_NODES), Value::Bytes(copy_bytes(nodes))));
+    }
+    if 0 < nodes6.len() {
+        r.push((copy_bytes(K_NODES6), Value::Bytes(copy_bytes(nodes6))));
+    }
+    if 0 < token.len() {
+        r.push((copy_bytes(K_TOKEN), Value::Bytes(copy_bytes(token))));
+    }
+    if 0 < values.len() {
+        r.push((copy_bytes(K_VALUES), Value::Bytes(copy_bytes(values))));
+    }
+    if 0 < values6.len() {
+        r.push((copy_bytes(K_VALUES6), Value::Bytes(copy_bytes(values6))));
+    }
+    let mut top: Vec<(Vec<u8>, Value)> = Vec::new();
+    top.push((copy_bytes(K_R), Value::Dict(r)));
+    top.push((copy_bytes(K_T), Value::Bytes(arr2(tid))));
+    let msg = Value::Dict(top);
+    emit(encode(&msg), cap)
+}
+
+// ---- the encoder's parts ---------------------------------------------------------------
+
+/// The cursor's all-or-nothing cap: src/proto/ntx_dht_msg.c:86-88, "if (c->pos + n > c->cap) { c->fail = 1; return;" sets the fail bit and
+/// src/proto/ntx_dht_msg.c:120, "return c->fail ? 0 : c->pos;" then answers 0 for the whole packet — a value that does not fit
+/// is no value at all. `Vec::new()` rather than a truncation, which is what `specs/cap_pick` says.
+#[total]
+fn emit(body: Vec<u8>, cap: usize) -> Vec<u8>
+    ensures { result ≡ specs.cap_pick cap body }
+{
+    if cap < body.len() {
+        return Vec::new();
+    }
+    body
+}
+
+/// src/proto/ntx_dht_msg.c:110-117, "static void mcur_want(mcur *c, int want_n4, int want_n6) { if (!want_n4 && !want_n6) return; mcur_key(c, \"want\"); mcur_byte(c, 'l'); if (want_n4) mcur_key(c, \"n4\"); if (want_n6) mcur_key(c, \"n6\"); mcur_byte(c, 'e'); }": the list, then `"n4"` if that flag is set,
+/// then `"n6"` if that one is, then the end marker — each member a 2-octet string, and the caller
+/// has already
+/// refused the both-false case.
+#[total]
+fn want_value(n4: bool, n6: bool) -> Value
+    ensures { result ≡ specs.want_value n4 n6 }
+{
+    let mut xs: Vec<Value> = Vec::new();
+    if n4 {
+        xs.push(Value::Bytes(copy_bytes(K_N4)));
+    }
+    if n6 {
+        xs.push(Value::Bytes(copy_bytes(K_N6)));
+    }
+    Value::List(xs)
+}
+
+/// `copy_bytes` is ntx_torrent_meta's proven way to turn a borrow into an owned `Vec`
+/// rattle/crates/ntx_torrent_meta/src/lib.rt:168, "fn copy_bytes(b: &[u8]) -> Vec<u8>": `Vec`'s derived `Clone` is `total_if` its
+/// elements' is, and a loop that says `b.now` borrows nothing from the allocator.
+#[total]
+fn copy_bytes(b: &[u8]) -> Vec<u8>
+    ensures { result ≡ b.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < b.len() {
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The fixed-width copies, which are the C's fixed-length writes: src/proto/ntx_dht_msg.c:141, "mcur_raw(&c, id, 20);" and
+/// src/proto/ntx_dht_msg.c:147-148, "mcur_slen(&c, 2); mcur_raw(&c, tid, 2);". Element order is preserved by construction and the loop bound
+/// is the array's own length, so no
+/// contract has to talk about a length the caller might have got wrong.
+#[total]
+fn arr20(b: &[u8; 20]) -> Vec<u8>
+    ensures { result ≡ b.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < 20 {
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn arr2(b: &[u8; 2]) -> Vec<u8>
+    ensures { result ≡ b.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(b[0]);
+    out.push(b[1]);
+    out
+}
+
+/// Byte-string equality as a loop, so that no part of this crate depends on how a slice's `==` is defined:
+/// equal lengths and every pair equal, which is `memcmp(...) == 0` and `specs/beq`.
+#[total]
+fn bytes_eq(x: &[u8], y: &[u8]) -> bool
+    ensures { result ≡ specs.beq x.now y.now }
+{
+    if x.len() != y.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut eq = true;
+    while i < x.len() {
+        if x[i] != y[i] {
+            eq = false;
+        }
+        i += 1;
+    }
+    eq
+}
+
+// ---- the parse -------------------------------------------------------------------------
+//
+// mirrors the C's parser, one test per line of it:
+// src/proto/ntx_dht_msg.c:250-251, "int ntx_dht_msg_parse(const uint8_t *buf, size_t n, ntx_dht_msg_view *v) { if (!buf || !v || n == 0) return -1;", which runs to :362. The readers are ntx_bencode's own
+// `dict_get`, whose contract is `specs/lookup` over `specs/entries_of` — the same pair the specs
+// below are written with, so the tie between the two is one the prover can see rather than one this
+// file asserts.
+
+/// src/proto/ntx_dht_msg.c:250-251, "int ntx_dht_msg_parse(const uint8_t *buf, size_t n, ntx_dht_msg_view *v) { if (!buf || !v || n == 0) return -1;" with `0`/`-1` become `Some`/`None`.
+///
+/// The buffer is decoded with the C's own budgets
+/// src/proto/ntx_dht_msg.c:255, "if (ntx_be_parse(buf, n, &be, &consumed, 32, 65536) != 0) return -1;" — 32 deep, 65536 wide. `ntx_be_parse` itself
+/// refuses a buffer whose value does not fill it
+/// (src/proto/ntx_bencode.c:242, "if (!node || p.pos != n) {"), so trailing octets are a parse
+/// failure; the KAT row `resp-trailing-garbage` is that refusal.
+///
+/// A buffer that does not decode, or decodes to something that is not a dictionary
+/// src/proto/ntx_dht_msg.c:256, "if (be.t != NTX_BE_DICT) {", yields `None` for the reason the C gives it: there is nothing to
+/// look a key
+/// up in, which is `specs/entries_of` answering `[]`.
+#[total]
+pub fn parse(data: &[u8]) -> Option<View>
+    ensures { specs.parse_ok data.now result }
+{
+    let pair = match decode(data, 32, 65536) {
+        Some(p) => p,
+        None => return None,
+    };
+    view_of_value(&pair.0)
+}
+
+/// The two arms, exactly as `ntx_dht_msg_parse` takes them:
+///
+///   * `t` must be a **non-empty** string (`:261`, "if (!t || t->t != NTX_BE_STR || t->sn == 0)"), so the
+///     empty string is not a transaction id and the whole parse fails;
+///   * `y` equal to the one-byte string `"q"` (`:269`, "if (y && y->t == NTX_BE_STR && y->sn == 1 &&
+///     y->sp[0] == 'q')") selects the query arm. `y` absent is not an error and `"err"` is not an error:
+///     both fall through to the response arm, which requires `r` to be a dictionary (`:324`). A dictionary
+///     with no `y` at all and an `r` dictionary **is** a response;
+///   * the query arm needs `q` to be a string or the whole parse fails (`:271`), reads `id` from `a`
+///     (`:280`), `info_hash` and `target` with their top-level `n`/`info_hash` fallbacks (`:286-301`),
+///     `want` at the **top** level (`:302-310`), `port` in `a` then at the top (`:311-314`) and `token`
+///     likewise (`:315-323`). It never fills `nodes`/`nodes6`/`values`/`values6`;
+///   * the response arm reads only from `r`: `id` behind the twenty-octet gate (`:328`), then `token`,
+///     `values`, `values6`, `nodes`, `nodes6` (`:333-354`). It never touches `info_hash`, `target`, `want`
+///     or `port`, and never compares `y`.
+#[total]
+fn view_of_value(v: &Value) -> Option<View>
+    ensures { specs.view_ok v.now result ≡ true }
+{
+    let tid = match bytes_at(v, K_T) {
+        Some(t) => {
+            if t.len() == 0 {
+                return None;
+            }
+            t
+        }
+        None => return None,
+    };
+    // `:269`. `is_q` is the C's `v->y`, which the builders only ever set to "q" or "r" and the parser only
+    // ever tests against 'q' — so two values, not a byte string.
+    let is_q = match bytes_at(v, K_Y) {
+        Some(yb) => bytes_eq(&yb, K_Q),
+        None => false,
+    };
+    if is_q {
+        // `:271`, "if (!q || q->t != NTX_BE_STR) { ... return -1; }" — an absent `q` and a non-string `q`
+        // are the same failure.
+        let qb = match bytes_at(v, K_Q) {
+            Some(b) => b,
+            None => return None,
+        };
+        // `:277-278`, and every read below that goes through `a` answers `None` when `a` is absent or is
+        // not a dictionary: the C's "(a && a->t == NTX_BE_DICT) ? ntx_be_dict_get(a, ...) : NULL"
+        // (`:285`, `:311`, `:315`) is `dict_get` of a non-dict, which is `None`.
+        let none = Value::Dict(Vec::new());
+        let a = match dict_get(v, K_A) {
+            Some(av) => av,
+            None => &none,
+        };
+        let q = qname_of(&qb);
+        let id = bytes20_at(a, K_ID);
+        // `:286-289`, "const ntx_be *nh = ntx_be_dict_get(&be, \"n\"); if (!nh) nh =
+        // ntx_be_dict_get(&be, \"info_hash\");" then `:289`'s twenty-octet gate. Both candidates are
+        // top-level and `n` wins when both are present.
+        // `:288`, announce's `info_hash` from `a` first, then the legacy pair.
+        let info_hash = match bytes20_at(a, K_INFO_HASH) {
+            Some(x) => Some(x),
+            None => legacy_nh(v),
+        };
+        // `:290-301`, "target = a.target (BEP10); tolerant fallback top-level n/info_hash (legacy)" — and
+        // read only for a `find_node`. An unknown name is the C's `v->q == NULL`, so `:290`'s "if (v->q &&
+        // strcmp(v->q, \"find_node\") == 0)" cannot hold and there is no target at all.
+        let target = match q {
+            Some(Q::FindNode) => match bytes20_at(a, K_TARGET) {
+                Some(x) => Some(x),
+                None => legacy_nh(v),
+            },
+            _ => None,
+        };
+        // `:311-314`, `port` from `a`, else from the top level, else the zero the view started with; the
+        // C's `(uint16_t)ap->i` is a wrap, which `u16_of` is.
+        let port = match int_at(a, K_PORT) {
+            Some(z) => u16_of(z),
+            None => match int_at(v, K_PORT) {
+                Some(z) => u16_of(z),
+                None => 0,
+            },
+        };
+        // `:315-323`, "announce_peer (legacy top-level)": `token` from `a`, then from the top level.
+        let token = match bytes_at(a, K_TOKEN) {
+            Some(b) => Some(b),
+            None => bytes_at(v, K_TOKEN),
+        };
+        Some(View {
+            tid,
+            is_q,
+            q,
+            id,
+            target,
+            info_hash,
+            // `:302-310`, and note the receiver: `want` is looked up in `be`, **not** in `a`, whatever the
+            // encoders above did with it.
+            want_n4: want_has(v, K_N4),
+            want_n6: want_has(v, K_N6),
+            port,
+            nodes: None,
+            nodes6: None,
+            values: None,
+            values6: None,
+            token,
+        })
+    } else {
+        // `:324`, "} else if (r && r->t == NTX_BE_DICT) {" — a dictionary, or the parse fails. `y` is not
+        // compared on this path, so no arm here reads it and there is no error arm to read it in.
+        let r = match dict_get(v, K_R) {
+            Some(rv) => {
+                if is_dict(rv) {
+                    rv
+                } else {
+                    return None;
+                }
+            }
+            None => return None,
+        };
+        Some(View {
+            tid,
+            is_q: false,
+            q: None,
+            id: bytes20_at(r, K_ID),
+            target: None,
+            info_hash: None,
+            want_n4: false,
+            want_n6: false,
+            port: 0,
+            nodes: bytes_at(r, K_NODES),
+            nodes6: bytes_at(r, K_NODES6),
+            values: bytes_at(r, K_VALUES),
+            values6: bytes_at(r, K_VALUES6),
+            token: bytes_at(r, K_TOKEN),
+        })
+    }
+}
+
+/// The C's src/proto/ntx_bencode.c:276, "const ntx_be *ntx_be_dict_get(const ntx_be *d, const char *key) {" — its match is
+/// src/proto/ntx_bencode.c:281, "if (k->t == NTX_BE_STR && k->sn == klen && memcmp(k->sp, key, klen) == 0) return d->v[i];" — used as a string: `sp`/`sn` when the value is a
+/// `NTX_BE_STR`, nothing when it is an int, a list or a dict — the `&&`-chains of the C's `:261` and
+/// `:317`.
+#[total]
+fn bytes_at(v: &Value, k: &[u8]) -> Option<Vec<u8>>
+    ensures { elim (specs.bytes_at v.now k.now) [ Some b ↦ result ≡ Some b | None ↦ result ≡ None ] }
+{
+    match dict_get(v, k) {
+        Some(Value::Bytes(b)) => Some(copy_bytes(b)),
+        _ => None,
+    }
+}
+
+/// The `&& x->sn == 20` the fixed-width fields add on top (`:280`, `:289`, `:328`).
+#[total]
+fn bytes20_at(v: &Value, k: &[u8]) -> Option<Vec<u8>>
+    ensures { elim (specs.bytes20_at v.now k.now) [ Some b ↦ result ≡ Some b | None ↦ result ≡ None ] }
+{
+    match bytes_at(v, k) {
+        Some(b) => {
+            if b.len() == 20 {
+                Some(b)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+/// A `NTX_BE_INT` field, `:313`'s "if (ap && ap->t == NTX_BE_INT)", with `i64` as the C's `int64_t i`.
+#[total]
+fn int_at(v: &Value, k: &[u8]) -> Option<i64>
+    ensures { elim (specs.int_at v.now k.now) [ Some z ↦ result ≡ Some z | None ↦ result ≡ None ] }
+{
+    match dict_get(v, k) {
+        Some(Value::Int(z)) => Some(*z),
+        _ => None,
+    }
+}
+
+/// Whether the value is a dictionary — `:324`'s "r->t == NTX_BE_DICT" and nothing else.
+#[total]
+fn is_dict(v: &Value) -> bool
+    ensures { result ≡ specs.is_dict v.now }
+{
+    match v {
+        Value::Dict(_) => true,
+        _ => false,
+    }
+}
+
+/// `:302-310`, "const ntx_be *want = ntx_be_dict_get(&be, \"want\"); ... if (w->t != NTX_BE_STR || w->sn
+/// != 2) continue;". The `continue` is the whole member rule: a 3-octet `"n4x"` is skipped and a later
+/// member still counts, and a `want` that is not a list sets nothing. Read from the value the caller
+/// hands, which for both flags is the **outer** dictionary.
+#[total]
+fn want_has(v: &Value, nm: &[u8]) -> bool
+    ensures { result ≡ specs.want_has v.now nm.now }
+{
+    let mut set = false;
+    match dict_get(v, K_WANT) {
+        Some(Value::List(xs)) => {
+            let mut i: usize = 0;
+            while i < xs.len() {
+                if !set {
+                    let two = match &xs[i] {
+                        Value::Bytes(b) => b.len() == 2 && bytes_eq(b, nm),
+                        _ => false,
+                    };
+                    if two {
+                        set = true;
+                    }
+                }
+                i += 1;
+            }
+        }
+        _ => {}
+    }
+    set
+}
+
+/// `(uint16_t)ap->i` (`:313`) is a wrap, not a clamp and not an error: −1 comes back as 65535 and 70000 as
+/// 4464. Spelled as arithmetic rather than left to a cast so that `specs/u16_of` and this are the same
+/// function by name.
+#[total]
+fn u16_of(z: i64) -> u16
+    ensures { result ≡ specs.u16_of z }
+{
+    if z < 0 {
+        // `0 - z` overflows at `i64::MIN`; the magnitude of that value is `2^63`,
+        // the same split `ntx_bencode`'s `magnitude_of` walks around.
+        let mag: usize = if z == -9223372036854775807 - 1 {
+            9223372036854775808
+        } else {
+            (0 - z) as usize
+        };
+        let m = mag % 65536;
+        if m == 0 {
+            return 0;
+        }
+        return (65536 - m) as u16;
+    }
+    (z % 65536) as u16
+}
+
+/// `:286-287`'s legacy pair for `info_hash` and for `find_node`'s `target`, each candidate still having to
+/// be a twenty-octet string before it is used (`:289`).
+#[total]
+fn legacy_nh(v: &Value) -> Option<Vec<u8>>
+    ensures { elim (specs.top_nh v.now) [ Some b ↦ result ≡ Some b | None ↦ result ≡ None ] }
+{
+    match bytes20_at(v, K_N) {
+        Some(b) => Some(b),
+        None => bytes20_at(v, K_INFO_HASH),
+    }
+}
+
+/// src/proto/ntx_dht_msg.c:124, "static const char *qname_of(const uint8_t *sp, size_t sn) {", :124-130: the four names BEP 5 defines, matched by length and
+/// bytes — src/proto/ntx_dht_msg.c:125, "if (sn == 4 && memcmp(sp, \"ping\", 4) == 0) return \"ping\";" is the first arm and src/proto/ntx_dht_msg.c:128, "if (sn == 13 && memcmp(sp, \"announce_peer\", 13) == 0) return \"announce_peer\";" the
+/// last — and src/proto/ntx_dht_msg.c:129, "return NULL;" for anything else. The C's `NULL` covers "unknown
+/// name" and "no name" with one answer and the C's `:290` treats them alike, so the port's `None`
+/// does too.
+///
+/// The second arm is not the nine-character name: src/proto/ntx_dht_msg.c:126,
+/// "if (sn == 10 && memcmp(sp, \"find_node\", 10) == 0) return \"find_node\";" asks for ten octets from a
+/// nine-character literal, so the tenth byte compared is that literal's NUL. The needle here is therefore
+/// the nine octets of `find_node` with a zero pushed on the end — which is what the C's `memcmp` reaches
+/// for. A legal BEP 10 `9:find_node` is `None` here and `NULL` there, and `:290`'s target block goes
+/// unreached with it; the probe of `tools/gen_vectors.py`'s `dht` family says so, and `src/tests.rt` pins
+/// it in both directions.
+#[total]
+pub fn qname_of(q: &[u8]) -> Option<Q>
+    ensures { result ≡ specs.qname_of_q q.now }
+{
+    if bytes_eq(q, K_PING) {
+        return Some(Q::Ping);
+    }
+    let mut find_node_nul: Vec<u8> = copy_bytes(K_FIND_NODE);
+    find_node_nul.push(0);
+    if bytes_eq(q, &find_node_nul) {
+        return Some(Q::FindNode);
+    }
+    if bytes_eq(q, K_GET_PEERS) {
+        return Some(Q::GetPeers);
+    }
+    if bytes_eq(q, K_ANNOUNCE_PEER) {
+        return Some(Q::AnnouncePeer);
+    }
+    None
+}
+
+// ---- the transaction-id map ------------------------------------------------------------
+//
+// mirrors src/proto/ntx_dht_tid.{h,c}: the dense array, the in-place overwrite, the compaction, the strict
+// `>` and the `{0,0}` exhaustion. The map is the caller's `Vec<TidEnt>`; an empty vector is the C's
+// `m->n == 0`, and the C's `if (!m || !tid) return -1;` (`:31`, `:58`) has nothing to say about it beyond
+// finding nothing.
+
+/// src/proto/ntx_dht_tid.h:16-24, "typedef struct { uint8_t tid[2]; ntx_addr addr; uint16_t port; uint64_t sent_ms; ntx_dht_tid_kind kind; int slot; /* lookup slot; -1 = none */ int family; /* NTX_AF_INET / NTX_AF_INET6 (send socket) */ } ntx_dht_tid_ent;". `family` is its own field and not read back
+/// out of `addr` because the C's is: "int family; /* NTX_AF_INET / NTX_AF_INET6 (send socket) */"
+/// (`:23`) records which socket the request went out of, which for a v4-mapped-v6 store is not what
+/// `addr` says. `slot` is `int slot; /* lookup slot; -1 = none */` (`:22`), so it keeps the
+/// signedness.
+#[derive(Clone, Copy, Drop)]
+pub struct TidEnt {
+    pub tid: [u8; 2],
+    pub addr: Addr,
+    pub port: u16,
+    pub sent_ms: u64,
+    pub kind: Kind,
+    pub slot: i64,
+    pub family: u8,
+}
+
+/// src/proto/ntx_dht_tid.h:9-14, "typedef enum { NTX_DHT_TK_PING = 0, NTX_DHT_TK_FIND_NODE, NTX_DHT_TK_GET_PEERS, NTX_DHT_TK_ANNOUNCE } ntx_dht_tid_kind;". The names carry a `Tk` prefix so that this enum's constructors and
+/// `Q`'s can both be named bare in a contract, which is what the checker asks for.
+#[derive(Clone, Copy, Drop)]
+pub enum Kind {
+    TkPing,
+    TkFindNode,
+    TkGetPeers,
+    TkAnnounce,
+}
+
+/// The four BEP 5 query names. There is no `enum ntx_dht_q` anywhere in this tree — the view's `q` is a
+/// `const char *` and the only place the four are named together is
+/// src/proto/ntx_dht_msg.c:125, "if (sn == 4 && memcmp(sp, \"ping\", 4) == 0) return \"ping\";", with src/proto/ntx_dht_msg.c:128, "if (sn == 13 && memcmp(sp, \"announce_peer\", 13) == 0) return \"announce_peer\";" the last of them.
+#[derive(Clone, Copy, Drop)]
+pub enum Q {
+    Ping,
+    FindNode,
+    GetPeers,
+    AnnouncePeer,
+}
+
+/// src/proto/ntx_dht_msg.h:22-23, "typedef struct { const uint8_t *tid; size_t tid_len; /* typically 2 B */", the parse output — that is the `tid`/`tid_len` pair, src/proto/ntx_dht_msg.h:24, "const char *y; /* \"q\" | \"r\" */"
+/// is `v->y` and src/proto/ntx_dht_msg.h:36, "} ntx_dht_msg_view;" closes the struct — with the `const char *`/`int`
+/// fields as an `Option`/`Bool`, and every `sp`/`sn` pair as an `Option<Vec<u8>>` — so "absent" has
+/// one meaning, which is the C's `NULL` and not the empty string.
+/// `is_q` is `v->y`, which the builders only ever write as `"q"` or `"r"` and the parser only ever
+/// tests for `'q'` (the C's `:269`, `:275`, `:325`).
+#[derive(Clone, Drop)]
+pub struct View {
+    pub tid: Vec<u8>,
+    pub is_q: bool,
+    pub q: Option<Q>,
+    pub id: Option<Vec<u8>>,
+    pub target: Option<Vec<u8>>,
+    pub info_hash: Option<Vec<u8>>,
+    pub want_n4: bool,
+    pub want_n6: bool,
+    pub port: u16,
+    pub nodes: Option<Vec<u8>>,
+    pub nodes6: Option<Vec<u8>>,
+    pub values: Option<Vec<u8>>,
+    pub values6: Option<Vec<u8>>,
+    pub token: Option<Vec<u8>>,
+}
+
+/// src/proto/ntx_dht_tid.c:30-31, "int ntx_dht_tid_put(ntx_dht_tid_map *m, const uint8_t tid[2], const ntx_addr *addr, uint16_t port, ntx_dht_tid_kind kind, int slot, int family) {", :30-55, as `true`/`false` over the caller's array. The two
+/// rules, each with its line:
+///
+///   * an existing tid is **overwritten in place**: src/proto/ntx_dht_tid.c:33, "if (m->e[i].tid[0] == tid[0] && m->e[i].tid[1] == tid[1]) {" is the scan's test
+///     and src/proto/ntx_dht_tid.c:34-40, "m->e[i].addr = *addr; m->e[i].port = port; m->e[i].sent_ms = tid_mono_ms(); m->e[i].kind = kind; m->e[i].slot = slot; m->e[i].family = family; return 0;" assigns every field and returns, so the array keeps its
+///     length, its order and the entry's position. The "occupied slot refuses the second put" the
+///     brief described is not this function;
+///   * a new tid appends while there is room, and src/proto/ntx_dht_tid.c:43, "if (m->n >= NTX_DHT_TID_MAX) return -1;" — over
+///     src/proto/ntx_dht_tid.h:7, "#define NTX_DHT_TID_MAX 64" — is this port's `false` with the array left exactly as it
+///     was, which is what `test/t_dht_tid.c`'s full-map row checks.
+///
+/// `now_ms` is the disclosed deviation: the C stamps src/proto/ntx_dht_tid.c:36, "m->e[i].sent_ms = tid_mono_ms();" on an overwrite and
+/// src/proto/ntx_dht_tid.c:50, "e->sent_ms = tid_mono_ms();" on an append, both from src/proto/ntx_dht_tid.c:8-12, "static uint64_t tid_mono_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L); }", which no
+/// `ensures` can pin. Taking the stamp as an argument is the usual port for a clock read, and it is
+/// what lets the ttl boundary in
+/// `test/t_dht_tid.c` be expressed at all. Nothing else about the entry is invented.
+#[total]
+pub fn tid_put(
+    map: &mut Vec<TidEnt>,
+    tid: &[u8; 2],
+    addr: &Addr,
+    port: u16,
+    kind: Kind,
+    slot: i64,
+    family: u8,
+    now_ms: u64,
+) -> bool
+    ensures {
+        specs.put_ok map.old (specs.mk_ent tid.now (specs.sa_of addr.now) port kind slot family now_ms)
+          map.new ≡ true
+    }
+{
+    let mut i: usize = 0;
+    let mut at: usize = 0;
+    let mut hit = false;
+    while i < map.len() {
+        if !hit {
+            if map[i].tid[0] == tid[0] && map[i].tid[1] == tid[1] {
+                hit = true;
+                at = i;
+            }
+        }
+        i += 1;
+    }
+    if hit {
+        map[at] = TidEnt {
+            tid: [tid[0], tid[1]],
+            addr: Addr { family: addr.family, octets: addr.octets },
+            port,
+            sent_ms: now_ms,
+            kind,
+            slot,
+            family,
+        };
+        return true;
+    }
+    if map.len() >= 64 {
+        return false;
+    }
+    map.push(TidEnt {
+        tid: [tid[0], tid[1]],
+        addr: Addr { family: addr.family, octets: addr.octets },
+        port,
+        sent_ms: now_ms,
+        kind,
+        slot,
+        family,
+    });
+    true
+}
+
+/// src/proto/ntx_dht_tid.c:57-58, "int ntx_dht_tid_take(ntx_dht_tid_map *m, const uint8_t tid[2], const ntx_addr *src_addr, uint16_t src_port, ntx_dht_tid_ent *out) {", :57-74. Three tests per entry, in the C's order: src/proto/ntx_dht_tid.c:63, "if (e->tid[0] != tid[0] || e->tid[1] != tid[1]) continue;"
+/// is the tid pair, then `ntx_addr_eq` **after normalising both sides** —
+/// src/proto/ntx_dht_tid.c:59-60, "ntx_addr src = *src_addr; norm_addr(&src);" for the source and src/proto/ntx_dht_tid.c:65-67, "ntx_addr ea = e->addr; norm_addr(&ea); if (!ntx_addr_eq(&ea, &src)) continue;" for the
+/// entry — and src/proto/ntx_dht_tid.c:64, "if (e->port != src_port) continue;" is the port.
+///
+/// Both sides normalising is the behaviour worth naming: a v4-mapped-v6 store answers a plain v4 source
+/// and the other way round (`test/t_dht_tid.c`'s `take_v4_source_of_mapped_put`), while a plain v6 never
+/// answers a v4. The first match wins (src/proto/ntx_dht_tid.c:61, "for (int i = 0; i < m->n; i++) {" is the scan, and the `return 0` at
+/// :71 ends it), the entry is copied out src/proto/ntx_dht_tid.c:68, "out = *e;" and the tail compacts down
+/// over it src/proto/ntx_dht_tid.c:69-70, "memmove(&m->e[i], &m->e[i + 1], (size_t)(m->n - i - 1) * sizeof m->e[0]); m->n--;", so the survivors keep their order. A miss
+/// src/proto/ntx_dht_tid.c:73, "return -1;" answers `None` and touches nothing.
+#[total]
+pub fn tid_take(
+    map: &mut Vec<TidEnt>,
+    tid: &[u8; 2],
+    src: &Addr,
+    port: u16,
+) -> Option<TidEnt>
+    ensures { specs.take_ok map.old (specs.take_of map.old tid.now (specs.sa_of src.now) port) result map.new ≡ true }
+{
+    let ns = norm_addr(src);
+    let mut i: usize = 0;
+    let mut at: usize = 0;
+    let mut hit = false;
+    while i < map.len() {
+        if !hit {
+            if map[i].tid[0] == tid[0] && map[i].tid[1] == tid[1]
+                && map[i].port == port
+                && addr_eq(norm_addr(&map[i].addr), ns)
+            {
+                hit = true;
+                at = i;
+            }
+        }
+        i += 1;
+    }
+    if !hit {
+        return None;
+    }
+    let found = map[at];
+    map.remove(at);
+    Some(found)
+}
+
+/// src/proto/ntx_dht_tid.c:76, "int ntx_dht_tid_expire(ntx_dht_tid_map *m, uint64_t now_ms, uint64_t ttl_ms) {", :76-88. Two traps, both in one line —
+/// src/proto/ntx_dht_tid.c:79, "if (now_ms - m->e[i].sent_ms > ttl_ms) {":
+///
+///   * the comparison is **strictly greater**, so an entry exactly `ttl_ms` old survives
+///     (`test/t_dht_tid.c`'s ttl-30000 row sits on the surviving side);
+///   * the subtraction is unsigned and there is **no** `now_ms >= sent_ms` guard, so an entry stamped ahead
+///     of the clock has a wrapped, enormous age and goes. `is_expired` says that in the open instead of
+///     hiding it in a subtraction that cannot go negative.
+///
+/// Survivors keep their order — src/proto/ntx_dht_tid.c:80-81, "memmove(&m->e[i], &m->e[i + 1], (size_t)(m->n - i - 1) * sizeof m->e[0]); m->n--;" shifts the tail down and `:84` is where
+/// `i++` waits for a survivor — and
+/// the answer is the count removed src/proto/ntx_dht_tid.c:87, "return removed;", read back here from the two arrays
+/// rather
+/// than from a counter that could disagree with them.
+///
+/// Walking backwards is how the port keeps the `memmove` semantics with one primitive: removing at a
+/// descending index never disturbs an index the loop has yet to visit.
+#[total]
+pub fn tid_expire(map: &mut Vec<TidEnt>, now_ms: u64, ttl_ms: u64) -> usize
+    ensures {
+        specs.ents_eqb (specs.expire_of map.old now_ms ttl_ms) map.new ≡ true
+    }
+    ensures { result ≡ specs.expire_count map.old map.new }
+{
+    let mut removed: usize = 0;
+    let mut i: usize = map.len();
+    while i > 0 {
+        i -= 1;
+        if is_expired(now_ms, map[i].sent_ms, ttl_ms) {
+            map.remove(i);
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// src/proto/ntx_dht_tid.c:79, "if (now_ms - m->e[i].sent_ms > ttl_ms) {" over unsigned values: an entry whose `sent_ms`
+/// stands *ahead* of `now_ms` is expired -- the C's subtraction wraps, and a wrapped age is greater than any
+/// `ttl_ms` -- while one stamped exactly at it is not, because `0 > ttl_ms` is false. The guard is therefore
+/// `sent_ms <= now_ms`, and it is also what keeps the subtraction here from underflowing.
+#[total]
+fn is_expired(now_ms: u64, sent_ms: u64, ttl_ms: u64) -> bool
+    ensures { result ≡ specs.expired_p now_ms sent_ms ttl_ms }
+{
+    if sent_ms <= now_ms {
+        return ttl_ms < now_ms - sent_ms;
+    }
+    true
+}
+
+/// src/proto/ntx_dht_tid.c:90, "int ntx_dht_tid_fresh(ntx_dht_tid_map *m, uint8_t tid[2]) {", :90-104: src/proto/ntx_dht_tid.c:91, "for (int attempt = 0; attempt < 32; attempt++) {" is the thirty-two-try bound
+/// written inline, and each try draws two octets; a draw is kept as soon as no live entry carries it,
+/// src/proto/ntx_dht_tid.c:95, "if (m->e[i].tid[0] == tid[0] && m->e[i].tid[1] == tid[1]) {" being the test and src/proto/ntx_dht_tid.c:100, "if (!clash) return 0;" the accept.
+///
+/// `draws` is the C's src/proto/ntx_dht_tid.c:92, "ntx_rand_bytes(tid, NTX_DHT_TID_LEN);" as a parameter — the usual port for a syscall, and
+/// what `test/t_dht_tid.c`'s all-tries-collide row drives by hand. Thirty-two pairs is the C's budget; a
+/// caller that hands fewer and has all of them rejected has not been given it, and the contract is silent
+/// about that case because the C is.
+///
+/// **After 32 collisions the C is wrong and this port is wrong with it.**
+/// src/proto/ntx_dht_tid.c:102-103, "memset(tid, 0, NTX_DHT_TID_LEN); return 0;" zeroes the id and returns success, so it reports success and
+/// hands back `{0, 0}` whether or not a live entry
+/// already holds `{0, 0}`. The caller then sends on an id that is in flight and `tid_take` answers for the
+/// wrong request. `test/t_dht_tid.c`'s collision case only passes because no live entry in it holds
+/// `{0, 0}`; a real exhaustion with `{0, 0}` in flight is a genuine C bug, kept as
+/// `fresh_all_collisions_yields_zero_pair` and stated rather than fixed.
+#[total]
+pub fn tid_fresh(map: &[TidEnt], draws: &[u8]) -> [u8; 2]
+    ensures { result ≡ specs.fresh_of map.now (specs.pairs_of draws.now) }
+{
+    let mut i: usize = 0;
+    // `2 * i < len` is true of an odd leftover octet, and then `draws[2 * i + 1]` is past the
+    // slice. `i < len / 2` is the same bound `pairs_of` uses: a draw is two octets, and a
+    // trailing odd octet is not a draw.
+    while i < draws.len() / 2 {
+        if !tid_member(map, draws[2 * i], draws[2 * i + 1]) {
+            return [draws[2 * i], draws[2 * i + 1]];
+        }
+        i += 1;
+    }
+    [0, 0]
+}
+
+/// src/proto/ntx_dht_tid.c:95, "if (m->e[i].tid[0] == tid[0] && m->e[i].tid[1] == tid[1]) {", the "is this id already in flight?" scan, one octet at a time,
+/// which is why `tid_fresh` can hand two octets instead of a slice.
+#[total]
+fn tid_member(map: &[TidEnt], t0: u8, t1: u8) -> bool
+    ensures { result ≡ specs.tid_member map.now [ t0 , t1 ] }
+{
+    let mut i: usize = 0;
+    let mut found = false;
+    while i < map.len() {
+        if !found {
+            if map[i].tid[0] == t0 && map[i].tid[1] == t1 {
+                found = true;
+            }
+        }
+        i += 1;
+    }
+    found
+}

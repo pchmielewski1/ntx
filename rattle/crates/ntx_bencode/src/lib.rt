@@ -429,6 +429,9 @@ pub fn decode(bytes: &[u8], max_depth: usize, max_nodes: usize) -> Option<(Value
     ensures some {
         (v : types.Value) (n : ℕ) → result ≡ Some((v, n)) →
             specs.complete max_depth max_nodes bytes.now v n × n ≤ length bytes.now
+          × ((v2 : types.Value) (n2 : ℕ) →
+                specs.complete max_depth max_nodes bytes.now v2 n2 →
+                v2 ≡ v × n2 ≡ n)
     }
     ensures none {
         result ≡ None →

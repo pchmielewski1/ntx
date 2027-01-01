@@ -1,0 +1,593 @@
+//! Behaviour gate for BEP 5/32's wire half: the C's own corpus, `test/t_dht_xor.c`,
+//! `test/t_dht_token.c`, `test/t_dht_tid.c` and `test/t_dht_msg.c`, plus the generated table
+//! `rattle/testdata/dht.rt` that `rattle/tools/gen_vectors.py dht` writes and `--check dht`
+//! byte-compares against the compiled C.
+
+use crate::{
+    Addr, Kind, Node, Peer, Q, TidEnt, TokenCtx, addr_eq, cmp_xor, compact_nodes_v4,
+    compact_nodes_v6, compact_peers_v4, compact_peers_v6, encode_announce_peer, encode_find_node,
+    encode_get_peers, encode_ping, encode_r_find_node, encode_r_get_peers, encode_r_ping, parse,
+    parse_nodes_v4, parse_nodes_v6, parse_values_v4, parse_values_v6, prefix_len, tid_expire,
+    tid_fresh, tid_put, tid_take, token_issue, token_verify, xor,
+};
+use testdata::dht::{
+    DHT_CMP_KATS, DHT_ENC_KATS, DHT_PARSE_KATS, DHT_TOK_KATS, DhtCmpKat, DhtEncKat, DhtParseKat,
+    DhtTokKat,
+};
+
+#[unconfined]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < a.len() {
+        if a[k] != b[k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+#[unconfined]
+fn same_vec(a: &Vec<u8>, b: &[u8]) -> bool {
+    same(a, b)
+}
+
+#[unconfined]
+fn opt_same(o: &Option<Vec<u8>>, want: &[u8], present: bool) -> bool {
+    match o {
+        None => !present,
+        Some(v) => present && same_vec(v, want),
+    }
+}
+
+#[unconfined]
+fn copy20(b: &[u8]) -> [u8; 20] {
+    let mut out: [u8; 20] = [0; 20];
+    let mut i: usize = 0;
+    while i < 20 && i < b.len() {
+        out[i] = b[i];
+        i += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn copy16(b: &[u8]) -> [u8; 16] {
+    let mut out: [u8; 16] = [0; 16];
+    let mut i: usize = 0;
+    while i < 16 && i < b.len() {
+        out[i] = b[i];
+        i += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn copy8(b: &[u8]) -> [u8; 8] {
+    let mut out: [u8; 8] = [0; 8];
+    let mut i: usize = 0;
+    while i < 8 && i < b.len() {
+        out[i] = b[i];
+        i += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn copy2(b: &[u8]) -> [u8; 2] {
+    let mut out: [u8; 2] = [0; 2];
+    if b.len() > 0 {
+        out[0] = b[0];
+    }
+    if b.len() > 1 {
+        out[1] = b[1];
+    }
+    out
+}
+
+#[unconfined]
+fn fill20(v: u8) -> [u8; 20] {
+    let mut out: [u8; 20] = [0; 20];
+    let mut i: usize = 0;
+    while i < 20 {
+        out[i] = v;
+        i += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn id_ramp() -> [u8; 20] {
+    let mut out: [u8; 20] = [0; 20];
+    let mut i: usize = 0;
+    while i < 20 {
+        out[i] = i as u8;
+        i += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn v4_addr(o0: u8, o1: u8, o2: u8, o3: u8) -> Addr {
+    let mut octets: [u8; 16] = [0; 16];
+    octets[0] = o0;
+    octets[1] = o1;
+    octets[2] = o2;
+    octets[3] = o3;
+    Addr { family: 4, octets }
+}
+
+#[unconfined]
+fn v6_addr(b: &[u8]) -> Addr {
+    Addr { family: 6, octets: copy16(b) }
+}
+
+#[unconfined]
+fn mapped_v4(o0: u8, o1: u8, o2: u8, o3: u8) -> Addr {
+    let mut octets: [u8; 16] = [0; 16];
+    octets[10] = 0xff;
+    octets[11] = 0xff;
+    octets[12] = o0;
+    octets[13] = o1;
+    octets[14] = o2;
+    octets[15] = o3;
+    Addr { family: 6, octets }
+}
+
+#[unconfined]
+fn q_code(q: Option<Q>) -> u8 {
+    match q {
+        None => 0,
+        Some(Q::Ping) => 1,
+        Some(Q::FindNode) => 2,
+        Some(Q::GetPeers) => 3,
+        Some(Q::AnnouncePeer) => 4,
+    }
+}
+
+#[unconfined]
+fn nodes_of_cmp(kat: &DhtCmpKat) -> Vec<Node> {
+    let mut out: Vec<Node> = Vec::new();
+    let n = kat.ports.len();
+    let mut i: usize = 0;
+    let mut id_off: usize = 0;
+    let mut oct_off: usize = 0;
+    while i < n {
+        let mut id: [u8; 20] = [0; 20];
+        let mut k: usize = 0;
+        while k < 20 {
+            if id_off < kat.ids.len() {
+                id[k] = kat.ids[id_off];
+            }
+            id_off += 1;
+            k += 1;
+        }
+        let mut oct: [u8; 16] = [0; 16];
+        k = 0;
+        while k < 16 {
+            if oct_off < kat.octs.len() {
+                oct[k] = kat.octs[oct_off];
+            }
+            oct_off += 1;
+            k += 1;
+        }
+        let family = if kat.kind == 0 || kat.kind == 2 { 4 } else { 6 };
+        out.push(Node {
+            id,
+            addr: Addr { family, octets: oct },
+            port: kat.ports[i],
+            last_seen_ms: 0,
+            replied: 0,
+        });
+        i += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn peers_of_cmp(kat: &DhtCmpKat) -> Vec<Peer> {
+    let ns = nodes_of_cmp(kat);
+    let mut out: Vec<Peer> = Vec::new();
+    let mut i: usize = 0;
+    while i < ns.len() {
+        out.push(Peer { addr: ns[i].addr, port: ns[i].port });
+        i += 1;
+    }
+    out
+}
+
+#[unconfined]
+fn nodes_match(got: &Vec<Node>, kat: &DhtCmpKat, now_ms: u64, v6: bool) -> bool {
+    if got.len() != kat.ports.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut id_off: usize = 0;
+    let mut oct_off: usize = 0;
+    while i < got.len() {
+        let mut id: [u8; 20] = [0; 20];
+        let mut k: usize = 0;
+        while k < 20 {
+            if id_off < kat.ids.len() {
+                id[k] = kat.ids[id_off];
+            }
+            id_off += 1;
+            k += 1;
+        }
+        if !same(&got[i].id, &id) {
+            return false;
+        }
+        let mut oct: [u8; 16] = [0; 16];
+        k = 0;
+        while k < 16 {
+            if oct_off < kat.octs.len() {
+                oct[k] = kat.octs[oct_off];
+            }
+            oct_off += 1;
+            k += 1;
+        }
+        if !same(&got[i].addr.octets, &oct) {
+            return false;
+        }
+        let fam = if v6 { 6 } else { 4 };
+        if got[i].addr.family != fam {
+            return false;
+        }
+        if got[i].port != kat.ports[i] {
+            return false;
+        }
+        if got[i].last_seen_ms != now_ms || got[i].replied != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[unconfined]
+fn peers_match(got: &Vec<Peer>, kat: &DhtCmpKat, v6: bool) -> bool {
+    if got.len() != kat.ports.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut oct_off: usize = 0;
+    while i < got.len() {
+        let mut oct: [u8; 16] = [0; 16];
+        let mut k: usize = 0;
+        while k < 16 {
+            if oct_off < kat.octs.len() {
+                oct[k] = kat.octs[oct_off];
+            }
+            oct_off += 1;
+            k += 1;
+        }
+        if !same(&got[i].addr.octets, &oct) {
+            return false;
+        }
+        let fam = if v6 { 6 } else { 4 };
+        if got[i].addr.family != fam || got[i].port != kat.ports[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[unconfined]
+fn tok_row(kat: &DhtTokKat) -> bool {
+    let ctx = TokenCtx { secret: copy20(kat.secret) };
+    let addr = Addr { family: kat.family, octets: copy16(kat.octs) };
+    let issued = token_issue(ctx, &addr, kat.sec);
+    if !same(&issued, kat.tok) {
+        return false;
+    }
+    let tok = copy8(kat.tok);
+    if token_verify(ctx, &addr, kat.sec, &tok) != kat.ok_now {
+        return false;
+    }
+    if token_verify(ctx, &addr, kat.sec.wrapping_add(600), &tok) != kat.ok_prev {
+        return false;
+    }
+    token_verify(ctx, &addr, kat.sec.wrapping_add(1200), &tok) == kat.ok_two
+}
+
+#[unconfined]
+fn cmp_row(kat: &DhtCmpKat) -> bool {
+    if kat.kind == 0 {
+        let ns = nodes_of_cmp(kat);
+        let written = compact_nodes_v4(&ns, kat.cap);
+        if !same_vec(&written, kat.out) {
+            return false;
+        }
+        if kat.out.len() == 0 {
+            return parse_nodes_v4(kat.out, kat.ports.len(), 7).len() == 0 || kat.ports.len() == 0;
+        }
+        nodes_match(&parse_nodes_v4(kat.out, kat.ports.len(), 7), kat, 7, false)
+    } else if kat.kind == 1 {
+        let ns = nodes_of_cmp(kat);
+        let written = compact_nodes_v6(&ns, kat.cap);
+        if !same_vec(&written, kat.out) {
+            return false;
+        }
+        if kat.out.len() == 0 {
+            return parse_nodes_v6(kat.out, kat.ports.len(), 7).len() == 0 || kat.ports.len() == 0;
+        }
+        nodes_match(&parse_nodes_v6(kat.out, kat.ports.len(), 7), kat, 7, true)
+    } else if kat.kind == 2 {
+        let ps = peers_of_cmp(kat);
+        let written = compact_peers_v4(&ps, kat.cap);
+        if !same_vec(&written, kat.out) {
+            return false;
+        }
+        if kat.out.len() == 0 {
+            return parse_values_v4(kat.out, kat.ports.len()).len() == 0 || kat.ports.len() == 0;
+        }
+        peers_match(&parse_values_v4(kat.out, kat.ports.len()), kat, false)
+    } else {
+        let ps = peers_of_cmp(kat);
+        let written = compact_peers_v6(&ps, kat.cap);
+        if !same_vec(&written, kat.out) {
+            return false;
+        }
+        if kat.out.len() == 0 {
+            return parse_values_v6(kat.out, kat.ports.len()).len() == 0 || kat.ports.len() == 0;
+        }
+        peers_match(&parse_values_v6(kat.out, kat.ports.len()), kat, true)
+    }
+}
+
+#[unconfined]
+fn enc_row(kat: &DhtEncKat) -> bool {
+    let tid = copy2(kat.tid);
+    let id = copy20(kat.id);
+    let x = copy20(kat.x);
+    let got = if kat.which == 0 {
+        encode_ping(kat.cap, &tid, &id)
+    } else if kat.which == 1 {
+        encode_find_node(kat.cap, &tid, &id, &x, kat.want_n4, kat.want_n6)
+    } else if kat.which == 2 {
+        encode_get_peers(kat.cap, &tid, &id, &x, kat.want_n4, kat.want_n6)
+    } else if kat.which == 3 {
+        encode_announce_peer(kat.cap, &tid, &id, &x, kat.port, kat.token)
+    } else if kat.which == 4 {
+        encode_r_ping(kat.cap, &tid, &id)
+    } else if kat.which == 5 {
+        encode_r_find_node(kat.cap, &tid, &id, kat.nodes, kat.nodes6)
+    } else {
+        encode_r_get_peers(kat.cap, &tid, &id, kat.token, kat.values, kat.values6, kat.nodes, kat.nodes6)
+    };
+    same_vec(&got, kat.out)
+}
+
+#[unconfined]
+fn parse_row(kat: &DhtParseKat) -> bool {
+    match parse(kat.buf) {
+        None => !kat.ok,
+        Some(v) => {
+            if !kat.ok {
+                return false;
+            }
+            if !same_vec(&v.tid, kat.tid) || v.is_q != kat.is_q || q_code(v.q) != kat.q {
+                return false;
+            }
+            if v.want_n4 != kat.want_n4 || v.want_n6 != kat.want_n6 || v.port != kat.port {
+                return false;
+            }
+            let p = kat.present;
+            opt_same(&v.id, kat.id, (p & 1) != 0)
+                && opt_same(&v.target, kat.target, (p & 2) != 0)
+                && opt_same(&v.info_hash, kat.info_hash, (p & 4) != 0)
+                && opt_same(&v.nodes, kat.nodes, (p & 8) != 0)
+                && opt_same(&v.nodes6, kat.nodes6, (p & 16) != 0)
+                && opt_same(&v.values, kat.values, (p & 32) != 0)
+                && opt_same(&v.values6, kat.values6, (p & 64) != 0)
+                && opt_same(&v.token, kat.token, (p & 128) != 0)
+        }
+    }
+}
+
+#[test]
+#[unconfined]
+fn xor_known() {
+    let a = fill20(0xff);
+    let b = fill20(0x00);
+    assert!(same(&xor(&a, &b), &a));
+    let a2 = fill20(0x80);
+    let b2 = fill20(0x7f);
+    assert!(same(&xor(&a2, &b2), &a));
+    let mut a3: [u8; 20] = [0; 20];
+    let mut b3: [u8; 20] = [0; 20];
+    let mut i: usize = 0;
+    while i < 20 {
+        a3[i] = i as u8;
+        b3[i] = (i as u8) ^ 0xa5;
+        i += 1;
+    }
+    assert!(same(&xor(&a3, &b3), &fill20(0xa5)));
+}
+
+#[test]
+#[unconfined]
+fn prefix_rows() {
+    let a = id_ramp();
+    assert!(prefix_len(&a, &a) == 20);
+    let mut b = id_ramp();
+    b[5] = b[5] ^ 0x40;
+    assert!(prefix_len(&a, &b) == 5);
+    b = id_ramp();
+    b[0] = b[0] ^ 0x01;
+    assert!(prefix_len(&a, &b) == 0);
+    b = id_ramp();
+    b[19] = b[19] ^ 0x01;
+    assert!(prefix_len(&a, &b) == 19);
+}
+
+#[test]
+#[unconfined]
+fn cmp_xor_rows() {
+    let mut self_id: [u8; 20] = [0; 20];
+    let mut i: usize = 0;
+    while i < 20 {
+        self_id[i] = (0xc0 + i) as u8;
+        i += 1;
+    }
+    let mut a = self_id;
+    a[0] = a[0] ^ 0x01;
+    let mut b = self_id;
+    b[0] = b[0] ^ 0x02;
+    assert!(cmp_xor(&a, &b, &self_id) < 0);
+    assert!(cmp_xor(&b, &a, &self_id) > 0);
+    assert!(cmp_xor(&self_id, &self_id, &self_id) == 0);
+    assert!(cmp_xor(&a, &a, &self_id) == 0);
+    let mut self2: [u8; 20] = [0; 20];
+    i = 0;
+    while i < 20 {
+        self2[i] = (0x10 + i) as u8;
+        i += 1;
+    }
+    let mut c = self2;
+    c[1] = c[1] ^ 0xff;
+    let mut d = self2;
+    d[0] = d[0] ^ 0x01;
+    assert!(cmp_xor(&c, &d, &self2) < 0);
+}
+
+#[test]
+#[unconfined]
+fn token_kats() {
+    assert!(DHT_TOK_KATS.len() > 0);
+    let mut i: usize = 0;
+    while i < DHT_TOK_KATS.len() {
+        assert!(tok_row(&DHT_TOK_KATS[i]));
+        i += 1;
+    }
+}
+
+#[test]
+#[unconfined]
+fn compact_kats() {
+    assert!(DHT_CMP_KATS.len() > 0);
+    let mut i: usize = 0;
+    while i < DHT_CMP_KATS.len() {
+        assert!(cmp_row(&DHT_CMP_KATS[i]));
+        i += 1;
+    }
+}
+
+#[test]
+#[unconfined]
+fn encode_kats() {
+    assert!(DHT_ENC_KATS.len() > 0);
+    let mut i: usize = 0;
+    while i < DHT_ENC_KATS.len() {
+        assert!(enc_row(&DHT_ENC_KATS[i]));
+        i += 1;
+    }
+}
+
+#[test]
+#[unconfined]
+fn parse_kats() {
+    assert!(DHT_PARSE_KATS.len() > 0);
+    let mut i: usize = 0;
+    while i < DHT_PARSE_KATS.len() {
+        assert!(parse_row(&DHT_PARSE_KATS[i]));
+        i += 1;
+    }
+}
+
+#[test]
+#[unconfined]
+fn nodes23_tail_ignored() {
+    // src/proto/ntx_dht_msg.c:14, "while (off + 26 <= n && count < cap) {": 23 octets is a short
+    // tail, zero records, never a partial node. Plan Step 7's mutant accepts length 23.
+    let mut buf: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < 23 {
+        buf.push(0x11);
+        i += 1;
+    }
+    assert!(parse_nodes_v4(&buf, 8, 0).len() == 0);
+}
+
+#[test]
+#[unconfined]
+fn tid_put_take_v4() {
+    let mut map: Vec<TidEnt> = Vec::new();
+    let tid: [u8; 2] = [0xab, 0xcd];
+    let a = v4_addr(1, 2, 3, 4);
+    assert!(tid_put(&mut map, &tid, &a, 1234, Kind::TkFindNode, 3, 4, 1000));
+    assert!(map.len() == 1);
+    match tid_take(&mut map, &tid, &a, 1234) {
+        None => assert!(false),
+        Some(e) => {
+            assert!(e.tid[0] == 0xab && e.tid[1] == 0xcd);
+            assert!(addr_eq(e.addr, a));
+            assert!(e.port == 1234);
+            assert!(e.sent_ms == 1000);
+        }
+    }
+    assert!(map.len() == 0);
+}
+
+#[test]
+#[unconfined]
+fn tid_mapped_fold() {
+    let mut map: Vec<TidEnt> = Vec::new();
+    let tid: [u8; 2] = [0x5a, 0xa5];
+    let v4 = v4_addr(1, 2, 3, 4);
+    assert!(tid_put(&mut map, &tid, &v4, 9999, Kind::TkPing, 0 - 1, 4, 1));
+    let mapped = mapped_v4(1, 2, 3, 4);
+    match tid_take(&mut map, &tid, &mapped, 9999) {
+        None => assert!(false),
+        Some(e) => assert!(addr_eq(e.addr, v4)),
+    }
+    let tid2: [u8; 2] = [0x33, 0x44];
+    let mapped2 = mapped_v4(10, 11, 12, 13);
+    assert!(tid_put(&mut map, &tid2, &mapped2, 7777, Kind::TkGetPeers, 2, 6, 1));
+    let v4b = v4_addr(10, 11, 12, 13);
+    match tid_take(&mut map, &tid2, &v4b, 7777) {
+        None => assert!(false),
+        Some(e) => assert!(addr_eq(e.addr, mapped2)),
+    }
+    let tid3: [u8; 2] = [0x99, 0x88];
+    assert!(tid_put(&mut map, &tid3, &v4, 1234, Kind::TkPing, 0 - 1, 4, 1));
+    let plain6 = v6_addr(&[0x20, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
+    match tid_take(&mut map, &tid3, &plain6, 1234) {
+        None => {}
+        Some(_) => assert!(false),
+    }
+    assert!(map.len() == 1);
+}
+
+#[test]
+#[unconfined]
+fn tid_expire_ttl_boundary() {
+    let mut map: Vec<TidEnt> = Vec::new();
+    let tid: [u8; 2] = [0x77, 0x88];
+    let a = v4_addr(10, 0, 0, 2);
+    assert!(tid_put(&mut map, &tid, &a, 1234, Kind::TkPing, 0 - 1, 4, 90000));
+    assert!(tid_expire(&mut map, 100000, 5000) == 1);
+    assert!(map.len() == 0);
+    assert!(tid_put(&mut map, &tid, &a, 1234, Kind::TkPing, 0 - 1, 4, 90000));
+    assert!(tid_expire(&mut map, 100000, 30000) == 0);
+    assert!(map.len() == 1);
+}
+
+#[test]
+#[unconfined]
+fn tid_fresh_skips_live() {
+    let mut map: Vec<TidEnt> = Vec::new();
+    let a = v4_addr(11, 0, 0, 1);
+    let live: [u8; 2] = [0x00, 0x01];
+    assert!(tid_put(&mut map, &live, &a, 1001, Kind::TkPing, 0 - 1, 4, 1));
+    let draws: [u8; 4] = [0x00, 0x01, 0x00, 0x02];
+    let got = tid_fresh(&map, &draws);
+    assert!(got[0] == 0x00 && got[1] == 0x02);
+    let collide: [u8; 2] = [0x00, 0x01];
+    let zeros = tid_fresh(&map, &collide);
+    assert!(zeros[0] == 0 && zeros[1] == 0);
+}

@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# BEP 5/32 wire half: XOR metric, token, compact node/peer strings, the eight
+# message builders, the tolerant parser, and the 64-entry transaction-id map.
+# Routing tables live in `ntx_dht_rt`. `ntx_bencode` is the dict codec; `ntx_sha1`
+# is the token's hash.
+rattle_library(
+    name = "ntx_dht_wire",
+    deps = [
+        "@rattle//library/std",
+        "//crates/ntx_bencode",
+        "//crates/ntx_sha1",
+    ],
+    test_deps = [
+        "//testdata",
+    ],
+)
+
+rattle_test(
+    name = "ntx_dht_wire_test",
+    crate = ":ntx_dht_wire",
+)

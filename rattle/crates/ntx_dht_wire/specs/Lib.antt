@@ -1,0 +1,932 @@
+-- BEP 5's wire half as the C implements it: src/proto/ntx_dht_msg.c (603 lines), src/proto/ntx_dht_token.c
+-- (47 lines), src/proto/ntx_dht_tid.c, src/proto/ntx_dht_xor.h, and the `dht_compact_*` /
+-- `dht_hash_values` pair in src/proto/ntx_dht.c. Every spec cites the deciding C line; where a number or
+-- a shape is the port's and not the C's, the comment says so.
+--
+-- Its §1-§6 described functions that are not in this tree: `ntx_dht_msg_build_ping`, a generic
+-- `build_response`/`build_error`, an 8192-slot tid map, a 32-byte token secret, a bit-level
+-- `prefix_len`, a `n % 26` gate on the compact parsers. None of those exist. The header declares
+-- *seven* encoders, not eight -- src/proto/ntx_dht_msg.h:41, "size_t ntx_dht_msg_enc_ping(uint8_t *pkt, size_t cap, const uint8_t tid[2], const uint8_t id[20]);" is the first of the four queries
+-- and src/proto/ntx_dht_msg.h:59, "size_t ntx_dht_msg_enc_r_get_peers(uint8_t *pkt, size_t cap, const uint8_t tid[2]," the last of the three responses -- plus one view parser,
+-- src/proto/ntx_dht_msg.h:37, "int ntx_dht_msg_parse(const uint8_t *buf, size_t n, ntx_dht_msg_view *v);", and no error encoder at all;
+-- src/proto/ntx_dht_token.h:9, "typedef struct { uint8_t secret[20]; } ntx_dht_token_ctx;" is the whole token context, a twenty-octet secret rather than the
+-- brief's thirty-two; src/proto/ntx_dht_tid.h:7, "#define NTX_DHT_TID_MAX 64" over src/proto/ntx_dht_tid.h:26, "typedef struct { ntx_dht_tid_ent e[NTX_DHT_TID_MAX]; int n; } ntx_dht_tid_map;" is a dense
+-- sixty-four-entry array with a count, not 8192 slots; and
+-- src/proto/ntx_dht_xor.h:23-24, "Number of leading EQUAL bytes of two ids (0..20) — the common prefix length. */ static inline int ntx_dht_prefix_len(const uint8_t a[20], const uint8_t b[20]) {" counts leading EQUAL octets, not bits. This file specs the C
+-- that exists, and `rattle/crates/ntx_dht_wire/src/tests.rt` pins it against the compiled C, which
+-- `rattle/tools/gen_vectors.py` re-derives row by row.
+--
+-- Spec-side data. `Node`, `Peer`, `View` and `TidEnt` are the code's, so this file never builds one:
+-- it reads their fields (rattle/crates/ntx_torrent_meta/specs/Lib.antt:1114, "paths_eqb p fm.path && eqb l fm.length && opt_eqb r fm.pieces_root" is that crate reading
+-- a `FileMeta` the same way) and states an expectation as a tuple with an `_eqb` beside it, exactly
+-- as that crate's `SpecFile` does
+-- (rattle/crates/ntx_torrent_meta/specs/Lib.antt:279-280, "abbrev pub SpecFile : Type 0 SpecFile = List (List ℕ) × ℕ × Option (List ℕ)"). `SpecAddr`, `SpecEnt` and `SpecView`
+-- are those expectations.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌*◌, ◌*ℤ◌,
+    ◌++◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌&&◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from RattleIntegers.Integer use ltb_ℤ, magnitude, neg_ℤ
+from Rattle.core.specs.Traits.Cmp use list_eq
+from native.List use get_elem?, get_or, replicate, set
+from std.List use append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ntx_bencode.specs use
+    complete, decodes, encodes, entries_of, lookup, number_of
+from Rattle.ntx_bencode.types use
+    Bytes, Dict, Int, List as VList, Value, Value-Dict-pair-list-back, Value-Dict-pair-list-view,
+    Value-list-back, Value-list-view
+from Rattle.ntx_sha1.specs use final_bits
+from Rattle.ntx_dht_wire.types use
+    Addr, AnnouncePeer, FindNode, GetPeers, Kind, Node, Peer, Ping, Q, TidEnt, TkAnnounce,
+    TkFindNode, TkGetPeers, TkPing, View
+
+-- ---- the shared names, and `beq` ------------------------------------------------
+
+-- Byte-string equality, spelled the way this tree spells it: `list_eq` takes its element test
+-- (`Rattle.core.specs.Traits.Cmp:152`, "list_eq : (A → B → Bool) → List A → List B → Bool"), and every
+-- wire name here is a list of octets.
+abbrev pub beq : List ℕ → List ℕ → Bool
+beq xs ys = list_eq eqb xs ys
+
+abbrev pub opt_eqb : Option (List ℕ) → Option (List ℕ) → Bool
+opt_eqb None None = true
+opt_eqb (Some x) (Some y) = beq x y
+opt_eqb _ _ = false
+
+-- The keys and names the C passes to `mcur_key` and `ntx_be_dict_get`, verbatim.
+-- src/proto/ntx_dht_msg.c:98, "static void mcur_key(mcur *c, const char *key) {" writes a key through
+-- src/proto/ntx_dht_msg.c:100, "int n = snprintf(hdr, sizeof hdr, \"%zu:%s\", strlen(key), key);" and copies whatever length that call *reports*
+-- src/proto/ntx_dht_msg.c:101, "mcur_raw(c, hdr, (size_t)n);" -- past src/proto/ntx_dht_msg.c:99, "char hdr[24];" if a key were ever longer
+-- than 23 octets, since snprintf answers the length it would have written. The C's own keys are all
+-- in the list below and none is, so the port cannot reach it; the refusal to add a longer one is
+-- ours, not the C's.
+abbrev pub nm_a : List ℕ
+nm_a = [ 0x61 ]
+abbrev pub nm_id : List ℕ
+nm_id = [ 0x69, 0x64 ]
+abbrev pub nm_q : List ℕ
+nm_q = [ 0x71 ]
+abbrev pub nm_t : List ℕ
+nm_t = [ 0x74 ]
+abbrev pub nm_y : List ℕ
+nm_y = [ 0x79 ]
+abbrev pub nm_want : List ℕ
+nm_want = [ 0x77, 0x61, 0x6e, 0x74 ]
+abbrev pub nm_r : List ℕ
+nm_r = [ 0x72 ]
+abbrev pub nm_target : List ℕ
+nm_target = [ 0x74, 0x61, 0x72, 0x67, 0x65, 0x74 ]
+abbrev pub nm_info_hash : List ℕ
+nm_info_hash = [ 0x69, 0x6e, 0x66, 0x6f, 0x5f, 0x68, 0x61, 0x73, 0x68 ]
+abbrev pub nm_port : List ℕ
+nm_port = [ 0x70, 0x6f, 0x72, 0x74 ]
+abbrev pub nm_token : List ℕ
+nm_token = [ 0x74, 0x6f, 0x6b, 0x65, 0x6e ]
+abbrev pub nm_n4 : List ℕ
+nm_n4 = [ 0x6e, 0x34 ]
+abbrev pub nm_n6 : List ℕ
+nm_n6 = [ 0x6e, 0x36 ]
+abbrev pub nm_nodes : List ℕ
+nm_nodes = [ 0x6e, 0x6f, 0x64, 0x65, 0x73 ]
+abbrev pub nm_nodes6 : List ℕ
+nm_nodes6 = [ 0x6e, 0x6f, 0x64, 0x65, 0x73, 0x36 ]
+abbrev pub nm_values : List ℕ
+nm_values = [ 0x76, 0x61, 0x6c, 0x75, 0x65, 0x73 ]
+abbrev pub nm_values6 : List ℕ
+nm_values6 = [ 0x76, 0x61, 0x6c, 0x75, 0x65, 0x73, 0x36 ]
+abbrev pub nm_n : List ℕ
+nm_n = [ 0x6e ]
+abbrev pub nm_ping : List ℕ
+nm_ping = [ 0x70, 0x69, 0x6e, 0x67 ]
+abbrev pub nm_find_node : List ℕ
+nm_find_node = [ 0x66, 0x69, 0x6e, 0x64, 0x5f, 0x6e, 0x6f, 0x64, 0x65 ]
+abbrev pub nm_get_peers : List ℕ
+nm_get_peers = [ 0x67, 0x65, 0x74, 0x5f, 0x70, 0x65, 0x65, 0x72, 0x73 ]
+abbrev pub nm_announce_peer : List ℕ
+nm_announce_peer = [ 0x61, 0x6e, 0x6e, 0x6f, 0x75, 0x6e, 0x63, 0x65, 0x5f, 0x70, 0x65, 0x65, 0x72 ]
+
+-- ---- the encoders, as bencode's own `encodes` -----------------------------------
+
+-- Every message on this wire is a bencoded dict, so each encoder spec is `encodes` of the `Value` the C's
+-- `mcur` calls spell out, and bencode's own encode proof is the proof. `vdict`/`vlist` cross between a
+-- plain list and the generated copy, the same two bridges ntx_bencode's specs use:
+-- rattle/crates/ntx_bencode/specs/Lib.antt:186-187, "abbrev pub items_of : List Value → Value-list items_of = Value-list-back" and
+-- rattle/crates/ntx_bencode/specs/Lib.antt:189-190, "abbrev pub dict_of : List (List ℕ × Value) → Value-Dict-pair-list dict_of = Value-Dict-pair-list-back".
+abbrev pub vdict : List (List ℕ × Value) → Value
+vdict es = Dict (Value-Dict-pair-list-back es)
+
+abbrev pub vlist : List Value → Value
+vlist xs = VList (Value-list-back xs)
+
+-- `mcur_done`'s all-or-nothing: `mcur_raw` sets the fail bit when a write would run past the cap
+-- src/proto/ntx_dht_msg.c:85-88, "if (c->fail) return; if (c->pos + n > c->cap) { c->fail = 1; return;" and `mcur_done` then answers 0 for the whole packet
+-- src/proto/ntx_dht_msg.c:120, "return c->fail ? 0 : c->pos;". A short cap is *no* bytes, never a prefix. The compact writers
+-- share the rule, and each is named because the refusal text is the same in all three:
+-- src/proto/ntx_dht.c:336, "static size_t dht_compact_nodes_v4(const ntx_dht_node *ns, int n, uint8_t *out, size_t cap) {" refuses with src/proto/ntx_dht.c:339, "if (cap < need) return 0;", its v6 twin
+-- `dht_compact_nodes_v6` (:351) with the same five characters at :354, and `dht_hash_values`
+-- src/proto/ntx_dht.c:416-417, "static int dht_hash_values(const struct dht_hash *h, int family, uint8_t *out, size_t cap, size_t *out_len) {" with src/proto/ntx_dht.c:422, "if ((size_t)n * rec > cap) return 0;".
+abbrev pub cap_pick : ℕ → List ℕ → List ℕ
+cap_pick cap body = cond (leb (length body) cap) body []
+
+-- ---- the query encoders ---------------------------------------------------------
+--
+-- src/proto/ntx_dht_msg.c:132-133, "size_t ntx_dht_msg_enc_ping(uint8_t *pkt, size_t cap, const uint8_t tid[2], const uint8_t id[20]) {" is the first of the four, which run to :248.
+
+-- Every query is the outer dict `a`, `q`, `t`, [`want`], `y` in the order the `mcur` calls make them
+-- (:136-153 ping, :160-182 find_node, :189-211 get_peers, :219-246 announce_peer), and every query puts
+-- the sender's own `id` inside `a` first (:140-142, "mcur_key(&c, \"id\"); mcur_slen(&c, 20); mcur_raw(&c,
+-- id, 20);").
+--
+-- `want` is the trap this crate exists to pin. BEP 5 documents `want` *inside* `a`; the C emits it at the
+-- OUTER level between `t` and `y` — `mcur_want` (:110-117, "mcur_key(c, \"want\"); mcur_byte(c, 'l'); if
+-- (want_n4) mcur_key(c, \"n4\"); if (want_n6) mcur_key(c, \"n6\"); mcur_byte(c, 'e');") is called after
+-- `t` and before `y` (:177, :206) — and the parser only ever reads it at the outer level (:302, "const
+-- ntx_be *want = ntx_be_dict_get(&be, \"want\");"). The port emits what the C emits and parses what the C
+-- parses; both halves are pinned by rows in `src/tests.rt`. The list is emitted only when a flag is set
+-- (:111, "if (!want_n4 && !want_n6) return;") — `test/t_dht_msg.c`'s `enc-fn-nowant-raw` check
+-- ("if (has_sub(pkt, pn, \"4:want\")) return fail(\"enc-fn-nowant-raw\");") pins the absence.
+abbrev pub want_value : Bool → Bool → Value
+want_value n4 n6 = vlist (cond n4 [ Bytes nm_n4 ] [] ++ cond n6 [ Bytes nm_n6 ] [])
+
+abbrev pub query_value : List ℕ → Value → List ℕ → Bool → Bool → Value
+query_value tid a qname n4 n6 =
+    vdict (
+        [ (nm_a, a), (nm_q, Bytes qname), (nm_t, Bytes tid) ]
+        ++ cond (n4 || n6) [ (nm_want, want_value n4 n6) ] []
+        ++ [ (nm_y, Bytes nm_q) ]
+    )
+
+abbrev pub enc_ping_of : List ℕ → List ℕ → List ℕ
+enc_ping_of tid id =
+    encodes (query_value tid (vdict [ (nm_id, Bytes id) ]) nm_ping false false)
+
+-- `a` = {id, target}: "mcur_key(&c, \"target\"); mcur_slen(&c, 20); mcur_raw(&c, n, 20);" (:167-169).
+abbrev pub enc_find_node_of : List ℕ → List ℕ → List ℕ → Bool → Bool → List ℕ
+enc_find_node_of tid id target n4 n6 =
+    encodes (query_value tid (vdict [ (nm_id, Bytes id), (nm_target, Bytes target) ])
+        nm_find_node n4 n6)
+
+-- `a` = {id, info_hash} (:196-198). `info_hash`, not `target`: the two queries do not share the key.
+abbrev pub enc_get_peers_of : List ℕ → List ℕ → List ℕ → Bool → Bool → List ℕ
+enc_get_peers_of tid id info_hash n4 n6 =
+    encodes (query_value tid (vdict [ (nm_id, Bytes id), (nm_info_hash, Bytes info_hash) ])
+        nm_get_peers n4 n6)
+
+-- The announce_peer `a`: id, info_hash, the port as a bencode *integer*, and the token only when the C's
+-- "if (token && token_len > 0)" (:233) holds — an empty token is an absent token. The port arrives as a
+-- host `uint16_t` and is written unsigned (:230, "int plen = snprintf(portbuf, sizeof portbuf,
+-- \"4:porti%ue\", (unsigned)port);"), which here is `Int` of the natural number: the same decimal. The C's
+-- announce encoder has no `want` arm, so neither does this.
+abbrev pub enc_announce_of : List ℕ → List ℕ → List ℕ → ℕ → List ℕ → Bool → List ℕ
+enc_announce_of tid id info_hash port token has =
+    encodes (vdict
+        [ (nm_a, vdict ([ (nm_id, Bytes id), (nm_info_hash, Bytes info_hash), (nm_port, Int (pos port)) ]
+                 ++ cond has [ (nm_token, Bytes token) ] [])),
+          (nm_q, Bytes nm_announce_peer), (nm_t, Bytes tid), (nm_y, Bytes nm_q) ])
+
+-- ---- the response encoders ------------------------------------------------------
+--
+-- src/proto/ntx_dht_msg.c:366, "static void mcur_opt_str(mcur *c, const char *key, const uint8_t *p, size_t n) {" is the helper all three share,
+-- src/proto/ntx_dht_msg.c:414-415, "size_t ntx_dht_msg_enc_r_get_peers(uint8_t *pkt, size_t cap, const uint8_t tid[2], const uint8_t id[20]," the widest of them, and the three run to :431.
+
+-- The outer keys are `r` then `t` and there is no `y` at all — :373-374, "Response (BEP9): outer { r:
+-- {...}, t: <tid> } — keys sorted: \"r\" < \"t\";" — and the header has no error encoder.
+-- `mcur_opt_str` (:366-371, "if (!p || n == 0) return;") drops a NULL *or zero-length* field, so an empty
+-- byte string and an absent field write identical bytes; the port says "absent" with the empty slice.
+-- `dht_hash_values`' peers and `dht_compact_nodes_*` are the other side of the same wire, in
+-- `rec_bytes*`/`peer_bytes*` below.
+abbrev pub opt_entry : List ℕ → List ℕ → List (List ℕ × Value)
+opt_entry k v = cond (eqb (length v) 0) [] [ (k, Bytes v) ]
+
+abbrev pub resp_value : List ℕ → List (List ℕ × Value) → Value
+resp_value tid r = vdict [ (nm_r, vdict r), (nm_t, Bytes tid) ]
+
+abbrev pub enc_r_ping_of : List ℕ → List ℕ → List ℕ
+enc_r_ping_of tid id = encodes (resp_value tid [ (nm_id, Bytes id) ])
+
+abbrev pub enc_r_find_node_of : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+enc_r_find_node_of tid id nodes nodes6 =
+    encodes (resp_value tid
+        ([ (nm_id, Bytes id) ] ++ opt_entry nm_nodes nodes ++ opt_entry nm_nodes6 nodes6))
+
+-- The inner order is the C's call order (:416-429): id, nodes, nodes6, token, values, values6. `token`
+-- lands *between* `nodes6` and `values`.
+abbrev pub enc_r_get_peers_of
+    : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+enc_r_get_peers_of tid id token values values6 nodes nodes6 =
+    encodes (resp_value tid
+        ([ (nm_id, Bytes id) ]
+            ++ opt_entry nm_nodes nodes
+            ++ opt_entry nm_nodes6 nodes6
+            ++ opt_entry nm_token token
+            ++ opt_entry nm_values values
+            ++ opt_entry nm_values6 values6))
+
+-- ---- `qname_of` -----------------------------------------------------------------
+--
+-- src/proto/ntx_dht_msg.c:124, "static const char *qname_of(const uint8_t *sp, size_t sn) {" matches the four names by exact length and bytes,
+-- src/proto/ntx_dht_msg.c:125, "if (sn == 4 && memcmp(sp, \"ping\", 4) == 0) return \"ping\";" being the first arm, and answers
+-- src/proto/ntx_dht_msg.c:129, "return NULL;" for anything else. The run is :124-130.
+
+-- "if (sn == 4 && memcmp(sp, \"ping\", 4) == 0) return \"ping\";" through "return NULL;": the four names
+-- by exact length and bytes, everything else `None`. The C's `NULL` covers "unknown name" and "no name"
+-- with one answer — `view.q` cannot tell them apart, and `:290`'s "if (v->q && strcmp(...))" treats them
+-- alike — so the port's `None` covers both, as the C's does.
+--
+-- The `find_node` arm is not the nine-character name. src/proto/ntx_dht_msg.c:126,
+-- "if (sn == 10 && memcmp(sp, \"find_node\", 10) == 0) return \"find_node\";" demands ten octets from a
+-- nine-character literal, so the tenth byte it compares is the literal's own NUL: the name is matched only
+-- when it is `find_node` followed by a zero octet, and a legal BEP 10 `9:find_node` answers `None` — which
+-- takes `:290`'s target block with it. The port matches what the C matches, and `src/tests.rt` pins both
+-- halves: the nine-octet name giving no `q` and no target, the ten-octet one giving both.
+abbrev pub qname_of_q : List ℕ → Option Q
+qname_of_q s =
+    cond (beq s nm_ping) (Some Ping)
+      (cond (beq s (nm_find_node ++ [ 0 ])) (Some FindNode)
+        (cond (beq s nm_get_peers) (Some GetPeers)
+          (cond (beq s nm_announce_peer) (Some AnnouncePeer) None)))
+
+abbrev pub q_eqb : Q → Q → Bool
+q_eqb Ping Ping = true
+q_eqb FindNode FindNode = true
+q_eqb GetPeers GetPeers = true
+q_eqb AnnouncePeer AnnouncePeer = true
+q_eqb _ _ = false
+
+abbrev pub opt_q_eqb : Option Q → Option Q → Bool
+opt_q_eqb None None = true
+opt_q_eqb (Some x) (Some y) = q_eqb x y
+opt_q_eqb _ _ = false
+
+-- The four `ntx_dht_tid_kind` codes (src/proto/ntx_dht_tid.h:9-14, "NTX_DHT_TK_PING = 0,
+-- NTX_DHT_TK_FIND_NODE, NTX_DHT_TK_GET_PEERS, NTX_DHT_TK_ANNOUNCE") as numbers, so a `Kind` reaches a
+-- Bool predicate the way the C's `int` does.
+abbrev pub kind_code : Kind → ℕ
+kind_code TkPing = 0
+kind_code TkFindNode = 1
+kind_code TkGetPeers = 2
+kind_code TkAnnounce = 3
+
+-- ---- the XOR metric (src/proto/ntx_dht_xor.h) -------------------------------------
+
+-- "for (int i = 0; i < 20; i++) out[i] = (uint8_t)(a[i] ^ b[i]);" (:9). Structural on both lists, which
+-- is total because every caller holds both at twenty.
+abbrev pub xor_of : List ℕ → List ℕ → List ℕ
+xor_of [] _ = []
+xor_of _ [] = []
+xor_of (x ∷ xs) (y ∷ ys) = bit_xor x y ∷ xor_of xs ys
+
+-- `memcmp` of the two XORs (:20, "return memcmp(xa, xb, 20);"), as −1 / 0 / 1. The C hands back
+-- `memcmp`'s own int and only its *sign* is documented (:12-13, "<0 → a is closer to self; 0 → ids
+-- identical; >0 → b is closer") and consumed — by `ntx_dht_rt_get_closest`'s sort
+-- src/proto/ntx_dht_rt.h:38, "returns the count; sorted by XOR distance to target (ntx_dht_id_cmp_xor) */" — so the port keeps the sign, and the KAT rows pin that the sign
+-- agrees with `memcmp`'s.
+abbrev pub lcmp : List ℕ → List ℕ → ℤ
+lcmp [] [] = pos 0
+lcmp [] (_ ∷ _) = neg_ℤ (pos 1)
+lcmp (x ∷ xs) [] = pos 1
+lcmp (x ∷ xs) (y ∷ ys) =
+    cond (ltb x y) (neg_ℤ (pos 1)) (cond (eqb x y) (lcmp xs ys) (pos 1))
+
+abbrev pub cmp_xor_of : List ℕ → List ℕ → List ℕ → ℤ
+cmp_xor_of a b self = lcmp (xor_of a self) (xor_of b self)
+
+-- src/proto/ntx_dht_xor.h:25-27, "int n = 0; while (n < 20 && a[n] == b[n]) n++; return n;": leading equal BYTES, 0..20. Not
+-- bits — the brief's bit-level `prefix_len`/`clz` story has no counterpart in this tree. The bucket
+-- key is one nibble of the first XOR octet, src/proto/ntx_dht_rt.c:14, "return (int)((id[0] ^ rt->self_id[0]) >> 4);" under
+-- src/proto/ntx_dht_rt.h:22, "\"Split\" = fixed granularity NTX_DHT_RT_BUCKETS=16 (key = (id[0]^self_id[0])>>4,", and it belongs to `ntx_dht_rt`, a different crate.
+abbrev pub prefix_len_of : List ℕ → List ℕ → ℕ
+prefix_len_of [] _ = 0
+prefix_len_of _ [] = 0
+prefix_len_of (x ∷ xs) (y ∷ ys) = cond (eqb x y) (suc (prefix_len_of xs ys)) 0
+
+-- ---- addresses ---------------------------------------------------------------------
+
+-- The byte image of an `ntx_addr`, quoted in full -- an elided quotation is not a quotation:
+-- src/net/ntx_addr.h:10-17, "typedef struct ntx_addr { uint8_t family; /* NTX_AF_INET | NTX_AF_INET6 */ uint8_t _pad[3]; union { uint32_t v4; /* network byte order */ uint8_t v6[16]; /* network byte order */ } u; } ntx_addr;"
+-- As a tuple: the family byte and the sixteen bytes of the union. A v4's four meaningful
+-- octets are at 0..4 in the order the wire wrote them and the rest are zero, because `ntx_addr_set_v4`
+-- clears the union and stores the word unchanged (src/net/ntx_addr.c:7-11, "ntx_addr_clear(a);
+-- a->family = NTX_AF_INET; a->u.v4 = ip_net;"). There is no `htonl` in that function: adding a byteswap
+-- anywhere in this crate changes every token, every compact string and every `ntx_addr_eq` answer.
+abbrev pub SpecAddr : Type 0
+SpecAddr = ℕ × List ℕ
+
+abbrev pub sa_of : Addr → SpecAddr
+sa_of a = (a.family , a.octets)
+
+abbrev pub sa_family : SpecAddr → ℕ
+sa_family (f , _) = f
+
+abbrev pub sa_octets : SpecAddr → List ℕ
+sa_octets (_ , o) = o
+
+abbrev pub make_sa4 : List ℕ → SpecAddr
+make_sa4 four = (4 , take 4 four ++ replicate 12 0)
+
+-- `ntx_addr_eq` (src/net/ntx_addr.c:63-67, "if (x->family != y->family) return 0; if (x->family ==
+-- NTX_AF_INET) return x->u.v4 == y->u.v4; return memcmp(x->u.v6, y->u.v6, 16) == 0;"). The v4 arm
+-- compares the *word*: bytes past index 4 are not part of a v4's equality, so the test reads four for a
+-- v4 and sixteen otherwise — the same test on the byte image.
+abbrev pub addr_eq_sa : SpecAddr → SpecAddr → Bool
+addr_eq_sa x y =
+    eqb (sa_family x) (sa_family y)
+  && cond (eqb (sa_family x) 4)
+       (beq (take 4 (sa_octets x)) (take 4 (sa_octets y)))
+       (beq (take 16 (sa_octets x)) (take 16 (sa_octets y)))
+
+abbrev pub addr_eq_p : Addr → Addr → Bool
+addr_eq_p x y = addr_eq_sa (sa_of x) (sa_of y)
+
+-- The fold, src/proto/ntx_dht_tid.c:14-15, "static void norm_addr(ntx_addr *a) { if (a->family != NTX_AF_INET6) return;": only family 6 folds at all; the twelve-byte test is
+-- exact, src/proto/ntx_dht_tid.c:17-18, "for (int i = 0; i < 10; i++) { if (v[i] != 0) return;" and src/proto/ntx_dht_tid.c:20, "if (v[10] != 0xFF || v[11] != 0xFF) return;"; and the four surviving
+-- bytes keep their order, because the word is assembled big-endian
+-- src/proto/ntx_dht_tid.c:21-22, "uint32_t ip = ((uint32_t)v[12] << 24) | ((uint32_t)v[13] << 16) | ((uint32_t)v[14] << 8) | (uint32_t)v[15];" and src/net/ntx_addr.c:11, "a->u.v4 = ip_net;" stores it unchanged.
+abbrev pub norm_sa : SpecAddr → SpecAddr
+norm_sa sa =
+    cond (eqb (sa_family sa) 6 && beq (replicate 10 0) (take 10 (sa_octets sa))
+          && eqb (get_or (sa_octets sa) 10 0) 0xff && eqb (get_or (sa_octets sa) 11 0) 0xff)
+       (make_sa4 (drop 12 (sa_octets sa)))
+       sa
+
+-- ---- tokens (src/proto/ntx_dht_token.c) ---------------------------------------------
+
+-- `build`'s preimage (:13-28): the 20-byte secret (:15, "memcpy(buf + n, c->secret, 20);"), then the
+-- address — sixteen bytes for a v6 (:17-19, "if (addr->family == NTX_AF_INET6) { memcpy(buf + n,
+-- addr->u.v6, 16);") and the four stored bytes of `u.v4` otherwise (:20-23, "memcpy(buf + n,
+-- &addr->u.v4, 4);") — then "buf[n++] = addr->family;" (:24), then the bucket big-endian (:25-28, "buf[n
+-- ++] = (uint8_t)(bucket >> 24);" down to "(uint8_t)bucket;"). The address half is 4 or 16 bytes
+-- depending on the family — hashing sixteen zero-padded bytes for a v4 is a different token — and the
+-- family byte is hashed as the `NTX_AF_INET`/`NTX_AF_INET6` values themselves (src/net/ntx_addr.h:8,
+-- "enum { NTX_AF_INET = 4, NTX_AF_INET6 = 6 };"), so 0/1 instead of 4/6 is a different token too.
+abbrev pub be32_of : ℕ → List ℕ
+be32_of n = [ (n / 16777216) % 256, (n / 65536) % 256, (n / 256) % 256, n % 256 ]
+
+abbrev pub preimage_of : List ℕ → SpecAddr → ℕ → List ℕ
+preimage_of secret sa bucket =
+    take 20 secret
+  ++ cond (eqb (sa_family sa) 6) (take 16 (sa_octets sa)) (take 4 (sa_octets sa))
+  ++ [ sa_family sa ]
+  ++ be32_of bucket
+
+-- "ntx_sha1(buf, n, digest); memcpy(out8, digest, NTX_DHT_TOKEN_LEN);" (:29-31): the token is the first
+-- eight digest bytes, and `final_bits` is ntx_sha1's whole-message spec — the token has SHA-1's proof
+-- behind it and none of its own.
+abbrev pub tok_of : List ℕ → SpecAddr → ℕ → List ℕ
+tok_of secret sa bucket = take 8 (final_bits (preimage_of secret sa bucket))
+
+-- `ntx_dht_token_issue` — "build(c, addr, unix_sec / NTX_DHT_TOKEN_WINDOW_S, out);" (:34-36): the current
+-- bucket only. The C's issue has no previous-bucket retry and no failure answer, so neither does the
+-- port's. src/proto/ntx_dht_token.h:7, "#define NTX_DHT_TOKEN_WINDOW_S 600u" is the 600-second window and
+-- src/proto/ntx_dht_token.h:13, "uint32_t unix_sec, uint8_t out[8]);" says `unix_sec` is the C's
+-- `uint32_t` -- a parameter here rather than a
+-- `time(NULL)` read, so a proof and a KAT row can name a moment.
+abbrev pub issue_of : List ℕ → SpecAddr → ℕ → List ℕ
+issue_of secret sa unix_sec = tok_of secret sa (unix_sec / 600)
+
+-- `b - 1` at :44 is a `uint32_t` subtraction: at bucket 0 it wraps to 4294967295 — not −1, not 599 — and
+-- the prev compare runs against the token of bucket 4294967295, which no `unix_sec` can issue (the
+-- largest issuable bucket is 4294967295 / 600 = 7158278). The brief read the field as 64-bit; it is not.
+-- `wrap32_pred` is where the port says the wrap out loud.
+abbrev pub wrap32_pred : ℕ → ℕ
+wrap32_pred b = cond (eqb b 0) 4294967295 (b - 1)
+
+-- `ntx_dht_token_verify` — "return ntx_ct_eq(cur, tok, NTX_DHT_TOKEN_LEN) | ntx_ct_eq(prev, tok,
+-- NTX_DHT_TOKEN_LEN);" (:46). As a value that is a two-bucket window: a token two buckets old fails
+-- (`test/t_dht_token.c`'s `verify-two-back`, "if (ntx_dht_token_verify(&c, &a, sec + 1200u, tok) != 0)
+-- return fail(\"verify-two-back\");"), which is what makes it an anti-replay window and not a cache. The
+-- `|` is not `||` — the C's comment at :45, "both compares always run: no early exit that leaks which
+-- window matched / how far", and `ntx_ct_eq`'s "Always reads all n bytes; no early exit."
+-- src/crypto/ntx_ct.h:19, "1 iff a[0..n) == b[0..n). Always reads all n bytes; no early exit. */", and the fold that makes it true, src/crypto/ntx_ct.h:24, "for (size_t i = 0; i < n; i++) d |= (uint8_t)(x[i] ^ y[i]);".
+-- `verify_of` specs the *value*
+-- property, which no Rattle `ensures` can state, and `src/lib.rt` says it where a `||` could be misread.
+abbrev pub verify_of : List ℕ → SpecAddr → ℕ → List ℕ → Bool
+verify_of secret sa unix_sec tok =
+    beq (tok_of secret sa (unix_sec / 600)) (take 8 tok)
+  || beq (tok_of secret sa (wrap32_pred (unix_sec / 600))) (take 8 tok)
+
+-- ---- the compact strings ---------------------------------------------------------
+--
+-- The four parsers begin at src/proto/ntx_dht_msg.c:9-10, "int ntx_dht_msg_parse_nodes(const uint8_t *p, size_t n, ntx_dht_node *out, int cap, uint64_t now_ms) {" and run to :73; the three writers begin
+-- at src/proto/ntx_dht.c:336, "static size_t dht_compact_nodes_v4(const ntx_dht_node *ns, int n, uint8_t *out, size_t cap) {" and run to :435.
+
+-- The four parse loops are src/proto/ntx_dht_msg.c:14, "while (off + 26 <= n && count < cap) {", src/proto/ntx_dht_msg.c:33, "while (off + 6 <= n && count < cap) {",
+-- src/proto/ntx_dht_msg.c:49, "while (off + 38 <= n && count < cap) {" and src/proto/ntx_dht_msg.c:66, "while (off + 18 <= n && count < cap) {", behind
+-- src/proto/ntx_dht_msg.c:11, "if (!p || !out || cap <= 0) return 0;". There is no modulo test anywhere in the file: a tail shorter than
+-- one record is *ignored*, an empty buffer is zero records, and a zero cap is zero records. The header
+-- says it as loudly (src/proto/ntx_dht_msg.h:13, "a tail <26 B is ignored; returns the count (0..cap);
+-- cap<=0 → 0"). `cap` in these specs bounds the answer the way the C's `out`/`cap` pair does.
+--
+-- The expectations are tuples, and `_eqb` relates one to a `Node`/`Peer` the code built.
+abbrev pub SpecNode : Type 0
+SpecNode = List ℕ × ℕ × List ℕ × ℕ × ℕ × ℕ       -- id, family, octets, port, last_seen_ms, replied
+
+abbrev pub node_eqb : SpecNode → Node → Bool
+node_eqb (id , fam , oct , port , seen , rep) nd =
+    beq id nd.id && eqb fam nd.addr.family && beq oct nd.addr.octets
+  && eqb port nd.port && eqb seen nd.last_seen_ms && eqb rep nd.replied
+
+abbrev pub nodes_eqb : List SpecNode → List Node → Bool
+nodes_eqb [] [] = true
+nodes_eqb (x ∷ xs) (nd ∷ rest) = node_eqb x nd && nodes_eqb xs rest
+nodes_eqb _ _ = false
+
+abbrev pub SpecPeer : Type 0
+SpecPeer = ℕ × List ℕ × ℕ                          -- family, octets, port
+
+abbrev pub peer_eqb : SpecPeer → Peer → Bool
+peer_eqb (fam , oct , port) p =
+    eqb fam p.addr.family && beq oct p.addr.octets && eqb port p.port
+
+abbrev pub peers_eqb : List SpecPeer → List Peer → Bool
+peers_eqb [] [] = true
+peers_eqb (x ∷ xs) (p ∷ rest) = peer_eqb x p && peers_eqb xs rest
+peers_eqb _ _ = false
+
+-- The port is two bytes big-endian: src/proto/ntx_dht_msg.c:21, "nd->port = (uint16_t)(((uint16_t)p[off + 24] << 8) | p[off + 25]);" reads it and
+-- src/proto/ntx_dht.c:344, "uint16_t be = htons(ns[i].port);" writes it.
+abbrev pub be16_of : ℕ → List ℕ
+be16_of p = [ (p / 256) % 256, p % 256 ]
+
+abbrev pub be16_at : List ℕ → ℕ → ℕ
+be16_at b at = 256 * get_or b at 0 + get_or b (suc at) 0
+
+abbrev pub rec_node4 : List ℕ → ℕ → SpecNode
+rec_node4 b now =
+    ( take 20 b , 4 , take 4 (drop 20 b) ++ replicate 12 0 , be16_at b 24 , now , 0 )
+
+abbrev pub rec_node6 : List ℕ → ℕ → SpecNode
+rec_node6 b now =
+    ( take 20 b , 6 , take 16 (drop 20 b) , be16_at b 36 , now , 0 )
+
+abbrev pub rec_peer4 : List ℕ → SpecPeer
+rec_peer4 b = ( 4 , take 4 b ++ replicate 12 0 , be16_at b 4 )
+
+abbrev pub rec_peer6 : List ℕ → SpecPeer
+rec_peer6 b = ( 6 , take 16 b , be16_at b 16 )
+
+-- The recursion runs on `cap`, written as `suc k` over `zero`: AnTT asks for the pattern's own variable at the
+-- argument that gets smaller, and `(cap - 1)` names no pattern variable. The bound is the C's own `count < cap`;
+-- the two former tests were `cap ≡ 0` and `26 > length b`, the Path `_≡_` and the `_>_` of `_≤_`, which are
+-- `Type 0` and so no argument of `cond` -- `ltb (length b) 26` is the same question with `Bool`'s answer.
+abbrev pub nodes_v4_go : ℕ → List ℕ → ℕ → List SpecNode
+nodes_v4_go zero _ _ = []
+nodes_v4_go (suc k) b now =
+    cond (ltb (length b) 26) [] (rec_node4 b now ∷ nodes_v4_go k (drop 26 b) now)
+
+abbrev pub nodes_v4_of : List ℕ → ℕ → ℕ → List SpecNode
+nodes_v4_of b cap now = nodes_v4_go cap b now
+
+
+-- The recursion runs on `cap`, written as `suc k` over `zero`: AnTT asks for the pattern's own variable at the
+-- argument that gets smaller, and `(cap - 1)` names no pattern variable. The bound is the C's own `count < cap`;
+-- the two former tests were `cap ≡ 0` and `38 > length b`, the Path `_≡_` and the `_>_` of `_≤_`, which are
+-- `Type 0` and so no argument of `cond` -- `ltb (length b) 38` is the same question with `Bool`'s answer.
+abbrev pub nodes_v6_go : ℕ → List ℕ → ℕ → List SpecNode
+nodes_v6_go zero _ _ = []
+nodes_v6_go (suc k) b now =
+    cond (ltb (length b) 38) [] (rec_node6 b now ∷ nodes_v6_go k (drop 38 b) now)
+
+abbrev pub nodes_v6_of : List ℕ → ℕ → ℕ → List SpecNode
+nodes_v6_of b cap now = nodes_v6_go cap b now
+
+
+-- The recursion runs on `cap`, written as `suc k` over `zero`: AnTT asks for the pattern's own variable at the
+-- argument that gets smaller, and `(cap - 1)` names no pattern variable. The bound is the C's own `count < cap`;
+-- the two former tests were `cap ≡ 0` and `6 > length b`, the Path `_≡_` and the `_>_` of `_≤_`, which are
+-- `Type 0` and so no argument of `cond` -- `ltb (length b) 6` is the same question with `Bool`'s answer.
+abbrev pub values_v4_go : ℕ → List ℕ → List SpecPeer
+values_v4_go zero _ = []
+values_v4_go (suc k) b =
+    cond (ltb (length b) 6) [] (rec_peer4 b ∷ values_v4_go k (drop 6 b))
+
+abbrev pub values_v4_of : List ℕ → ℕ → List SpecPeer
+values_v4_of b cap = values_v4_go cap b
+
+
+-- The recursion runs on `cap`, written as `suc k` over `zero`: AnTT asks for the pattern's own variable at the
+-- argument that gets smaller, and `(cap - 1)` names no pattern variable. The bound is the C's own `count < cap`;
+-- the two former tests were `cap ≡ 0` and `18 > length b`, the Path `_≡_` and the `_>_` of `_≤_`, which are
+-- `Type 0` and so no argument of `cond` -- `ltb (length b) 18` is the same question with `Bool`'s answer.
+abbrev pub values_v6_go : ℕ → List ℕ → List SpecPeer
+values_v6_go zero _ = []
+values_v6_go (suc k) b =
+    cond (ltb (length b) 18) [] (rec_peer6 b ∷ values_v6_go k (drop 18 b))
+
+abbrev pub values_v6_of : List ℕ → ℕ → List SpecPeer
+values_v6_of b cap = values_v6_go cap b
+
+
+-- The compact writers, read off the code's own `Node`/`Peer`: the id, the *stored* address bytes --
+-- four of `u.v4` for v4, src/proto/ntx_dht.c:343, "memcpy(p + 20, &ns[i].addr.u.v4, 4);", sixteen of `u.v6` for v6,
+-- src/proto/ntx_dht.c:358, "memcpy(p + 20, ns[i].addr.u.v6, 16);", the two functions named rather than the text quoted alone because
+-- :339 and :354 are the same five characters -- and the `htons`'d port,
+-- src/proto/ntx_dht.c:344, "uint16_t be = htons(ns[i].port);". `dht_hash_values` src/proto/ntx_dht.c:419-420, "int n = family ? h->n6 : h->n4; size_t rec = family ? 18 : 6;" is the same with the
+-- id removed, src/proto/ntx_dht.c:426, "memcpy(p, h->peers6[i].p.addr.u.v6, 16);" for v6 and src/proto/ntx_dht.c:433, "memcpy(p, &h->peers4[i].p.addr.u.v4, 4);" for v4.
+-- All-or-nothing caps: src/proto/ntx_dht.c:339, "if (cap < need) return 0;" and src/proto/ntx_dht.c:422, "if ((size_t)n * rec > cap) return 0;", which is
+-- `cap_pick` again.
+abbrev pub node_bytes4 : Node → List ℕ
+node_bytes4 nd = take 20 nd.id ++ take 4 (sa_octets (sa_of nd.addr)) ++ be16_of nd.port
+
+abbrev pub node_bytes6 : Node → List ℕ
+node_bytes6 nd = take 20 nd.id ++ take 16 (sa_octets (sa_of nd.addr)) ++ be16_of nd.port
+
+abbrev pub peer_bytes4 : Peer → List ℕ
+peer_bytes4 p = take 4 (sa_octets (sa_of p.addr)) ++ be16_of p.port
+
+abbrev pub peer_bytes6 : Peer → List ℕ
+peer_bytes6 p = take 16 (sa_octets (sa_of p.addr)) ++ be16_of p.port
+
+abbrev pub nodes_bytes4_of : List Node → List ℕ
+nodes_bytes4_of [] = []
+nodes_bytes4_of (x ∷ xs) = node_bytes4 x ++ nodes_bytes4_of xs
+
+abbrev pub nodes_bytes6_of : List Node → List ℕ
+nodes_bytes6_of [] = []
+nodes_bytes6_of (x ∷ xs) = node_bytes6 x ++ nodes_bytes6_of xs
+
+abbrev pub peers_bytes4_of : List Peer → List ℕ
+peers_bytes4_of [] = []
+peers_bytes4_of (x ∷ xs) = peer_bytes4 x ++ peers_bytes4_of xs
+
+abbrev pub peers_bytes6_of : List Peer → List ℕ
+peers_bytes6_of [] = []
+peers_bytes6_of (x ∷ xs) = peer_bytes6 x ++ peers_bytes6_of xs
+
+-- ---- the parse view --------------------------------------------------------------
+--
+-- src/proto/ntx_dht_msg.c:250-251, "int ntx_dht_msg_parse(const uint8_t *buf, size_t n, ntx_dht_msg_view *v) { if (!buf || !v || n == 0) return -1;" is the whole entry point, which runs to :362.
+
+-- The C's `ntx_be_dict_get` is a first-match linear scan, src/proto/ntx_bencode.c:276, "const ntx_be *ntx_be_dict_get(const ntx_be *d, const char *key) {" whose match
+-- is src/proto/ntx_bencode.c:281, "if (k->t == NTX_BE_STR && k->sn == klen && memcmp(k->sp, key, klen) == 0) return d->v[i];", which is
+-- ntx_bencode's own `lookup` over `entries_of` — the same two names `ntx_torrent_meta` reads a metainfo
+-- with (its specs:217-218). The typed readers below are that scan plus the C's `->t != …` tests: a wrong
+-- type is the same `None` as a missing entry, which is what the C's `&&`-chains mean (e.g. :261, "if (!t
+-- || t->t != NTX_BE_STR || t->sn == 0)").
+abbrev pub is_dict : Value → Bool
+is_dict (Dict _) = true
+is_dict _ = false
+
+abbrev pub as_items : Value → List Value
+as_items (VList xs) = Value-list-view xs
+as_items _ = []
+
+abbrev pub as_bytes : Value → Option (List ℕ)
+as_bytes (Bytes b) = Some b
+as_bytes _ = None
+
+abbrev pub bytes_at : Value → List ℕ → Option (List ℕ)
+bytes_at v k = elim (lookup (entries_of v) k) [ Some x ↦ as_bytes x | None ↦ None ]
+
+-- The `sn == 20` gate the fixed-width fields ask for on top of being a string (:280, "if (id && id->t ==
+-- NTX_BE_STR && id->sn == 20)"), spelled as the length test it is.
+abbrev pub bytes_len_at : Value → List ℕ → ℕ → Option (List ℕ)
+bytes_len_at v k n =
+    elim (bytes_at v k) [ Some b ↦ cond (eqb (length b) n) (Some b) None | None ↦ None ]
+
+abbrev pub bytes20_at : Value → List ℕ → Option (List ℕ)
+bytes20_at v k = bytes_len_at v k 20
+
+abbrev pub int_at : Value → List ℕ → Option ℤ
+int_at v k =
+    elim (lookup (entries_of v) k) [ Some (Int z) ↦ Some z | Some _ ↦ None | None ↦ None ]
+
+-- `(uint16_t)ap->i` (:313, "if (ap && ap->t == NTX_BE_INT) v->port = (uint16_t)ap->i;") is a wraparound
+-- cast, not a clamp and not an error: a negative or oversized integer comes back modulo 2^16.
+abbrev pub u16_of : ℤ → ℕ
+u16_of z =
+    cond (ltb_ℤ z (pos 0))
+      (cond (eqb (magnitude z % 65536) 0) 0 (65536 - magnitude z % 65536))
+      (magnitude z % 65536)
+
+-- The top-level `n`/`info_hash` pair the tolerant fallbacks reach for — :286-287, "const ntx_be *nh =
+-- ntx_be_dict_get(&be, \"n\"); if (!nh) nh = ntx_be_dict_get(&be, \"info_hash\");" — each of which still
+-- has to be a 20-byte string before it is used (:289, "else if (nh && nh->t == NTX_BE_STR && nh->sn ==
+-- 20)").
+abbrev pub top_nh : Value → Option (List ℕ)
+top_nh v =
+    elim (bytes_len_at v nm_n 20)
+      [ Some b ↦ Some b
+      | None ↦ bytes_len_at v nm_info_hash 20 ]
+
+-- `want` is read at the TOP level only (:302) — inside `a` it is never looked for, the mirror of the
+-- encoder trap above — over a list whose members must be 2-byte strings (:306, "if (w->t != NTX_BE_STR ||
+-- w->sn != 2) continue;"). `n4` sets `want_n4`, `n6` sets `want_n6`, and nothing else sets anything.
+abbrev pub is_two : Value → List ℕ → Bool
+is_two w nm =
+    elim (as_bytes w) [ Some b ↦ cond (eqb (length b) 2) (beq b nm) false | None ↦ false ]
+
+abbrev pub want_any : List Value → List ℕ → Bool
+want_any [] _ = false
+want_any (w ∷ ws) nm = cond (is_two w nm) true (want_any ws nm)
+
+abbrev pub want_list : Value → List Value
+want_list v = elim (lookup (entries_of v) nm_want) [ Some x ↦ as_items x | None ↦ [] ]
+
+abbrev pub want_has : Value → List ℕ → Bool
+want_has v nm = want_any (want_list v) nm
+
+-- Integer equality, and Bool equality, as Bools: `slot` is the C's src/proto/ntx_dht_tid.h:22, "int slot; /* lookup slot; -1 = none */"
+-- and the `want` flags / `is_q` are its `int` and `const char *` that are only ever `0`/`1` and
+-- `"q"`/`"r"`.
+abbrev pub zeq : ℤ → ℤ → Bool
+zeq x y = not (ltb_ℤ x y) && not (ltb_ℤ y x)
+
+abbrev pub bool_eqb : Bool → Bool → Bool
+bool_eqb true true = true
+bool_eqb false false = true
+bool_eqb _ _ = false
+
+abbrev pub a_dict : Value → Value
+a_dict v = elim (lookup (entries_of v) nm_a) [ Some av ↦ av | None ↦ vdict [] ]
+
+abbrev pub first_some : Option (List ℕ) → Option (List ℕ) → Option (List ℕ)
+first_some x y = elim x [ Some a ↦ Some a | None ↦ y ]
+
+-- The code's `View` against the expectation, field by field: all fourteen, so an implementation that
+-- filled one of them from anywhere else is left with an open goal. `View.tid` is the C's `tid`/`tid_len`
+-- pair src/proto/ntx_dht_msg.h:23, "const uint8_t *tid; size_t tid_len; /* typically 2 B */" as one byte string, as every other `Option`-of-bytes field here
+-- its `sp`/`sn` pair. The order is the struct's declaration order (:23-35).
+abbrev pub SpecView : Type 0
+SpecView =
+    List ℕ × Bool × Option Q × Option (List ℕ) × Option (List ℕ) × Option (List ℕ) × Bool × Bool × ℕ
+      × Option (List ℕ) × Option (List ℕ) × Option (List ℕ) × Option (List ℕ) × Option (List ℕ)
+
+abbrev pub sv_match : SpecView → View → Bool
+sv_match (tid , iq , q , id , tg , ih , w4 , w6 , pt , nd , nd6 , vl , vl6 , tk) v =
+    beq tid v.tid && bool_eqb iq v.is_q && opt_q_eqb q v.q && opt_eqb id v.id && opt_eqb tg v.target
+  && opt_eqb ih v.info_hash && bool_eqb w4 v.want_n4 && bool_eqb w6 v.want_n6 && eqb pt v.port
+  && opt_eqb nd v.nodes && opt_eqb nd6 v.nodes6 && opt_eqb vl v.values && opt_eqb vl6 v.values6
+  && opt_eqb tk v.token
+
+-- ---- the two arms -------------------------------------------------------------------
+
+-- The query arm's reads. `a` is the sub-dict under `a` (:277-278) and every read through it answers
+-- `None` when `a` is absent or is not a dict, which is the C's "(a && a->t == NTX_BE_DICT) ? … : NULL"
+-- (:285, :311, :315). The four tolerant fallbacks, each with its line: `info_hash` from `a` then top
+-- `n`/`info_hash` (:288-289), `find_node`'s target the same way (:290-301, "target = a.target (BEP10);
+-- tolerant fallback top-level n/info_hash (legacy)"), `port` (:311-314) and `token` (:315-323,
+-- "announce_peer (legacy top-level)"). `target` is read only for a `find_node` (:290's "if (v->q &&
+-- strcmp(v->q, \"find_node\") == 0)"), and `qname_of_q`'s `None` — an unknown name — is the C's `v->q ==
+-- NULL`, so it gets no target at all.
+abbrev pub query_info_hash : Value → Option (List ℕ)
+query_info_hash v = first_some (bytes20_at (a_dict v) nm_info_hash) (top_nh v)
+
+abbrev pub query_target_with : Value → List ℕ → Option (List ℕ)
+query_target_with v qb =
+    cond (opt_q_eqb (qname_of_q qb) (Some FindNode))
+      (first_some (bytes20_at (a_dict v) nm_target) (top_nh v))
+      None
+
+abbrev pub query_port : Value → ℕ
+query_port v =
+    elim (int_at (a_dict v) nm_port)
+      [ Some z ↦ u16_of z
+      | None ↦ elim (int_at v nm_port) [ Some z ↦ u16_of z | None ↦ 0 ] ]
+
+abbrev pub query_token : Value → Option (List ℕ)
+query_token v = first_some (bytes_at (a_dict v) nm_token) (bytes_at v nm_token)
+
+abbrev pub query_fill : Value → List ℕ → List ℕ → SpecView
+query_fill v tid qb =
+    ( tid , true , qname_of_q qb , bytes20_at (a_dict v) nm_id , query_target_with v qb
+    , query_info_hash v , want_has v nm_n4 , want_has v nm_n6 , query_port v
+    , None , None , None , None , query_token v )
+
+-- `q` must be a string or the whole parse fails (:271, "if (!q || q->t != NTX_BE_STR) { … return -1; }")
+-- — an absent `q` and a non-string `q` are the same `None`.
+abbrev pub query_arm : Value → List ℕ → Option SpecView
+query_arm v tid =
+    elim (bytes_at v nm_q)
+      [ Some qb ↦ Some (query_fill v tid qb)
+      | None ↦ None ]
+
+-- The response arm's reads, all from `r` (:326-355): id behind the 20-byte gate, then token, values,
+-- values6, nodes, nodes6, each a plain string test. `info_hash`, `target`, `want` and `port` are never
+-- touched on this path, and `y` is not compared at all.
+abbrev pub resp_view : Value → List ℕ → SpecView
+resp_view rv tid =
+    ( tid , false , None , bytes20_at rv nm_id , None , None , false , false , 0
+    , bytes_at rv nm_nodes , bytes_at rv nm_nodes6 , bytes_at rv nm_values , bytes_at rv nm_values6
+    , bytes_at rv nm_token )
+
+abbrev pub response_arm : Value → List ℕ → Option SpecView
+response_arm v tid =
+    elim (lookup (entries_of v) nm_r)
+      [ Some rv ↦ cond (is_dict rv) (Some (resp_view rv tid)) None
+      | None ↦ None ]
+
+-- `y` is the one-byte string `q` — the C's three tests at :269 in one.
+abbrev pub is_query_y : Value → Bool
+is_query_y yv = elim (as_bytes yv) [ Some b ↦ beq b nm_q | None ↦ false ]
+
+abbrev pub view_tid : Value → List ℕ → Option SpecView
+view_tid v tid =
+    elim (lookup (entries_of v) nm_y)
+      [ Some yv ↦ cond (is_query_y yv) (query_arm v tid) (response_arm v tid)
+      | None ↦ response_arm v tid ]
+
+-- The whole view. `ntx_dht_msg_parse` answers 0 with this or −1 (:250-362); the port answers
+-- `Some`/`None`. Shape rules, one line each: the buffer must decode to a dict (:256, "if (be.t !=
+-- NTX_BE_DICT)"), `t` must be a non-empty string (:261), and `y` equal to the one-byte string `q`
+-- selects the query arm (:269). Everything else selects the response arm, which requires `r` to be a
+-- dict (:324) — so a dict with no `y` and an `r` dict *is* a response, and `y == "err"` is one too when
+-- it carries `r`. There is no error arm in the C, so there is no error shape here either. `is_q` is the
+-- C's `v->y`, only ever `"q"` (:275) or `"r"` (:325).
+--
+-- A non-dict reaches `None` through the missing `t`: `entries_of` of anything that is not a dict is the
+-- empty list, so `bytes_at` finds no `t` — the C's :256 gate reached the way the C reaches it, by having
+-- nothing to look in.
+abbrev pub view_of : Value → Option SpecView
+view_of v =
+    elim (bytes_at v nm_t)
+      [ Some tid ↦ cond (eqb (length tid) 0) None (view_tid v tid)
+      | None ↦ None ]
+
+-- ---- the transaction-id map (src/proto/ntx_dht_tid.c) --------------------------------
+
+-- The expectation for one `ntx_dht_tid_ent` src/proto/ntx_dht_tid.h:16-24, "typedef struct { uint8_t tid[2]; ntx_addr addr; uint16_t port; uint64_t sent_ms; ntx_dht_tid_kind kind; int slot; /* lookup slot; -1 = none */ int family; /* NTX_AF_INET / NTX_AF_INET6 (send socket) */ } ntx_dht_tid_ent;" and the two directions
+-- reading it. `slot` is the C's `int slot; /* lookup slot; -1 = none */` (:22) and `family` its "int
+-- family; /* NTX_AF_INET / NTX_AF_INET6 (send socket) */" (:23), which is why they are an `ℤ` and a
+-- byte-count rather than being folded into the address. `kind` is the enumerator's `int` value, by
+-- `kind_code`.
+abbrev pub SpecEnt : Type 0
+SpecEnt = List ℕ × SpecAddr × ℕ × ℕ × ℕ × ℤ × ℕ   -- tid, addr, port, sent_ms, kind, slot, family
+
+abbrev pub mk_ent : List ℕ → SpecAddr → ℕ → Kind → ℤ → ℕ → ℕ → SpecEnt
+mk_ent tid sa port kind slot fam ms = (tid , sa , port , ms , kind_code kind , slot , fam)
+
+abbrev pub ent_tid : SpecEnt → List ℕ
+ent_tid (t , _ , _ , _ , _ , _ , _) = t
+
+abbrev pub ent_of : TidEnt → SpecEnt
+ent_of te = (te.tid , sa_of te.addr , te.port , te.sent_ms , kind_code te.kind , te.slot , te.family)
+
+abbrev pub ents_of : List TidEnt → List SpecEnt
+ents_of [] = []
+ents_of (x ∷ xs) = ent_of x ∷ ents_of xs
+
+abbrev pub ent_eqb : SpecEnt → TidEnt → Bool
+ent_eqb (tid , sa , port , ms , kc , slot , fam) te =
+    beq tid te.tid && addr_eq_sa sa (sa_of te.addr) && eqb port te.port && eqb ms te.sent_ms
+  && eqb kc (kind_code te.kind) && zeq slot te.slot && eqb fam te.family
+
+abbrev pub ents_eqb : List SpecEnt → List TidEnt → Bool
+ents_eqb [] [] = true
+ents_eqb (x ∷ xs) (te ∷ rest) = ent_eqb x te && ents_eqb xs rest
+ents_eqb _ _ = false
+
+-- `ntx_dht_tid_put` src/proto/ntx_dht_tid.c:30-31, "int ntx_dht_tid_put(ntx_dht_tid_map *m, const uint8_t tid[2], const ntx_addr *addr, uint16_t port, ntx_dht_tid_kind kind, int slot, int family) {". Two facts, each from its line: an existing tid
+-- is *overwritten in place* -- src/proto/ntx_dht_tid.c:33, "if (m->e[i].tid[0] == tid[0] && m->e[i].tid[1] == tid[1]) {" is the match and
+-- src/proto/ntx_dht_tid.c:34-40, "m->e[i].addr = *addr; m->e[i].port = port; m->e[i].sent_ms = tid_mono_ms(); m->e[i].kind = kind; m->e[i].slot = slot; m->e[i].family = family; return 0;" the assignment that follows it, the opposite of the "occupied
+-- slot refuses" the brief described -- and a new tid appends until
+-- src/proto/ntx_dht_tid.c:43, "if (m->n >= NTX_DHT_TID_MAX) return -1;", whose −1 is the port's `false`. `sent_ms` is stamped by
+-- `tid_mono_ms()` inside the C, src/proto/ntx_dht_tid.c:50, "e->sent_ms = tid_mono_ms();" over
+-- src/proto/ntx_dht_tid.c:8-11, "static uint64_t tid_mono_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);", which no prover can pin, so `now_ms` is the port's parameter --
+-- the one provable deviation in this function, and disclosed in `src/lib.rt`.
+abbrev pub tid_index_go : ℕ → List TidEnt → List ℕ → Option ℕ
+tid_index_go _ [] _ = None
+tid_index_go i (x ∷ xs) t = cond (beq x.tid t) (Some i) (tid_index_go (suc i) xs t)
+
+abbrev pub tid_index : List TidEnt → List ℕ → Option ℕ
+tid_index es t = tid_index_go 0 es t
+
+abbrev pub put_of : List TidEnt → SpecEnt → Option (List SpecEnt)
+put_of es ent =
+    elim (tid_index es (ent_tid ent))
+      [ Some i ↦ Some (set (ents_of es) i ent)
+      | None ↦ cond (leb 64 (length es)) None (Some (ents_of es ++ [ ent ])) ]
+
+-- `ntx_dht_tid_take` src/proto/ntx_dht_tid.c:57-58, "int ntx_dht_tid_take(ntx_dht_tid_map *m, const uint8_t tid[2], const ntx_addr *src_addr, uint16_t src_port, ntx_dht_tid_ent *out) {": tid equal src/proto/ntx_dht_tid.c:63, "if (e->tid[0] != tid[0] || e->tid[1] != tid[1]) continue;", port
+-- equal src/proto/ntx_dht_tid.c:64, "if (e->port != src_port) continue;", and `ntx_addr_eq` *after `norm_addr` on both sides* --
+-- src/proto/ntx_dht_tid.c:59-60, "ntx_addr src = *src_addr; norm_addr(&src);" for the source and src/proto/ntx_dht_tid.c:65-67, "ntx_addr ea = e->addr; norm_addr(&ea); if (!ntx_addr_eq(&ea, &src)) continue;" for the
+-- entry. The hit is copied out and the tail compacts down over it,
+-- src/proto/ntx_dht_tid.c:68-70, "out = *e; memmove(&m->e[i], &m->e[i + 1], (size_t)(m->n - i - 1) * sizeof m->e[0]); m->n--;", and a miss src/proto/ntx_dht_tid.c:73, "return -1;" touches nothing.
+-- Both
+-- sides normalise, so a v4-mapped-v6 store matches a plain v4 source and the other way round
+-- (`test/t_dht_tid.c`'s `take_v4_source_of_mapped_put`), while a plain v6 never matches a v4 (its
+-- `take_plain_v6_miss`). A hit copies the entry out and compacts the array with `memmove` (:68-70, "*out
+-- = *e;" then the shift and "m->n--;"), which keeps the survivors in order; a miss answers −1 and touches
+-- nothing (:73).
+abbrev pub take_index_go : ℕ → List TidEnt → List ℕ → SpecAddr → ℕ → Option ℕ
+take_index_go _ [] _ _ _ = None
+take_index_go i (x ∷ xs) tid src port =
+    cond (beq x.tid tid && eqb x.port port && addr_eq_sa (norm_sa (sa_of x.addr)) (norm_sa src))
+      (Some i) (take_index_go (suc i) xs tid src port)
+
+abbrev pub take_index : List TidEnt → List ℕ → SpecAddr → ℕ → Option ℕ
+take_index es tid src port = take_index_go 0 es tid src port
+
+abbrev pub erase_at : ℕ → List TidEnt → List TidEnt
+erase_at i es = take i es ++ drop (suc i) es
+
+-- The entry `take` answers with and the map it leaves behind. The placeholder inside `get_or` is read
+-- only when `take_index` produced the index from this very list, so it cannot reach a goal.
+abbrev pub take_of : List TidEnt → List ℕ → SpecAddr → ℕ → Option (SpecEnt × List SpecEnt)
+take_of es tid src port =
+    elim (take_index es tid src port)
+      [ Some i ↦ Some ( get_or (ents_of es) i (mk_ent [] (make_sa4 []) 0 TkPing (pos 0) 0 0)
+                      , ents_of (erase_at i es) )
+      | None ↦ None ]
+
+-- `ntx_dht_tid_expire` src/proto/ntx_dht_tid.c:76, "int ntx_dht_tid_expire(ntx_dht_tid_map *m, uint64_t now_ms, uint64_t ttl_ms) {" decides each entry by
+-- src/proto/ntx_dht_tid.c:79, "if (now_ms - m->e[i].sent_ms > ttl_ms) {", removes it with src/proto/ntx_dht_tid.c:80-81, "memmove(&m->e[i], &m->e[i + 1], (size_t)(m->n - i - 1) * sizeof m->e[0]); m->n--;" and answers
+-- src/proto/ntx_dht_tid.c:87, "return removed;". The comparison is
+-- *strictly* greater, so an entry exactly `ttl_ms` old stays
+-- the boundary on the surviving side) — and the subtraction is unsigned with **no** `now_ms >= sent_ms`
+-- guard, so an entry stamped ahead of the clock has a wrapped, enormous age and is removed. `expired_p`
+-- states that in the open rather than hiding it in a subtraction that cannot go negative. Survivors keep
+-- their order (:80-84, where `i` stands still while a removal shifts the tail down) and the answer is the
+-- count removed (:87, "return removed;"). The test is `leb sent now`, not its mirror: the arm that
+-- reaches for `now - sent` is the one where that age cannot wrap, and the other arm is the wrapped one,
+-- which exceeds every `ttl_ms` and so is `true`. Written the other way round it keeps a live entry's
+-- age on the wrong side of the guard -- see the sentence above.
+abbrev pub expired_p : ℕ → ℕ → ℕ → Bool
+expired_p now sent ttl = cond (leb sent now) (ltb ttl (now - sent)) true
+
+abbrev pub expire_of : List TidEnt → ℕ → ℕ → List SpecEnt
+expire_of [] _ _ = []
+expire_of (x ∷ xs) now ttl =
+    cond (expired_p now x.sent_ms ttl) (expire_of xs now ttl) (ent_of x ∷ expire_of xs now ttl)
+
+-- `ntx_dht_tid_fresh` src/proto/ntx_dht_tid.c:90-91, "int ntx_dht_tid_fresh(ntx_dht_tid_map *m, uint8_t tid[2]) { for (int attempt = 0; attempt < 32; attempt++) {": thirty-two draws, each kept when no live
+-- entry carries it -- src/proto/ntx_dht_tid.c:95, "if (m->e[i].tid[0] == tid[0] && m->e[i].tid[1] == tid[1]) {" is the collision test and
+-- src/proto/ntx_dht_tid.c:100, "if (!clash) return 0;" the accept. After 32 collisions the C does
+-- src/proto/ntx_dht_tid.c:102-103, "memset(tid, 0, NTX_DHT_TID_LEN); return 0;": it reports success and hands back `{0,0}`, whether or not a
+-- live entry holds `{0,0}`.
+-- That is a real C bug: the caller sends on an id already in flight and `take` answers for the wrong
+-- request. The port is bug-compatible and the divergence is stated in `src/lib.rt`;
+-- `test/t_dht_tid.c`'s 32-collision case only shows the zeros passing because no live entry there holds
+-- `{0,0}`. The draws are the C's `ntx_rand_bytes` (:92) as a parameter — a syscall the prover cannot pin
+-- — handed over by the caller as the 32 pairs the test drives anyway.
+abbrev pub tid_member : List TidEnt → List ℕ → Bool
+tid_member [] _ = false
+tid_member (x ∷ xs) t = cond (beq x.tid t) true (tid_member xs t)
+
+abbrev pub fresh_of : List TidEnt → List (List ℕ) → List ℕ
+fresh_of es [] = [ 0, 0 ]
+fresh_of es (d ∷ ds) = cond (tid_member es d) (fresh_of es ds) d
+
+-- ---- the bridges the contracts read through ---------------------------------------
+
+-- Each of these is the shape an `ensures` in `src/lib.rt` needs: the code's own arguments on the left and
+-- the code's own result on the right, so no contract has to name a spec-only type (`SpecEnt`, `SpecView`)
+-- or reach for a type from another crate. The decision each one states is already made above; these are
+-- only the wrappers that let a clause ask for it.
+
+-- The two octets at a time `ntx_dht_tid_fresh`'s draws are:
+-- src/proto/ntx_dht_tid.c:92, "ntx_rand_bytes(tid, NTX_DHT_TID_LEN);" with src/proto/ntx_dht_tid.h:6, "#define NTX_DHT_TID_LEN 2" the 2 that call asks for. The flat
+-- buffer the caller hands over, chopped into
+-- pairs. An odd trailing octet is not a draw and is dropped, which is what the code's `i < len / 2` bound
+-- does too.
+-- The same fuel, and the same reason: `2 ≤ length xs` is `Type 0`, and `pairs_of (drop 2 xs)` names
+-- no shrinking pattern. `length xs` is enough fuel for a list that loses two octets a step.
+abbrev pub pairs_go : ℕ → List ℕ → List (List ℕ)
+pairs_go zero _ = []
+pairs_go (suc k) xs = cond (ltb (length xs) 2) [] (take 2 xs ∷ pairs_go k (drop 2 xs))
+
+abbrev pub pairs_of : List ℕ → List (List ℕ)
+pairs_of xs = pairs_go (length xs) xs
+
+-- `ntx_dht_tid_put`'s two outcomes as one question about the array the caller ended up with: the entry
+-- landed where `put_of` says, or the map is byte for byte what it was (`:43`'s `−1`).
+abbrev pub put_ok : List TidEnt → SpecEnt → List TidEnt → Bool
+put_ok pre ent after =
+    elim (put_of pre ent)
+      [ Some es ↦ ents_eqb es after
+      | None ↦ ents_eqb (ents_of pre) after ]
+
+-- `ntx_dht_tid_take`'s, same shape: the entry that came out and the array that is left, or nothing taken
+-- and nothing moved (`:73`). The pre-array is a parameter only so the miss branch can say *unchanged*.
+abbrev pub take_ok : List TidEnt → Option (SpecEnt × List SpecEnt) → Option TidEnt → List TidEnt → Bool
+take_ok pre None None after = ents_eqb (ents_of pre) after
+take_ok pre (Some (ent , rest)) (Some te) after = ent_eqb ent te && ents_eqb rest after
+take_ok _ _ _ _ = false
+
+-- `ntx_dht_tid_expire`'s "return removed;" (:87), read off the two arrays rather than a counter the code
+-- could get wrong independently of them.
+abbrev pub expire_count : List TidEnt → List TidEnt → ℕ
+expire_count pre after = length pre - length after
+
+-- The parse result against the view the buffer says it is: `Some` a `View` that matches, or `None` exactly
+-- when there is no view. The two directions in one Bool, which is what lets the contract be a single line.
+abbrev pub view_ok : Value → Option View → Bool
+view_ok v r =
+    elim (view_of v)
+      [ Some sv ↦ elim r [ Some got ↦ sv_match sv got | None ↦ false ]
+      | None ↦ elim r [ None ↦ true | Some _ ↦ false ] ]
+
+-- `ntx_dht_msg_parse` runs `ntx_be_parse` first (:255) and the view walk second. `ntx_be_parse` itself
+-- refuses trailing octets (src/proto/ntx_bencode.c:242, "if (!node || p.pos != n) {"), which is
+-- `complete`'s `n ≡ length bs` plus the two budgets `decode` is called with. A prefix-only `decodes`
+-- would make `None` unprovable on a buffer whose prefix is a valid dict, so the contract binds
+-- `complete 32 65536`.
+abbrev pub parse_ok : List ℕ → Option View → Type 0
+parse_ok bs None =
+    (v : Value) (n : ℕ) → complete 32 65536 bs v n → view_of v ≡ None
+parse_ok bs (Some got) =
+    (v : Value) × (n : ℕ) × complete 32 65536 bs v n × (view_ok v (Some got) ≡ true)

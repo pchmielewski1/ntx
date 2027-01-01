@@ -1,0 +1,319 @@
+-- Every loop's invariant, one record per looping function. Names are the generated
+-- `*-given` fields. Parentheses around every `≤`/`≡` because `×` binds tighter.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ntx_dht_wire.crate.given use
+    xor-given, cmp_xor-given, prefix_len-given, token_build-given, octets_eq-given,
+    norm_addr-given, addr_eq-given, parse_nodes_v4-given, parse_nodes_v6-given,
+    parse_values_v4-given, parse_values_v6-given, compact_nodes_v4-given,
+    compact_nodes_v6-given, compact_peers_v4-given, compact_peers_v6-given,
+    copy_bytes-given, arr20-given, bytes_eq-given, want_has-given, tid_put-given,
+    tid_take-given, tid_expire-given, tid_fresh-given, tid_member-given
+from Rattle.ntx_dht_wire.specs use
+    beq, ents_eqb, expire_of, nodes_bytes4_of, nodes_bytes6_of, nodes_eqb, nodes_v4_of,
+    nodes_v6_of, peers_bytes4_of, peers_bytes6_of, peers_eqb, tid_member as spec-tid_member,
+    values_v4_of, values_v6_of, want_any, addr_eq_sa, sa_of, norm_sa
+from Rattle.ntx_dht_wire.types use Node, Peer, TidEnt
+from native.List use get_elem?, get_or, replicate
+from RattleGenerated.Prelude use
+    List, [], bit_xor, false, length, take, drop, true, ℕ, Some, eqb, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≡◌,
+    ◌≤◌, ◌≢◌, ◌∷◌
+
+abbrev pub xor {𝓁} : xor-given {𝓁, _}
+xor = record {
+  loop-i = λ now.
+    (now.i ≤ 20) × (length now.out ≡ 20)
+    × ((j : ℕ) → j < now.i → get_or now.out j 0 ≡ bit_xor (get_or now.a.now j 0) (get_or now.b.now j 0))
+    × ((j : ℕ) → now.i ≤ j → j < 20 → get_or now.out j 0 ≡ 0);
+  loop-i-measure = λ now. 20 - now.i;
+}
+
+abbrev pub cmp_xor {𝓁} : cmp_xor-given {𝓁, _}
+cmp_xor = record {
+  loop-i = λ now.
+    (now.i ≤ 20)
+    × ((j : ℕ) → j < now.i →
+        bit_xor (get_or now.a.now j 0) (get_or now.self_id.now j 0)
+        ≡ bit_xor (get_or now.b.now j 0) (get_or now.self_id.now j 0));
+  loop-i-measure = λ now. 20 - now.i;
+}
+
+abbrev pub prefix_len {𝓁} : prefix_len-given {𝓁, _}
+prefix_len = record {
+  loop-n = λ now.
+    (now.n ≤ 20)
+    × ((j : ℕ) → j < now.n → get_or now.a.now j 0 ≡ get_or now.b.now j 0);
+  loop-n-measure = λ now. 20 - now.n;
+}
+
+abbrev pub token_build {𝓁} : token_build-given {𝓁, _}
+token_build = record {
+  loop-i = λ now. (now.i ≤ 20) × (now.buf ≡ take now.i now.secret.now);
+  loop-i-measure = λ now. 20 - now.i;
+  loop-i-then-family-eq6 = λ now.
+    (now.i ≤ 16) × (now.buf ≡ take 20 now.secret.now ++ take now.i now.addr.now.octets);
+  loop-i-then-family-eq6-measure = λ now. 16 - now.i;
+  loop-i-else-family-eq6 = λ now.
+    (now.i ≤ 4) × (now.buf ≡ take 20 now.secret.now ++ take now.i now.addr.now.octets);
+  loop-i-else-family-eq6-measure = λ now. 4 - now.i;
+}
+
+abbrev pub octets_eq {𝓁} : octets_eq-given {𝓁, _}
+octets_eq = record {
+  loop-i = λ now.
+    (now.i ≤ 8)
+    × (now.acc ≡ 0 → beq (take now.i now.x.now) (take now.i now.y.now) ≡ true)
+    × (beq (take now.i now.x.now) (take now.i now.y.now) ≡ true → now.acc ≡ 0);
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub norm_addr {𝓁} : norm_addr-given {𝓁, _}
+norm_addr = record {
+  loop-i = λ now.
+    (now.i ≤ 10)
+    × (now.mapped ≡ beq (take now.i now.a.now.octets) (replicate now.i 0));
+  loop-i-measure = λ now. 10 - now.i;
+  loop-i-2 = λ now.
+    (now.i ≤ 4) × (length now.out ≡ 16)
+    × ((j : ℕ) → j < now.i → get_or now.out j 0 ≡ get_or now.a.now.octets (12 + j) 0)
+    × ((j : ℕ) → now.i ≤ j → j < 16 → get_or now.out j 0 ≡ 0);
+  loop-i-2-measure = λ now. 4 - now.i;
+}
+
+abbrev pub addr_eq {𝓁} : addr_eq-given {𝓁, _}
+addr_eq = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (now.eq ≡ beq (take now.i now.x.octets) (take now.i now.y.octets));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub parse_nodes_v4 {𝓁} : parse_nodes_v4-given {𝓁, _}
+parse_nodes_v4 = record {
+  loop-off = λ now.
+    (now.off ≡ 26 * length now.out)
+    × (now.off ≤ length now.b.now)
+    × (length now.out ≤ now.cap)
+    × (nodes_eqb (nodes_v4_of (take now.off now.b.now) (length now.out) now.now_ms) now.out ≡ true);
+  loop-off-measure = λ now. length now.b - now.off;
+  loop-k = λ now.
+    (now.k ≤ 20) × (length now.id ≡ 20)
+    × ((j : ℕ) → j < now.k → get_or now.id j 0 ≡ get_or now.b.now (now.off + j) 0)
+    × ((j : ℕ) → now.k ≤ j → j < 20 → get_or now.id j 0 ≡ 0);
+  loop-k-measure = λ now. 20 - now.k;
+  loop-k-then-len-cap = λ now.
+    (now.k ≤ 4) × (length now.octets ≡ 16)
+    × ((j : ℕ) → j < now.k → get_or now.octets j 0 ≡ get_or now.b.now (now.off + 20 + j) 0)
+    × ((j : ℕ) → now.k ≤ j → j < 16 → get_or now.octets j 0 ≡ 0);
+  loop-k-then-len-cap-measure = λ now. 4 - now.k;
+}
+
+abbrev pub parse_nodes_v6 {𝓁} : parse_nodes_v6-given {𝓁, _}
+parse_nodes_v6 = record {
+  loop-off = λ now.
+    (now.off ≡ 38 * length now.out)
+    × (now.off ≤ length now.b.now)
+    × (length now.out ≤ now.cap)
+    × (nodes_eqb (nodes_v6_of (take now.off now.b.now) (length now.out) now.now_ms) now.out ≡ true);
+  loop-off-measure = λ now. length now.b - now.off;
+  loop-k = λ now.
+    (now.k ≤ 20) × (length now.id ≡ 20)
+    × ((j : ℕ) → j < now.k → get_or now.id j 0 ≡ get_or now.b.now (now.off + j) 0)
+    × ((j : ℕ) → now.k ≤ j → j < 20 → get_or now.id j 0 ≡ 0);
+  loop-k-measure = λ now. 20 - now.k;
+  loop-k-then-len-cap = λ now.
+    (now.k ≤ 16) × (length now.octets ≡ 16)
+    × ((j : ℕ) → j < now.k → get_or now.octets j 0 ≡ get_or now.b.now (now.off + 20 + j) 0)
+    × ((j : ℕ) → now.k ≤ j → j < 16 → get_or now.octets j 0 ≡ 0);
+  loop-k-then-len-cap-measure = λ now. 16 - now.k;
+}
+
+abbrev pub parse_values_v4 {𝓁} : parse_values_v4-given {𝓁, _}
+parse_values_v4 = record {
+  loop-off = λ now.
+    (now.off ≡ 6 * length now.out)
+    × (now.off ≤ length now.b.now)
+    × (length now.out ≤ now.cap)
+    × (peers_eqb (values_v4_of (take now.off now.b.now) (length now.out)) now.out ≡ true);
+  loop-off-measure = λ now. length now.b - now.off;
+  loop-k = λ now.
+    (now.k ≤ 4) × (length now.octets ≡ 16)
+    × ((j : ℕ) → j < now.k → get_or now.octets j 0 ≡ get_or now.b.now (now.off + j) 0)
+    × ((j : ℕ) → now.k ≤ j → j < 16 → get_or now.octets j 0 ≡ 0);
+  loop-k-measure = λ now. 4 - now.k;
+}
+
+abbrev pub parse_values_v6 {𝓁} : parse_values_v6-given {𝓁, _}
+parse_values_v6 = record {
+  loop-off = λ now.
+    (now.off ≡ 18 * length now.out)
+    × (now.off ≤ length now.b.now)
+    × (length now.out ≤ now.cap)
+    × (peers_eqb (values_v6_of (take now.off now.b.now) (length now.out)) now.out ≡ true);
+  loop-off-measure = λ now. length now.b - now.off;
+  loop-k = λ now.
+    (now.k ≤ 16) × (length now.octets ≡ 16)
+    × ((j : ℕ) → j < now.k → get_or now.octets j 0 ≡ get_or now.b.now (now.off + j) 0)
+    × ((j : ℕ) → now.k ≤ j → j < 16 → get_or now.octets j 0 ≡ 0);
+  loop-k-measure = λ now. 16 - now.k;
+}
+
+abbrev pub compact_nodes_v4 {𝓁} : compact_nodes_v4-given {𝓁, _}
+compact_nodes_v4 = record {
+  loop-i = λ now.
+    (now.i ≤ length now.ns.now)
+    × (now.out ≡ nodes_bytes4_of (take now.i now.ns.now));
+  loop-i-measure = λ now. length now.ns - now.i;
+  loop-k = λ now.
+    (now.k ≤ 20)
+    × ((nd : Node) → get_elem? now.ns.now now.i ≡ Some nd →
+        now.out ≡ nodes_bytes4_of (take now.i now.ns.now) ++ take now.k nd.id);
+  loop-k-measure = λ now. 20 - now.k;
+  loop-k-2 = λ now.
+    (now.k ≤ 4)
+    × ((nd : Node) → get_elem? now.ns.now now.i ≡ Some nd →
+        now.out ≡ nodes_bytes4_of (take now.i now.ns.now) ++ take 20 nd.id
+          ++ take now.k nd.addr.octets);
+  loop-k-2-measure = λ now. 4 - now.k;
+}
+
+abbrev pub compact_nodes_v6 {𝓁} : compact_nodes_v6-given {𝓁, _}
+compact_nodes_v6 = record {
+  loop-i = λ now.
+    (now.i ≤ length now.ns.now)
+    × (now.out ≡ nodes_bytes6_of (take now.i now.ns.now));
+  loop-i-measure = λ now. length now.ns - now.i;
+  loop-k = λ now.
+    (now.k ≤ 20)
+    × ((nd : Node) → get_elem? now.ns.now now.i ≡ Some nd →
+        now.out ≡ nodes_bytes6_of (take now.i now.ns.now) ++ take now.k nd.id);
+  loop-k-measure = λ now. 20 - now.k;
+  loop-k-2 = λ now.
+    (now.k ≤ 16)
+    × ((nd : Node) → get_elem? now.ns.now now.i ≡ Some nd →
+        now.out ≡ nodes_bytes6_of (take now.i now.ns.now) ++ take 20 nd.id
+          ++ take now.k nd.addr.octets);
+  loop-k-2-measure = λ now. 16 - now.k;
+}
+
+abbrev pub compact_peers_v4 {𝓁} : compact_peers_v4-given {𝓁, _}
+compact_peers_v4 = record {
+  loop-i = λ now.
+    (now.i ≤ length now.ps.now)
+    × (now.out ≡ peers_bytes4_of (take now.i now.ps.now));
+  loop-i-measure = λ now. length now.ps - now.i;
+  loop-k = λ now.
+    (now.k ≤ 4)
+    × ((p : Peer) → get_elem? now.ps.now now.i ≡ Some p →
+        now.out ≡ peers_bytes4_of (take now.i now.ps.now) ++ take now.k p.addr.octets);
+  loop-k-measure = λ now. 4 - now.k;
+}
+
+abbrev pub compact_peers_v6 {𝓁} : compact_peers_v6-given {𝓁, _}
+compact_peers_v6 = record {
+  loop-i = λ now.
+    (now.i ≤ length now.ps.now)
+    × (now.out ≡ peers_bytes6_of (take now.i now.ps.now));
+  loop-i-measure = λ now. length now.ps - now.i;
+  loop-k = λ now.
+    (now.k ≤ 16)
+    × ((p : Peer) → get_elem? now.ps.now now.i ≡ Some p →
+        now.out ≡ peers_bytes6_of (take now.i now.ps.now) ++ take now.k p.addr.octets);
+  loop-k-measure = λ now. 16 - now.k;
+}
+
+abbrev pub copy_bytes {𝓁} : copy_bytes-given {𝓁, _}
+copy_bytes = record {
+  loop-i = λ now. (now.i ≤ length now.b.now) × (now.out ≡ take now.i now.b.now);
+  loop-i-measure = λ now. length now.b - now.i;
+}
+
+abbrev pub arr20 {𝓁} : arr20-given {𝓁, _}
+arr20 = record {
+  loop-i = λ now. (now.i ≤ 20) × (now.out ≡ take now.i now.b.now);
+  loop-i-measure = λ now. 20 - now.i;
+}
+
+abbrev pub bytes_eq {𝓁} : bytes_eq-given {𝓁, _}
+bytes_eq = record {
+  loop-i = λ now.
+    (now.i ≤ length now.x.now)
+    × (now.eq ≡ beq (take now.i now.x.now) (take now.i now.y.now));
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+abbrev pub want_has {𝓁} : want_has-given {𝓁, _}
+want_has = record {
+  loop-i = λ now.
+    (now.i ≤ length now.xs.now)
+    × (now.set ≡ want_any (take now.i now.xs.now) now.nm.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub tid_put {𝓁} : tid_put-given {𝓁, _}
+tid_put = record {
+  loop-i = λ now.
+    (now.i ≤ length now.map.old)
+    × (now.map.old ≡ now.args.map.old)
+    × (now.hit ≡ true → (now.at < now.i)
+        × ((e : TidEnt) → get_elem? now.map.old now.at ≡ Some e → e.tid ≡ now.tid.now)
+        × ((j : ℕ) → j < now.at →
+            ((e : TidEnt) → get_elem? now.map.old j ≡ Some e → e.tid ≢ now.tid.now)))
+    × (now.hit ≡ false →
+        ((j : ℕ) → j < now.i →
+          ((e : TidEnt) → get_elem? now.map.old j ≡ Some e → e.tid ≢ now.tid.now)));
+  loop-i-measure = λ now. length now.map - now.i;
+}
+
+abbrev pub tid_take {𝓁} : tid_take-given {𝓁, _}
+tid_take = record {
+  loop-i = λ now.
+    (now.i ≤ length now.map.old)
+    × (now.map.old ≡ now.args.map.old)
+    × (now.hit ≡ true → (now.at < now.i)
+        × ((e : TidEnt) → get_elem? now.map.old now.at ≡ Some e →
+            (beq e.tid now.tid.now && eqb e.port now.port
+              && addr_eq_sa (norm_sa (sa_of e.addr)) (sa_of now.ns)) ≡ true)
+        × ((j : ℕ) → j < now.at →
+            ((e : TidEnt) → get_elem? now.map.old j ≡ Some e →
+              (beq e.tid now.tid.now && eqb e.port now.port
+                && addr_eq_sa (norm_sa (sa_of e.addr)) (sa_of now.ns)) ≡ false)))
+    × (now.hit ≡ false →
+        ((j : ℕ) → j < now.i →
+          ((e : TidEnt) → get_elem? now.map.old j ≡ Some e →
+            (beq e.tid now.tid.now && eqb e.port now.port
+              && addr_eq_sa (norm_sa (sa_of e.addr)) (sa_of now.ns)) ≡ false)));
+  loop-i-measure = λ now. length now.map - now.i;
+}
+
+abbrev pub tid_expire {𝓁} : tid_expire-given {𝓁, _}
+tid_expire = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.map.old)
+    × (ents_eqb (expire_of (drop now.i now.args.map.old) now.now_ms now.ttl_ms)
+        (drop now.i now.map.old) ≡ true)
+    × (take now.i now.map.old ≡ take now.i now.args.map.old)
+    × (now.removed ≡ length (drop now.i now.args.map.old)
+        - length (expire_of (drop now.i now.args.map.old) now.now_ms now.ttl_ms));
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub tid_fresh {𝓁} : tid_fresh-given {𝓁, _}
+tid_fresh = record {
+  loop-i = λ now.
+    (now.i ≤ length now.draws.now / 2)
+    × ((j : ℕ) → j < now.i →
+        spec-tid_member now.map.now
+          [ get_or now.draws.now (2 * j) 0, get_or now.draws.now (2 * j + 1) 0 ] ≡ true);
+  loop-i-measure = λ now. length now.draws / 2 - now.i;
+}
+
+abbrev pub tid_member {𝓁} : tid_member-given {𝓁, _}
+tid_member = record {
+  loop-i = λ now.
+    (now.i ≤ length now.map.now)
+    × (now.found ≡ spec-tid_member (take now.i now.map.now) [ now.t0, now.t1 ]);
+  loop-i-measure = λ now. length now.map - now.i;
+}

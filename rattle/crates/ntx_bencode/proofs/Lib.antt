@@ -5627,7 +5627,21 @@ decode-returns-clause-some known v n eq =
      grind (so.2, eq, known.in-Some.is, known.ranges) ,
      grind (so.7, eq, known.in-Some.is, count_depth, known.ranges) ,
      grind (eq, known.in-Some.is, known.if-taken-len.is, lv, lengths)) in
-  (c , omega (eq, known.in-Some.is, known.if-taken-len.is, lv, lengths))
+  (c , omega (eq, known.in-Some.is, known.if-taken-len.is, lv, lengths) ,
+   λ v2 n2 hcomp.
+     -- `complete` gives a `pval` answer at some fuel; lift both that witness and the call's own
+     -- answer to `usize::MAX`, then `pval-unique` pins the value and the width.
+     let cu2 : count_units v2 ≤ 2 * n2 =
+       decodes-units-le known.args.bytes.now v2 n2 hcomp.0 in
+     let cu2max : count_units v2 ≤ 18446744073709551615 =
+       omega (cu2, hcomp.3, known.ranges) in
+     let pv2 : pval 18446744073709551615 known.args.bytes.now ≡ Some (v2 , n2) =
+       pval-above (suc hcomp.0.0) 18446744073709551615
+         known.args.bytes.now v2 n2 hcomp.0.1 cu2max in
+     let pv : pval 18446744073709551615 known.args.bytes.now ≡ Some (v , n) =
+       pval-at-front 18446744073709551614 known.args.bytes.now v n so.0 in
+     let u = pval-unique 18446744073709551615 known.args.bytes.now v v2 n n2 pv pv2 in
+     (sym u.0 , sym u.1))
 
 pub decode-returns-else-scan-clause-none {𝓁} : decode-returns-else-scan-clause-none-goal {𝓁}
 unfolding complete

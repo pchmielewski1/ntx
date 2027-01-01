@@ -7717,6 +7717,911 @@ def check_hashmsg(repo: Path, rt: Path) -> int:
 
     print(f"{len(rows)} rows, {fails} failure(s)")
     return 1 if fails else 0
+# ---- dht: BEP 5's wire half (ntx_dht_wire) ----------------------------------------------------------
+
+# The rows are the four tables `crates/ntx_dht_wire/src/tests.rt` reads, and every expected byte in them
+# comes out of the compiled C: `ntx_dht_token_issue`/`ntx_dht_token_verify` for the token, the static
+# `dht_compact_nodes_v4`/`dht_compact_nodes_v6`/`dht_hash_values` for the compact strings, the eight
+# `ntx_dht_msg_enc_*` of src/proto/ntx_dht_msg.c for the encoders, and `ntx_dht_msg_parse` for the view.
+# Nothing here is hand-computed, including the two byte orders the crate exists to pin: the four stored
+# octets of a v4 come from `ntx_addr_set_v4` itself (`src/net/ntx_addr.c:9`, "a->u.v4 = ip_net;", a raw
+# store with no `htonl`), asked of the probe by name, so a byteswap added anywhere turns into a
+# `--check` failure rather than an agreement between two guesses.
+#
+# `--check dht` re-runs the probe and compares it against `rattle/testdata/dht.rt` on disk. About the
+# Rattle crate this says nothing: the table reads in the crate's test module run in the compiled test
+# binary and are the behaviour evidence.
+
+DHT_SOURCES = [
+    "src/proto/ntx_dht_msg.c and src/proto/ntx_dht_msg.h",
+    "src/proto/ntx_dht_token.c and src/proto/ntx_dht_token.h",
+    "src/proto/ntx_dht.c (dht_compact_nodes_v4/_v6, dht_hash_values)",
+    "src/proto/ntx_dht_xor.h",
+    "src/net/ntx_addr.c (ntx_addr_set_v4's raw store), src/crypto/ntx_ct.h (ntx_ct_eq)",
+    "test/t_dht_token.c, test/t_dht_tid.c, test/t_dht_msg.c (which rows the C already pins)",
+]
+
+DHT_NOTES = [
+    "every expected byte is the compiled C's own: the token from ntx_dht_token_issue, the compact",
+    "strings from dht_compact_nodes_v4/_v6 and dht_hash_values, the frames from the eight",
+    "ntx_dht_msg_enc_* and the view from ntx_dht_msg_parse. --check dht re-asks and compares.",
+    "a v4's four stored octets are what ntx_addr_set_v4 left in the union, asked of the probe with",
+    "`sa4 <wire-hex>` -- the raw store of src/net/ntx_addr.c:9, so the row cannot agree with a",
+    "byteswap this file invented.",
+    "`present` is the bit set ntx_dht_msg_view's pointer for: id, target, info_hash, nodes, nodes6,",
+    "values, values6, token, in that order. A bit that is clear means the C left that pointer NULL,",
+    "which the crate answers with None; a set bit with an empty value means a zero-length string,",
+    "which is Some([]) and is not the same claim.",
+    "`q` is 0 for NULL and 1..4 for ping, find_node, get_peers, announce_peer (:124-130's four names",
+    "and the NULL the C answers for anything else, unknown and absent alike).",
+    "the token rows run the C's own verify at sec, sec + NTX_DHT_TOKEN_WINDOW_S and sec + 2 * that",
+    "(src/proto/ntx_dht_token.h:6 is 600u): the three answers are why the window is two buckets wide",
+    "and why the bucket-0 row cannot match its `prev` arm. `ok_*` is 1 when verify succeeds.",
+    "`v6-all-ff` uses `unix_sec = 4294967295`, the last second that fits in the C's `uint32_t`.",
+]
+
+DHT_TOK_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct DhtTokKat { pub name: &'static [u8], pub secret: &'static [u8], pub family: u8,\n"
+    " pub octs: &'static [u8], pub sec: u32, pub tok: &'static [u8],\n"
+    " pub ok_now: bool, pub ok_prev: bool, pub ok_two: bool }"
+)
+
+DHT_CMP_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct DhtCmpKat { pub name: &'static [u8], pub kind: u8, pub ids: &'static [u8],\n"
+    " pub octs: &'static [u8], pub ports: &'static [u16], pub cap: usize, pub out: &'static [u8] }"
+)
+
+DHT_ENC_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct DhtEncKat { pub name: &'static [u8], pub which: u8, pub cap: usize,\n"
+    " pub tid: &'static [u8], pub id: &'static [u8], pub x: &'static [u8], pub port: u16,\n"
+    " pub token: &'static [u8], pub want_n4: bool, pub want_n6: bool, pub nodes: &'static [u8],\n"
+    " pub nodes6: &'static [u8], pub values: &'static [u8], pub values6: &'static [u8],\n"
+    " pub out: &'static [u8] }"
+)
+
+DHT_PARSE_STRUCT = (
+    "#[derive(Copy, Drop, Clone)]\n"
+    "pub struct DhtParseKat { pub name: &'static [u8], pub buf: &'static [u8], pub ok: bool,\n"
+    " pub is_q: bool, pub q: u8, pub want_n4: bool, pub want_n6: bool, pub port: u16,\n"
+    " pub present: u32, pub tid: &'static [u8], pub id: &'static [u8], pub target: &'static [u8],\n"
+    " pub info_hash: &'static [u8], pub nodes: &'static [u8], pub nodes6: &'static [u8],\n"
+    " pub values: &'static [u8], pub values6: &'static [u8], pub token: &'static [u8] }"
+)
+
+# The eight pointers of `ntx_dht_msg_view` that a presence bit stands for, in the order the bits are set.
+DHT_PRESENT = ["id", "target", "info_hash", "nodes", "nodes6", "values", "values6", "token"]
+
+Q_CODES = {None: 0, "ping": 1, "find_node": 2, "get_peers": 3, "announce_peer": 4}
+
+
+def _dht_be(v: Any) -> bytes:
+    """Bencode, generator-side only: the rows have to *contain* dictionaries, and the C's own encoders
+    emit only the eight shapes they know. Keys come out in the order given, which is the point -- the C's
+    `ntx_be_dict_add` appends without sorting (src/proto/ntx_bencode.c:250-270) and `parse` looks up by
+    scanning, so an out-of-order key is a legal message and a row worth having."""
+    if isinstance(v, int):
+        return b"i%de" % v
+    if isinstance(v, (bytes, bytearray)):
+        return b"%d:%s" % (len(v), bytes(v))
+    if isinstance(v, list):
+        return b"l" + b"".join(_dht_be(x) for x in v) + b"e"
+    if isinstance(v, dict):
+        return b"d" + b"".join(_dht_be(k) + _dht_be(x) for k, x in v.items()) + b"e"
+    sys.exit(f"error: cannot bencode {type(v)}")
+
+
+def _id(n: int) -> bytes:
+    """A node id that is not a constant: row-index-keyed so no two rows share an id by accident."""
+    return bytes(((i * 7 + n * 31 + 3) % 256) for i in range(20))
+
+
+def _sa4(w: bytes) -> bytes:
+    """The union image `ntx_addr_set_v4` leaves for four wire octets: `ntx_addr_set_v4` does
+    `a->u.v4 = ip_net` (src/net/ntx_addr.c:9) after a `memset`, and the driver hands it the four octets
+    through a `memcpy`, so the first four bytes of the sixteen are those octets in the order given and the
+    other twelve are zero. The rows do *not* trust that: each one asks the probe `sa4 <hex>` and stops if the
+    answer differs, which is what a `htonl` added to :9 would turn into (the first failure this file ever
+    produced said `01020304…` where a reversal had been assumed)."""
+    return bytes(w) + bytes(12)
+
+
+# The token rows. `wire4` is the four octets in the order the wire wrote them (`1.2.3.4` for `01020304`);
+# `octs` is what the union holds afterwards, which the probe answers. A family-6 row gives all sixteen and
+# gets the same sixteen stored. `sec` is chosen per row so that the three verify windows disagree: an
+# ordinary second, a bucket boundary, and the bucket-0 case where `b - 1` is 4294967295.
+DHT_TOK_SEED = 0x5EED
+DHT_TOK_ROWS: list[dict[str, Any]] = [
+    {"name": "v4-basic", "family": 4, "wire4": bytes([1, 2, 3, 4]), "sec": 1700000400},
+    {"name": "v4-bucket0", "family": 4, "wire4": bytes([1, 2, 3, 4]), "sec": 0},
+    {"name": "v4-last-second", "family": 4, "wire4": bytes([203, 0, 113, 199]), "sec": 599},
+    {"name": "v4-boundary", "family": 4, "wire4": bytes([10, 0, 0, 1]), "sec": 600},
+    {"name": "v6-simple", "family": 6, "octs": bytes([0x20, 1, 0x0D, 0xB8]) + bytes(11) + bytes([1]),
+     "sec": 1700000400},
+    {"name": "v6-all-ff", "family": 6, "octs": bytes([0xFF]) * 16, "sec": 4294967295},
+    {"name": "mapped-vs-v4", "family": 6,
+     "octs": bytes(10) + bytes([0xFF, 0xFF]) + bytes([1, 2, 3, 4]), "sec": 1700000400},
+    {"name": "zero-secret", "family": 4, "wire4": bytes(4), "sec": 12345, "secret": bytes(20)},
+]
+
+
+def dht_token_rows() -> list[dict[str, Any]]:
+    """The token rows with every expected byte filled in by the C: the issued token and the three
+    verifies, plus the stored image of the address from `ntx_addr_set_v4`/`set_v6` themselves."""
+    asks: list[str] = []
+    for r in DHT_TOK_ROWS:
+        secret = r.get("secret", bytes((i * 13 + DHT_TOK_SEED) % 256 for i in range(20)))
+        if r["family"] == 4:
+            asks.append("sa4 %s" % r["wire4"].hex())
+        r2 = dict(r)
+        r2["secret"] = secret
+        r2["octs"] = _sa4(r["wire4"]) if r["family"] == 4 else r["octs"]
+        DHT_TOK_ROWS[DHT_TOK_ROWS.index(r)] = r2
+    # the stored images, asked first so a v4's four bytes are the C's answer and not this file's
+    imgs = cc_dht([a for a in asks])
+    k = 0
+    for r in DHT_TOK_ROWS:
+        if r["family"] == 4:
+            got = bytes.fromhex(imgs[k])
+            k += 1
+            if got != r["octs"]:
+                sys.exit(f"error: {r['name']}: ntx_addr_set_v4 stores {got.hex()}, this file assumed"
+                         f" {r['octs'].hex()} — the raw store of src/net/ntx_addr.c:9 has moved")
+    lines = cc_dht([
+        "tok %s %d %s %d" % (r["secret"].hex(), r["family"], r["octs"].hex(), r["sec"])
+        for r in DHT_TOK_ROWS
+    ])
+    out = []
+    for r, ln in zip(DHT_TOK_ROWS, lines):
+        f = ln.split()
+        if len(f) != 5 or f[0] != "tok":
+            sys.exit(f"error: the token probe answered {ln!r} for {r['name']}")
+        r = dict(r)
+        r["tok"] = bytes.fromhex(f[1])
+        r["ok_now"], r["ok_prev"], r["ok_two"] = f[2] == "1", f[3] == "1", f[4] == "1"
+        if len(r["tok"]) != 8 or len(r["secret"]) != 20 or len(r["octs"]) != 16:
+            sys.exit(f"error: {r['name']}: token/secret/address width is not 8/20/16")
+        out.append(r)
+    # the two rows that must disagree on the byte order, or the family byte is not being hashed
+    if [x["tok"] for x in out if x["name"] in ("v4-basic", "mapped-vs-v4")][0] == \
+            [x["tok"] for x in out if x["name"] in ("v4-basic", "mapped-vs-v4")][1]:
+        sys.exit("error: a v4 and the same address as ::ffff:v4 mint the same token — the family byte"
+                 " (src/proto/ntx_dht_token.c:24) is not reaching the preimage")
+    return out
+
+
+# The compact rows. `kind` is 0 nodes-v4, 1 nodes-v6, 2 peers-v4, 3 peers-v6 -- the four record widths
+# 26/38/6/18. The same row drives the parser: its `out` is what `parse_nodes_v4`/`_v6`/
+# `parse_values_v4`/`_v6` must consume back into `ids`/`octs`/`ports`.
+def _cmp(name: str, kind: int, n: int, cap: int, ports: list[int],
+         wire4s: list[bytes] | None = None, octs6: list[bytes] | None = None) -> dict[str, Any]:
+    return {"name": name, "kind": kind, "n": n, "cap": cap, "ports": ports,
+            "wire4s": wire4s or [], "octs6": octs6 or []}
+
+
+DHT_CMP_SEEDS = [
+    _cmp("nodes4-2", 0, 2, 256, [6881, 1], [bytes([1, 2, 3, 4]), bytes([10, 0, 0, 1])]),
+    _cmp("nodes4-1", 0, 1, 26, [65535], [bytes([192, 0, 2, 3])]),
+    _cmp("nodes4-cap-short", 0, 2, 51, [6881, 1], [bytes([1, 2, 3, 4]), bytes([10, 0, 0, 1])]),
+    _cmp("nodes4-empty", 0, 0, 256, []),
+    _cmp("nodes6-1", 1, 1, 256, [7100],
+         None, [bytes([0x20, 1, 0x0D, 0xB8]) + bytes(11) + bytes([1])]),
+    _cmp("nodes6-cap-short", 1, 2, 75, [7100, 7101], None,
+         [bytes([0x20, 1, 0x0D, 0xB8]) + bytes(11) + bytes([1]),
+          bytes([0x20, 1, 0x0D, 0xB8]) + bytes(11) + bytes([2])]),
+    _cmp("peers4-2", 2, 2, 256, [6881, 6882], [bytes([9, 9, 9, 9]), bytes([8, 8, 8, 8])]),
+    _cmp("peers4-cap-short", 2, 2, 11, [6881, 6882], [bytes([9, 9, 9, 9]), bytes([8, 8, 8, 8])]),
+    _cmp("peers4-empty", 2, 0, 256, []),
+    _cmp("peers6-1", 3, 1, 18, [1], None, [bytes([0xFE, 0x80]) + bytes(13) + bytes([9])]),
+]
+
+
+def dht_compact_rows() -> list[dict[str, Any]]:
+    """The compact strings, written by the three static writers in src/proto/ntx_dht.c, and the address
+    images they were built from -- so a row is the writer's bytes *and* the reader's expectation."""
+    rows = [dict(r) for r in DHT_CMP_SEEDS]
+    asks = []
+    for r in rows:
+        ids = b"".join(_id(100 + 7 * r["kind"] + i) for i in range(r["n"]))
+        r["ids"] = ids
+        if r["kind"] in (0, 2):
+            r["octs"] = b"".join(_sa4(w) for w in r["wire4s"])
+            for w in r["wire4s"]:
+                asks.append("sa4 %s" % w.hex())
+        else:
+            r["octs"] = b"".join(r["octs6"])
+    imgs = cc_dht(asks)
+    k = 0
+    for r in rows:
+        fixed = []
+        for w in r["wire4s"]:
+            got = bytes.fromhex(imgs[k])
+            k += 1
+            if got != _sa4(w):
+                sys.exit(f"error: {r['name']}: ntx_addr_set_v4 stores {got.hex()} for wire {w.hex()}")
+            fixed.append(got)
+        if r["kind"] in (0, 2):
+            r["octs"] = b"".join(fixed)
+        ports = ",".join(str(p) for p in r["ports"])
+        # an empty list has no hex to write, and an absent field would make the ask's `sscanf` fail: the
+        # driver's `hx` reads "-" as "no octets" (and the port list is not read at all when n is 0).
+        asks_w = ("cmp %d %d %d %s %s %s" % (r["kind"], r["n"], r["cap"],
+                                             r["ids"].hex() or "-", r["octs"].hex() or "-",
+                                             ports or "-"))
+        r["ask"] = asks_w
+    lines = cc_dht([r["ask"] for r in rows])
+    for r, ln in zip(rows, lines):
+        f = ln.split()
+        if f[0] != "cmp" or len(f) > 2:
+            sys.exit(f"error: the compact probe answered {ln!r} for {r['name']}")
+        # a refusal writes no octets, so the answer line is just `cmp` -- `mcur_done`'s all-or-nothing
+        r["out"] = bytes.fromhex(f[1]) if len(f) == 2 else b""
+        rec = (26, 38, 6, 18)[r["kind"]]
+        if len(r["out"]) not in (0, rec * r["n"]):
+            sys.exit(f"error: {r['name']}: {len(r['out'])} bytes is neither nothing nor {rec}*n -- the"
+                     " all-or-nothing cap of src/proto/ntx_dht.c:340/:423 has changed")
+        if r["cap"] < rec * r["n"] and r["out"]:
+            sys.exit(f"error: {r['name']}: a cap under {rec * r['n']} still wrote bytes")
+    return rows
+
+
+# The encoder rows. `which` is 0 ping, 1 find_node, 2 get_peers, 3 announce_peer, 4 r_ping,
+# 5 r_find_node, 6 r_get_peers; `x` is the `target` for find_node and the `info_hash` for get_peers and
+# announce. The rows are chosen for the four traps: `want` at the OUTER level and only when a flag is set
+# (`:110-117`), `port` as a bencode integer with the token absent when empty (`:233`), the response fields
+# dropped when empty (`:366-371`'s "if (!p || n == 0) return;"), and a short cap answering no bytes.
+def _enc(name, which, cap, *, x=None, port=0, token=b"", w4=False, w6=False,
+         nodes=b"", nodes6=b"", values=b"", values6=b"") -> dict[str, Any]:
+    return {"name": name, "which": which, "cap": cap, "tid": bytes([0x4D, 0xC1]),
+            "id": _id(7), "x": x if x is not None else bytes(20), "port": port, "token": token,
+            "want_n4": w4, "want_n6": w6, "nodes": nodes, "nodes6": nodes6,
+            "values": values, "values6": values6}
+
+
+DHT_ENC_SEEDS = [
+    _enc("ping", 0, 4096),
+    _enc("ping-cap-0", 0, 0),
+    _enc("ping-cap-short", 0, 30),
+    _enc("find-node", 1, 4096, x=_id(3)),
+    _enc("find-node-want-n4", 1, 4096, x=_id(3), w4=True),
+    _enc("find-node-want-both", 1, 4096, x=_id(3), w4=True, w6=True),
+    _enc("get-peers", 2, 4096, x=_id(5)),
+    _enc("get-peers-want-n6", 2, 4096, x=_id(5), w6=True),
+    _enc("announce", 3, 4096, x=_id(5), port=6881, token=bytes(range(8))),
+    _enc("announce-no-token", 3, 4096, x=_id(5), port=6881),
+    _enc("announce-wrapped-port", 3, 4096, x=_id(5), port=65535, token=bytes(range(8))),
+    _enc("r-ping", 4, 4096),
+    _enc("r-find-node", 5, 4096, nodes=bytes(26), nodes6=bytes(38)),
+    _enc("r-find-node-empty", 5, 4096),
+    _enc("r-get-peers-full", 6, 4096, token=bytes(range(8)), values=bytes(6), values6=bytes(18),
+         nodes=bytes(26), nodes6=bytes(38)),
+    _enc("r-get-peers-empty", 6, 4096, token=b"", values=b"", values6=b"", nodes=b"", nodes6=b""),
+]
+
+
+def dht_enc_rows() -> list[dict[str, Any]]:
+    rows = [dict(r) for r in DHT_ENC_SEEDS]
+    asks = []
+    for r in rows:
+        # every field gets a token, even an empty one: `sscanf` skips whitespace, so a missing hex would
+        # make the next field's text land in this field's variable. `-` is the driver's word for none.
+        asks.append("enc %d %d %s %s %s %d %s %d %d %s %s %s %s" % (
+            r["which"], r["cap"], r["tid"].hex() or "-", r["id"].hex() or "-", r["x"].hex() or "-",
+            r["port"],
+            r["token"].hex() or "-", int(r["want_n4"]), int(r["want_n6"]),
+            r["nodes"].hex() or "-", r["nodes6"].hex() or "-",
+            r["values"].hex() or "-", r["values6"].hex() or "-"))
+    lines = cc_dht(asks)
+    for r, ln in zip(rows, lines):
+        f = ln.split()
+        if len(f) > 2 or f[0] != "enc":
+            sys.exit(f"error: the encoder probe answered {ln!r} for {r['name']}")
+        # a `mcur_done` that saw `fail` hands back nothing at all, and `px` prints nothing for that
+        r["out"] = bytes.fromhex(f[1]) if len(f) == 2 else bytes()
+        if r["cap"] == 0 and r["out"]:
+            sys.exit(f"error: {r['name']}: cap 0 wrote bytes")
+    # the two rows whose difference is the `want` key, and the two whose difference is the token: if the
+    # pairs came back equal, the trap this family exists for would be unpinned.
+    def bytes_of(nm: str) -> bytes:
+        return next(r["out"] for r in rows if r["name"] == nm)
+    if bytes_of("find-node") == bytes_of("find-node-want-n4"):
+        sys.exit("error: setting want_n4 changed no bytes -- mcur_want is not on the find_node path")
+    if bytes_of("find-node-want-both") == bytes_of("find-node-want-n4"):
+        sys.exit("error: want_n6 changed no bytes")
+    if bytes_of("announce") == bytes_of("announce-no-token"):
+        sys.exit("error: an empty token wrote the same bytes as a real one -- :233's guard has moved")
+    if bytes_of("r-find-node") == bytes_of("r-find-node-empty"):
+        sys.exit("error: mcur_opt_str is not dropping the zero-length fields")
+    return rows
+
+
+# The parse rows. Each is a buffer and the view `ntx_dht_msg_parse` answers for it: 0/-1, `y`, `q`, the
+# two `want` flags, `port`, and which of the eight pointers is non-NULL with what bytes.
+def _d(dict_: dict[str, Any]) -> bytes:
+    return _dht_be(dict_)
+
+
+def _tok_rows() -> list[dict[str, Any]]:
+    return []
+
+
+def dht_parse_rows() -> list[dict[str, Any]]:
+    tid = bytes([0x4D, 0xC1])
+    nid = _id(7)
+    ih = _id(5)
+    tgt = _id(3)
+    compact4 = bytes(26)
+    compact6 = bytes(38)
+    vals4 = bytes(6)
+    vals6 = bytes(18)
+    token = bytes(range(8))
+
+    def q(qname: str | bytes | None, a: dict[str, Any] | None = None, *, y: bytes | None = b"q",
+          want: list[bytes] | None = None, want_in_a: bool = False, port: int | None = None,
+          top: dict[str, Any] | None = None, tok: bytes | None = None) -> bytes:
+        """A query-shaped dictionary, built the way the C's own builders do not: the caller decides
+        whether `want`/`port`/`token` sit in `a` or outside it, because the answer for each of the three
+        is a different line of `ntx_dht_msg.c`."""
+        inner: dict[str, Any] = {}
+        if a is not None:
+            inner = dict(a)
+        if want_in_a and want is not None:
+            inner[b"want"] = want
+        if port is not None and port != 0:
+            inner[b"port"] = port
+        if tok is not None:
+            inner[b"token"] = tok
+        top_ = dict(top or {})
+        if want is not None and not want_in_a:
+            top_[b"want"] = want
+        d: dict[str, Any] = {b"a": inner}
+        if qname is not None:
+            # a `str` is an ordinary name; a `bytes` is written as given, which is how the row that asks
+            # about src/proto/ntx_dht_msg.c:126's ten-octet `find_node` gets a NUL into the name.
+            d[b"q"] = qname if isinstance(qname, (bytes, bytearray)) else qname.encode()
+        d.update(top_)
+        d[b"t"] = tid
+        if want is not None and not want_in_a:
+            d[b"want"] = top_.pop(b"want")
+        if y is not None:
+            d[b"y"] = y
+        return _d(d)
+
+    def resp(*, r: dict[str, Any] | None, y: bytes | None = b"r", t: bytes | None = tid) -> bytes:
+        d: dict[str, Any] = {}
+        if r is not None:
+            d[b"r"] = r
+        if t is not None:
+            d[b"t"] = t
+        if y is not None:
+            d[b"y"] = y
+        return _d(d)
+
+    seeds: list[dict[str, Any]] = [
+        {"name": "resp-full", "buf": resp(r={b"id": nid, b"token": token, b"nodes": compact4,
+                                             b"nodes6": compact6, b"values": vals4,
+                                             b"values6": vals6})},
+        {"name": "resp-no-y", "buf": resp(r={b"id": nid, b"values": vals4}, y=None)},
+        {"name": "resp-y-err", "buf": resp(r={b"id": nid}, y=b"err")},
+        {"name": "resp-no-r", "buf": resp(r=None)},
+        {"name": "resp-r-not-dict", "buf": resp(r={})[:0] + _d({b"r": 7, b"t": tid})},
+        {"name": "resp-empty-token", "buf": resp(r={b"id": nid, b"token": b"", b"nodes": b""})},
+        {"name": "resp-short-id", "buf": resp(r={b"id": nid[:19], b"values": vals4})},
+        {"name": "resp-trailing-garbage", "buf": resp(r={b"id": nid}) + b"garbage"},
+        {"name": "resp-empty-t", "buf": resp(r={b"id": nid}, t=b"")},
+        {"name": "resp-not-dict", "buf": _d([1, 2, 3])},
+        {"name": "query-ping", "buf": q("ping", {b"id": nid})},
+        {"name": "query-find-node-a", "buf": q("find_node", {b"id": nid, b"target": tgt})},
+        # src/proto/ntx_dht_msg.c:126, "if (sn == 10 && memcmp(sp, \"find_node\", 10) == 0) return
+        # \"find_node\";" -- ten octets against a nine-character literal, so the tenth byte it wants is the
+        # literal's NUL. This is the only name that reaches `:290`'s target block.
+        {"name": "query-find-node-nul-name",
+         "buf": q(b"find_node\0", {b"id": nid, b"target": tgt})},
+        {"name": "query-find-node-legacy-n",
+         "buf": q("find_node", {b"id": nid}, top={b"n": tgt})},
+        {"name": "query-find-node-legacy-info_hash",
+         "buf": q("find_node", {b"id": nid}, top={b"info_hash": tgt})},
+        {"name": "query-find-node-no-target", "buf": q("find_node", {b"id": nid})},
+        {"name": "query-get-peers-want-outer",
+         "buf": q("get_peers", {b"id": nid}, want=[b"n4", b"n6"])},
+        {"name": "query-want-inside-a",
+         "buf": q("get_peers", {b"id": nid, b"want": [b"n4"]}, want_in_a=True)},
+        {"name": "query-want-three-octets",
+         "buf": q("get_peers", {b"id": nid}, want=[b"n4x", b"n6"])},
+        {"name": "query-want-not-list",
+         "buf": q("get_peers", {b"id": nid}, want=[b"n4n6"])},
+        {"name": "query-port-in-a",
+         "buf": q("announce_peer", {b"id": nid, b"info_hash": ih}, port=6881, tok=token)},
+        {"name": "query-port-top",
+         "buf": q("announce_peer", {b"id": nid, b"info_hash": ih}, port=None, tok=token,
+                  top={b"port": 7100})},
+        {"name": "query-port-negative-wraps",
+         "buf": q("announce_peer", {b"id": nid}, port=None, top={b"port": -1})},
+        {"name": "query-port-over-wraps",
+         "buf": q("announce_peer", {b"id": nid}, port=None, top={b"port": 70000})},
+        {"name": "query-token-top",
+         "buf": q("announce_peer", {b"id": nid}, tok=None, top={b"token": token})},
+        {"name": "query-unknown-name", "buf": q("bogus", {b"id": nid, b"target": tgt})},
+        {"name": "query-no-q", "buf": q(None, {b"id": nid})},
+        {"name": "query-q-not-string", "buf": _d({b"a": {b"id": nid}, b"q": 1, b"t": tid, b"y": b"q"})},
+        {"name": "query-id-not-twenty", "buf": q("ping", {b"id": nid[:19]})},
+        {"name": "query-y-empty", "buf": q("ping", {b"id": nid}, y=b"")},
+    ]
+    lines = cc_dht(["parse %s" % r["buf"].hex() for r in seeds])
+    rows = []
+    for r, ln in zip(seeds, lines):
+        f = ln.split("\t")
+        if f[0] != "parse" or len(f) != 16:
+            # `parse`, the five scalars, the port, the tid, then one field per pointer of
+            # `ntx_dht_msg_view`'s eight that a row can observe (id, target, info_hash, nodes, nodes6,
+            # values, values6, token) -- `-` for a pointer the C left NULL.
+            sys.exit(f"error: the parse probe answered {ln!r} for {r['name']}")
+        ok = f[1] == "1"
+        r = dict(r)
+        r["ok"] = ok
+        r["is_q"] = f[2] == "1"
+        r["q"] = int(f[3])
+        r["want_n4"], r["want_n6"] = f[4] == "1", f[5] == "1"
+        r["port"] = int(f[6])
+        r["tid"] = b"" if f[7] == "-" else bytes.fromhex(f[7])
+        vals = [b"" if x == "-" else bytes.fromhex(x) for x in f[8:16]]
+        for nm, val in zip(DHT_PRESENT, vals):
+            r[nm] = val
+        r["present"] = 0
+        if ok:
+            if r["tid"] == b"":
+                sys.exit(f"error: {r['name']}: the C answered 0 with an empty transaction id")
+            for bit, (nm, val) in enumerate(zip(DHT_PRESENT, vals)):
+                if f[8 + bit] != "-":
+                    r["present"] |= 1 << bit
+                    # a set bit with an empty value is not a mistake: src/proto/ntx_dht_msg.c:346-348
+                    # hands back `nds->sp` for a key that is there, and a zero-length string has a
+                    # non-NULL `sp`. The table carries that as a set bit plus `&[]`, which is `Some([])`
+                    # in the crate and is a different claim from the bit being clear.
+                    continue
+            if not r["is_q"] and r["q"] != 0:
+                sys.exit(f"error: {r['name']}: a response carries a q name")
+        else:
+            if any(v != b"" for v in vals) or r["tid"]:
+                sys.exit(f"error: {r['name']}: the C answered -1 but left the view filled")
+        rows.append(r)
+    # the three claims the family exists for, checked against the C rather than asserted here
+    def got(nm: str, fld: str) -> Any:
+        return next(r[fld] for r in rows if r["name"] == nm)
+    if got("query-get-peers-want-outer", "want_n4") is not True:
+        sys.exit("error: the C did not count a top-level want n4")
+    if got("query-want-inside-a", "want_n4") is not False:
+        sys.exit("error: the C counted a want inside a -- :302 reads the outer dictionary")
+    if got("query-want-three-octets", "want_n6") is not True:
+        sys.exit("error: a 3-octet member stopped the scan instead of being skipped")
+    if got("query-port-negative-wraps", "port") != 65535:
+        sys.exit("error: (uint16_t)-1 is not 65535 -- :313's cast is no longer a wrap")
+    if got("query-port-over-wraps", "port") != 4464:
+        sys.exit("error: (uint16_t)70000 is not 4464")
+    # the two halves of src/proto/ntx_dht_msg.c:126's ten-octet `find_node`: the ordinary nine-octet name is
+    # NOT a name at all -- no `q`, and so no target, because `:290`'s block is behind `v->q` -- and the
+    # ten-octet one, whose last byte is a NUL, is. A port that "fixed" the length would fail both rows.
+    if got("query-find-node-a", "q") != 0 or got("query-find-node-a", "target") != b"":
+        sys.exit("error: 9:find_node named a query -- :126 asks for ten octets against a nine-character"
+                 " literal, so v->q is NULL and :290 never runs")
+    if got("query-find-node-legacy-n", "target") != b"":
+        sys.exit("error: the legacy top-level n fallback ran for a nine-octet find_node -- it sits behind"
+                 " :290's `if (v->q && strcmp(v->q, \"find_node\") == 0)`, which the length at :125 defeats")
+    if got("query-find-node-nul-name", "q") != 2:
+        sys.exit("error: the ten-octet find_node did not name a query -- :126's memcmp has changed")
+    if got("query-find-node-nul-name", "target") != tgt:
+        sys.exit("error: the ten-octet find_node reached :290 but not :295's a.target")
+    return rows
+
+
+# --- the probe: the compiled C, asked the four questions ----------------------------------------------
+
+DHT_DRIVER_C = r"""
+/* Throwaway: the four questions rattle/tools/gen_vectors.py's `dht` family asks, one stdin record per
+   ask, one stdout line per answer. `sa4 <wire4-hex>` answers what ntx_addr_set_v4 leaves in the union;
+   `tok <secret> <family> <octs> <sec>` issues and verifies at sec, sec+600 and sec+1200;
+   `cmp <kind> <n> <cap> <ids> <octs> <ports>` runs the three static compact writers;
+   `enc <which> <cap> ...` runs the eight ntx_dht_msg_enc_*; `parse <hex>` runs ntx_dht_msg_parse.
+   The .c files are included, not linked, because the compact writers are static. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include "SRC/proto/ntx_bencode.c"
+#include "SRC/crypto/ntx_sha1.c"
+#include "SRC/crypto/ntx_rng.c"
+#include "SRC/net/ntx_sock.c"
+#include "SRC/net/ntx_addr.c"
+#include "SRC/net/ntx_netx.c"
+#include "SRC/net/ntx_proxy.c"
+#include "SRC/net/ntx_tunnel.c"
+#include "SRC/crypto/ntx_aes.c"
+#define NTX_WITH_SHA384 1
+#include "SRC/crypto/ntx_hmac.c"
+#include "SRC/crypto/ntx_sha256.c"
+#define K sha512_K
+#include "SRC/crypto/ntx_sha512.c"
+#undef K
+#include "SRC/crypto/ntx_hkdf.c"
+#include "SRC/crypto/ntx_sha3.c"
+#include "SRC/crypto/ntx_mlkem.c"
+#include "SRC/proto/ntx_dht_rt.c"
+#include "SRC/proto/ntx_dht_lookup.c"
+#include "SRC/proto/ntx_dht_tid.c"
+#include "SRC/proto/ntx_dht_token.c"
+#include "SRC/proto/ntx_dht_msg.c"
+#include "SRC/proto/ntx_dht.c"
+#include "SRC/proto/ntx_pex.c"
+#include "SRC/ui/ntx_diag.c"
+
+static int hx(const char *s, uint8_t *out, int max) {
+    if (!strcmp(s, "-")) return 0;
+    size_t n = strlen(s);
+    if (n % 2 || n / 2 > max) return -1;
+    for (size_t i = 0; i < n; i += 2) {
+        char b[3] = { s[i], s[i + 1], 0 };
+        out[i / 2] = (uint8_t)strtoul(b, NULL, 16);
+    }
+    return (int)(n / 2);
+}
+
+static void px(const uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) printf("%02x", p[i]); }
+
+/* the way the daemon fills an ntx_addr, so the stored image is the C's and not this file's */
+static void set4(ntx_addr *a, const uint8_t *wire) {
+    uint32_t w;
+    memcpy(&w, wire, 4);
+    ntx_addr_set_v4(a, w);
+}
+
+static void view_of(const ntx_dht_msg_view *v, int ok) {
+    printf("parse\t%d\t%d\t%d\t%d\t%d\t%u\t", ok,
+           (v->y && !strcmp(v->y, "q")) ? 1 : 0,
+           !v->q ? 0 : (!strcmp(v->q, "ping") ? 1 : !strcmp(v->q, "find_node") ? 2
+              : !strcmp(v->q, "get_peers") ? 3 : !strcmp(v->q, "announce_peer") ? 4 : 5),
+           v->want_n4 ? 1 : 0, v->want_n6 ? 1 : 0, (unsigned)v->port);
+    if (!ok || !v->tid || v->tid_len == 0) { printf("-\t"); } else { px(v->tid, v->tid_len); printf("\t"); }
+    const uint8_t *ps[8] = { v->id, v->target, v->info_hash, v->nodes, v->nodes6, v->values,
+                             v->values6, v->token };
+    size_t ls[8] = { v->id_len, v->target_len, 20, v->nodes_len, v->nodes6_len, v->values_len,
+                     v->values6_len, v->token_len };
+    for (int i = 0; i < 8; i++) {
+        if (!ps[i]) { printf("-"); } else { px(ps[i], ls[i]); }
+        printf("%s", i == 7 ? "\n" : "\t");
+    }
+}
+
+int main(void) {
+    static char line[262144];
+    while (fgets(line, sizeof line, stdin)) {
+        char cmd[16];
+        if (sscanf(line, "%15s", cmd) != 1) continue;
+        if (!strcmp(cmd, "sa4")) {
+            char a[64]; uint8_t wire[4], out[16];
+            if (sscanf(line, "%*s %63s", a) != 1 || hx(a, wire, 4) != 4) { printf("?\n"); continue; }
+            ntx_addr ad; memset(&ad, 0, sizeof ad);
+            set4(&ad, wire);
+            memcpy(out, ad.u.v6, 16);
+            px(out, 16); printf("\n");
+        } else if (!strcmp(cmd, "tok")) {
+            char s[128], o[128]; int fam; unsigned sec;
+            uint8_t sec20[20], oc[16], tok[8];
+            ntx_dht_token_ctx c;
+            if (sscanf(line, "%*s %127s %d %127u %u", s, &fam, o, &sec) != 4) { }
+            if (sscanf(line, "%*s %127s %d %127s %u", s, &fam, o, &sec) != 4) { printf("?\n"); continue; }
+            if (hx(s, sec20, 20) != 20 || hx(o, oc, 16) != 16) { printf("?\n"); continue; }
+            memcpy(c.secret, sec20, 20);
+            ntx_addr ad; memset(&ad, 0, sizeof ad);
+            ad.family = (uint8_t)fam;
+            memcpy(ad.u.v6, oc, 16);
+            ntx_dht_token_issue(&c, &ad, (uint32_t)sec, tok);
+            printf("tok "); px(tok, 8);
+            printf(" %d %d %d\n",
+                   ntx_dht_token_verify(&c, &ad, (uint32_t)sec, tok) != 0 ? 1 : 0,
+                   ntx_dht_token_verify(&c, &ad, (uint32_t)sec + NTX_DHT_TOKEN_WINDOW_S, tok) != 0 ? 1 : 0,
+                   ntx_dht_token_verify(&c, &ad, (uint32_t)sec + 2u * NTX_DHT_TOKEN_WINDOW_S, tok) != 0
+                       ? 1 : 0);
+        } else if (!strcmp(cmd, "cmp")) {
+            int kind, n; long cap;
+            char i1[8192], o1[131072], p1[4096];
+            if (sscanf(line, "%*s %d %d %ld %8191s %131071s %4095s", &kind, &n, &cap, i1, o1, p1) != 6) {
+                printf("?\n"); continue;
+            }
+            static uint8_t ids[20 * 64], oc[16 * 64], out[64 * 38];
+            static uint16_t ports[64];
+            if (hx(i1, ids, (int)sizeof ids) < 0 || hx(o1, oc, (int)sizeof oc) < 0) { printf("?\n"); continue; }
+            { char *tok2 = strtok(p1, ","); int i = 0;
+              while (tok2 && i < n) { ports[i++] = (uint16_t)atoi(tok2); tok2 = strtok(NULL, ","); } }
+            size_t got = 0;
+            if (kind == 0 || kind == 1) {
+                static ntx_dht_node ns[64];
+                memset(ns, 0, sizeof ns);
+                for (int i = 0; i < n; i++) {
+                    memcpy(ns[i].id, ids + 20 * i, 20);
+                    if (kind == 0) { uint8_t w[4]; memcpy(w, oc + 16 * i, 4); set4(&ns[i].addr, w); }
+                    else { ns[i].addr.family = NTX_AF_INET6; memcpy(ns[i].addr.u.v6, oc + 16 * i, 16); }
+                    ns[i].port = ports[i];
+                }
+                got = kind == 0 ? dht_compact_nodes_v4(ns, n, out, (size_t)cap)
+                                : dht_compact_nodes_v6(ns, n, out, (size_t)cap);
+            } else {
+                static struct dht_hash h;
+                memset(&h, 0, sizeof h);
+                if (kind == 2) {
+                    h.n4 = n;
+                    for (int i = 0; i < n; i++) {
+                        uint8_t w[4];
+                        memcpy(w, oc + 16 * i, 4);
+                        set4(&h.peers4[i].p.addr, w);
+                        h.peers4[i].p.port = ports[i];
+                    }
+                } else {
+                    h.n6 = n;
+                    for (int i = 0; i < n; i++) {
+                        h.peers6[i].p.addr.family = NTX_AF_INET6;
+                        memcpy(h.peers6[i].p.addr.u.v6, oc + 16 * i, 16);
+                        h.peers6[i].p.port = ports[i];
+                    }
+                }
+                size_t len = 0;
+                dht_hash_values(&h, kind == 3 ? 1 : 0, out, (size_t)cap, &len);
+                got = len;
+            }
+            printf("cmp "); px(out, got); printf("\n");
+        } else if (!strcmp(cmd, "enc")) {
+            int which, w4, w6; long cap; int port;
+            char t2[64], id1[128], x1[128], tk[512], nd[8192], nd6[8192], vl[8192], vl6[8192];
+            if (sscanf(line, "%*s %d %ld %63s %127s %127s %d %511s %d %d %8191s %8191s %8191s %8191s",
+                       &which, &cap, t2, id1, x1, &port, tk, &w4, &w6, nd, nd6, vl, vl6) != 13) {
+                printf("?\n"); continue;
+            }
+            static uint8_t pkt[65536], tid[2], id[20], x[20], tok[256], ndb[4096], nd6b[4096];
+            static uint8_t vlb[4096], vl6b[4096];
+            if (hx(t2, tid, 2) != 2 || hx(id1, id, 20) != 20 || hx(x1, x, 20) != 20) { printf("?\n"); continue; }
+            int tkn = tk[0] == '-' ? 0 : hx(tk, tok, (int)sizeof tok);
+            int ndn = nd[0] == '-' ? 0 : hx(nd, ndb, (int)sizeof ndb);
+            int nd6n = nd6[0] == '-' ? 0 : hx(nd6, nd6b, (int)sizeof nd6b);
+            int vln = vl[0] == '-' ? 0 : hx(vl, vlb, (int)sizeof vlb);
+            int vl6n = vl6[0] == '-' ? 0 : hx(vl6, vl6b, (int)sizeof vl6b);
+            size_t w = 0;
+            switch (which) {
+            case 0: w = ntx_dht_msg_enc_ping(pkt, (size_t)cap, tid, id); break;
+            case 1: w = ntx_dht_msg_enc_find_node(pkt, (size_t)cap, tid, id, x, w4, w6); break;
+            case 2: w = ntx_dht_msg_enc_get_peers(pkt, (size_t)cap, tid, id, x, w4, w6); break;
+            case 3: w = ntx_dht_msg_enc_announce_peer(pkt, (size_t)cap, tid, id, x, (uint16_t)port,
+                                                      tkn ? tok : NULL, (size_t)tkn); break;
+            case 4: w = ntx_dht_msg_enc_r_ping(pkt, (size_t)cap, tid, id); break;
+            case 5: w = ntx_dht_msg_enc_r_find_node(pkt, (size_t)cap, tid, id,
+                                                    ndn ? ndb : NULL, (size_t)ndn,
+                                                    nd6n ? nd6b : NULL, (size_t)nd6n); break;
+            case 6: w = ntx_dht_msg_enc_r_get_peers(pkt, (size_t)cap, tid, id,
+                                                    tkn ? tok : NULL, (size_t)tkn,
+                                                    vln ? vlb : NULL, (size_t)vln,
+                                                    vl6n ? vl6b : NULL, (size_t)vl6n,
+                                                    ndn ? ndb : NULL, (size_t)ndn,
+                                                    nd6n ? nd6b : NULL, (size_t)nd6n); break;
+            default: printf("?\n"); continue;
+            }
+            printf("enc "); px(pkt, w); printf("\n");
+        } else if (!strcmp(cmd, "parse")) {
+            static uint8_t buf[262144];
+            char h2[262140];
+            if (sscanf(line, "%*s %262139s", h2) != 1) { printf("?\n"); continue; }
+            int n = hx(h2, buf, (int)sizeof buf);
+            if (n < 0) { printf("?\n"); continue; }
+            ntx_dht_msg_view v;
+            memset(&v, 0, sizeof v);
+            int ok = ntx_dht_msg_parse(buf, (size_t)n, &v);
+            view_of(&v, ok == 0);
+        } else {
+            printf("?\n");
+        }
+        fflush(stdout);
+    }
+    return 0;
+}
+"""
+
+
+def cc_dht(asks: list[str]) -> list[str]:
+    """The probe, compiled once per call, asked every question in order, one answer line each. A `?`
+    anywhere is a stop: an ask this file cannot phrase is a bug in this file, not a row to record."""
+    if not asks:
+        return []
+    with tempfile.TemporaryDirectory(prefix="ntx-dht-probe-") as td:
+        src = Path(td) / "driver.c"
+        src.write_text(DHT_DRIVER_C.replace("SRC", str(REPO_ROOT / "src").replace("\\", "/")),
+                       encoding="utf-8")
+        exe = Path(td) / "driver"
+        cp = subprocess.run(["cc", "-O1", "-std=gnu11", "-w", str(src), "-o", str(exe), "-lm"],
+                            capture_output=True, text=True)
+        if cp.returncode != 0:
+            sys.exit("error: the dht probe did not compile:\n" + cp.stderr[-4000:])
+        rp = subprocess.run([str(exe)], input="\n".join(asks) + "\n",
+                            capture_output=True, text=True)
+        if rp.returncode != 0:
+            sys.exit("error: the dht probe failed:\n" + rp.stderr[-4000:])
+    out = [ln for ln in rp.stdout.splitlines() if ln]
+    if len(out) != len(asks):
+        sys.exit(f"error: the dht probe answered {len(out)} lines for {len(asks)} asks")
+    if any(ln == "?" for ln in out):
+        bad = [a for a, ln in zip(asks, out) if ln == "?"]
+        sys.exit(f"error: the dht probe could not answer {len(bad)} ask(s), first: {bad[0][:120]}")
+    return out
+
+
+# --- the table and its reads ---------------------------------------------------------------------------
+
+def dht_rows() -> dict[str, list[dict[str, Any]]]:
+    """All four tables, in one probe round each. Called by `extract_dht` and by the crate's test writer,
+    so the rows on disk and the reads that walk them cannot be derived from different inputs."""
+    return {"tok": dht_token_rows(), "cmp": dht_compact_rows(), "enc": dht_enc_rows(),
+            "parse": dht_parse_rows()}
+
+
+def _b(data: bytes, ind: str) -> str:
+    return byte_literal(data, ind)
+
+
+def _flag(b: bool) -> str:
+    return "true" if b else "false"
+
+
+def dht_cases(fam: str, rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    out = []
+    for r in rows:
+        if fam == "tok":
+            body = ("DhtTokKat {\n"
+                    f"        name: {_b(r['name'].encode(), '        ')},\n"
+                    f"        secret: {_b(r['secret'], '        ')},\n"
+                    f"        family: {r['family']}u8,\n"
+                    f"        octs: {_b(r['octs'], '        ')},\n"
+                    f"        sec: {r['sec']}u32,\n"
+                    f"        tok: {_b(r['tok'], '        ')},\n"
+                    f"        ok_now: {_flag(r['ok_now'])}, ok_prev: {_flag(r['ok_prev'])},"
+                    f" ok_two: {_flag(r['ok_two'])},\n"
+                    "    }")
+        elif fam == "cmp":
+            ports = ", ".join(f"{p}u16" for p in r["ports"])
+            body = ("DhtCmpKat {\n"
+                    f"        name: {_b(r['name'].encode(), '        ')},\n"
+                    f"        kind: {r['kind']}u8,\n"
+                    f"        ids: {_b(r['ids'], '        ')},\n"
+                    f"        octs: {_b(r['octs'], '        ')},\n"
+                    f"        ports: &[{ports}],\n"
+                    f"        cap: {r['cap']}usize,\n"
+                    f"        out: {_b(r['out'], '        ')},\n"
+                    "    }")
+        elif fam == "enc":
+            body = ("DhtEncKat {\n"
+                    f"        name: {_b(r['name'].encode(), '        ')},\n"
+                    f"        which: {r['which']}u8,\n"
+                    f"        cap: {r['cap']}usize,\n"
+                    f"        tid: {_b(r['tid'], '        ')},\n"
+                    f"        id: {_b(r['id'], '        ')},\n"
+                    f"        x: {_b(r['x'], '        ')},\n"
+                    f"        port: {r['port']}u16,\n"
+                    f"        token: {_b(r['token'], '        ')},\n"
+                    f"        want_n4: {_flag(r['want_n4'])}, want_n6: {_flag(r['want_n6'])},\n"
+                    f"        nodes: {_b(r['nodes'], '        ')},\n"
+                    f"        nodes6: {_b(r['nodes6'], '        ')},\n"
+                    f"        values: {_b(r['values'], '        ')},\n"
+                    f"        values6: {_b(r['values6'], '        ')},\n"
+                    f"        out: {_b(r['out'], '        ')},\n"
+                    "    }")
+        else:
+            body = ("DhtParseKat {\n"
+                    f"        name: {_b(r['name'].encode(), '        ')},\n"
+                    f"        buf: {_b(r['buf'], '        ')},\n"
+                    f"        ok: {_flag(r['ok'])}, is_q: {_flag(r['is_q'])}, q: {r['q']}u8,\n"
+                    f"        want_n4: {_flag(r['want_n4'])}, want_n6: {_flag(r['want_n6'])},\n"
+                    f"        port: {r['port']}u16,\n"
+                    f"        present: {r['present']}u32,\n"
+                    f"        tid: {_b(r['tid'], '        ')},\n"
+                    + "".join(f"        {nm}: {_b(r[nm], '        ')},\n" for nm in DHT_PRESENT)
+                    + "    }")
+        out.append((r["name"], body))
+    return out
+
+
+DHT_BLOCKS = [
+    ("tok", DHT_TOK_STRUCT, "DhtTokKat", "DHT_TOK_KATS"),
+    ("cmp", DHT_CMP_STRUCT, "DhtCmpKat", "DHT_CMP_KATS"),
+    ("enc", DHT_ENC_STRUCT, "DhtEncKat", "DHT_ENC_KATS"),
+    ("parse", DHT_PARSE_STRUCT, "DhtParseKat", "DHT_PARSE_KATS"),
+]
+
+
+def extract_dht(repo: Path) -> tuple:
+    rows = dht_rows()
+    blocks = [Block(decl, name, const, dht_cases(fam, rows[fam]))
+              for fam, decl, name, const in DHT_BLOCKS]
+    return (blocks, DHT_SOURCES, DHT_NOTES)
+
+
+def dht_rows_from_rt(text: str) -> dict[str, list[dict[str, Any]]]:
+    """The four tables read back out of the generated `.rt`, for the drift check: the same rows the
+    probe was asked about, recovered from what is actually on disk."""
+    got: dict[str, list[dict[str, Any]]] = {}
+    for fam, _, name, _const in DHT_BLOCKS:
+        pat = re.compile(r"(?<!\w)" + name + r"\s*\{(.*?)\}", re.S)
+        got[fam] = []
+        for body in pat.findall(text):
+            if "pub " in body:
+                continue  # the `pub struct DhtParseKat { pub name: ... }` declaration, not a row
+            flds: dict[str, Any] = {}
+            # `&[ ... ]` travels over as many lines as `byte_literal` needed, so a field's value is
+            # either that whole bracketed run or one line's worth of scalar.
+            for key, val in re.findall(r"(\w+):\s*(&\[[^\]]*\]|[^,\n]+)", body):
+                flds[key] = val.strip()
+            got[fam].append(flds)
+    return got
+
+
+def check_dht(repo: Path, rt: Path) -> int:
+    """Byte-identity with the compiled C: every expected byte in `testdata/dht.rt` is what the probe
+    answers now, and the file on disk is what a re-derivation writes. Nothing here speaks about the
+    Rattle crate -- the table reads in crates/ntx_dht_wire/src/tests.rt run in the binary."""
+    if not rt.is_file():
+        sys.exit(f"error: {rt} missing — run without --check first")
+    text = rt.read_text(encoding="utf-8")
+    rows = dht_rows()
+    fails = 0
+
+    again = emit("dht", [Block(decl, name, const, dht_cases(fam, rows[fam]))
+                         for fam, decl, name, const in DHT_BLOCKS], DHT_SOURCES, DHT_NOTES)
+    if again != text:
+        fails += 1
+        a, b = again.splitlines(), text.splitlines()
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y:
+                print(f"FAIL {rt.name} line {i + 1}:\n  on disk  {y}\n  expected {x}")
+                break
+        if len(a) != len(b):
+            print(f"FAIL {rt.name} has {len(b)} lines, re-deriving gives {len(a)}")
+
+    # every hex value on disk, against the probe's answer for that row again
+    on_disk = dht_rows_from_rt(text)
+    for fam, _, _, _ in DHT_BLOCKS:
+        if len(on_disk[fam]) != len(rows[fam]):
+            fails += 1
+            print(f"FAIL {fam}: {len(on_disk[fam])} rows on disk, the C answers {len(rows[fam])}")
+            continue
+        for want, got in zip(rows[fam], on_disk[fam]):
+            for key, val in _dht_expect(fam, want).items():
+                if got.get(key) != val:
+                    fails += 1
+                    print(f"FAIL {want['name']}: {key} on disk is {got.get(key)!r}, the C says {val!r}")
+                    break
+
+    print(f"{sum(len(v) for v in rows.values())} rows, {fails} failure(s)")
+    return 1 if fails else 0
+
+
+def _dht_expect(fam: str, r: dict[str, Any]) -> dict[str, str]:
+    """The fields `--check` compares back, as the exact text the generator writes for them."""
+    if fam == "tok":
+        return {"name": _b(r["name"].encode(), "        "), "secret": _b(r["secret"], "        "),
+                "octs": _b(r["octs"], "        "), "tok": _b(r["tok"], "        "),
+                "ok_now": _flag(r["ok_now"]), "ok_prev": _flag(r["ok_prev"]),
+                "ok_two": _flag(r["ok_two"])}
+    if fam == "cmp":
+        return {"name": _b(r["name"].encode(), "        "), "out": _b(r["out"], "        "),
+                "octs": _b(r["octs"], "        "), "ids": _b(r["ids"], "        "),
+                "cap": f"{r['cap']}usize"}
+    if fam == "enc":
+        return {"name": _b(r["name"].encode(), "        "), "out": _b(r["out"], "        "),
+                "cap": f"{r['cap']}usize"}
+    return {"name": _b(r["name"].encode(), "        "), "buf": _b(r["buf"], "        "),
+            "ok": _flag(r["ok"]), "is_q": _flag(r["is_q"]), "present": f"{r['present']}u32",
+            "port": f"{r['port']}u16", "tid": _b(r["tid"], "        "),
+            **{nm: _b(r[nm], "        ") for nm in DHT_PRESENT}}
+
 FAMILIES: dict[str, Callable[[Path], Any]] = {
     "sha1": extract_sha1,
     "sha256": extract_sha256,
@@ -7729,6 +8634,7 @@ FAMILIES: dict[str, Callable[[Path], Any]] = {
     "torrent": extract_torrent,
     "merkle": extract_merkle,
     "hashmsg": extract_hashmsg,
+    "dht": extract_dht,
     # Tasks 11-14 add:
     # bep52, ... — one function + one entry here, see EXTENSION POINT.
 }
@@ -7820,6 +8726,7 @@ CHECKS: dict[str, Callable[[Path, Path], int]] = {
     "torrent": check_torrent,
     "merkle": check_merkle,
     "hashmsg": check_hashmsg,
+    "dht": check_dht,
 }
 
 # --- main -------------------------------------------------------------------
