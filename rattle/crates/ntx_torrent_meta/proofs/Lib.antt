@@ -78,7 +78,7 @@ from Rattle.ntx_torrent_meta.contracts use
 -- Rattle.ntx_torrent_meta.crate.contracts use X-ensures-as-written)". Importing the contract record is legal
 -- and different from putting its name on an `unfolding` line, which does nothing.
 from Rattle.ntx_torrent_meta.crate.contracts use
-    K_LENGTH-value, K_NAME-value, K_PIECES-value, K_PIECE_LAYERS-value, has_layer_root-ensures-as-written, hybrid_ok-ensures-as-written, layers_ok-ensures-as-written,
+    K_LENGTH-value, K_NAME-value, K_PIECES-value, K_PIECE_LAYERS-value, K_ANNOUNCE-value, has_layer_root-ensures-as-written, hybrid_ok-ensures-as-written, layers_ok-ensures-as-written,
     path_is_padding-ensures-as-written, props_rows_ok-ensures-as-written, tables_agree-ensures-as-written,
 
 -- The contract of each function whose row is still open: the checker prints the name in its own
@@ -120,13 +120,15 @@ from Rattle.ntx_torrent_meta.specs use
     member_of, meta_files, meta_version_of, more_digits, n_hashes, name_of, name_or, nat_of, nilp, nonneg,
     np_files, np_files_some, addr_end_some, 
     num_pieces_of, only_empty_row, opt_bytes_eqb, opt_eqb, opt_file_eqb, opt_files_eqb, opt_none, pad_path,
+    announce_of,
     pieces_field, 
     pairs_under, path_bytes, path_one, paths_eqb, piece_count, piece_length_of, pow2, private_of, props_of, 
     props_ok, props_ok_node, props_only_two, root_is_single, root_of, root_ok, root_shape, row_eqb, rows_eqb, row_ok, rows_go, 
     slash_under, some, spec_eqb, spec_files, spec_length, spec_path, spec_root, sum_files, sum_go, 
-    tables_agree, the, total_of, tree_child_ok, tree_files_of, tree_ok, tree_root_of, v1_all, 
+    tables_agree, the, total_of, tree_child_ok, tree_files_of, tree_ok, tree_root_of, v2_root_of, v1_all,
     v1_body, v1_component_ok, v1_entries, v1_entries_kept, v1_entry, v1_files_kept, v1_files_of, 
     v1_path_ok, v1_table, v2_body, v2_piece_len, valid_meta, walk, walk_child, webseeds_of, 
+    hybrid_count, files_have_roots,
     drop_padding as spec-drop_padding,
     is_list
 
@@ -4976,11 +4978,11 @@ opt_bytes_eqb-name_of info m h = grind (h, list_eq-refl m.name)
 
 
 -- THE TABLE SIDE OF THE LAST ASK, and the instrument that decides it. The row below owes `valid_meta`'s third
--- conjunct (specs/Lib.antt:1274, "× (all_files (meta_files m) ≡ true)"), and since the fold was split that
--- sentence has inhabitants: (specs/Lib.antt:1194, "all_files [] = true") under the step (specs/Lib.antt:1196,
+-- conjunct (specs/Lib.antt:1293, "× (all_files (meta_files m) ≡ true)"), and since the fold was split that
+-- sentence has inhabitants: (specs/Lib.antt:1213, "all_files [] = true") under the step (specs/Lib.antt:1215,
 -- "components_ok (spec_path f) && leb (spec_length f) U64_MAX && all_files rest"), the non-emptiness test now
--- sitting in (specs/Lib.antt:1180, "components_ok [] = false") and the per-component test in the fold whose base
--- is (specs/Lib.antt:1169, "all_components_ok [] = true"). What is left to learn is not about the fold, it is
+-- sitting in (specs/Lib.antt:1199, "components_ok [] = false") and the per-component test in the fold whose base
+-- is (specs/Lib.antt:1188, "all_components_ok [] = true"). What is left to learn is not about the fold, it is
 -- whether `acceptable` is strong enough to put a clean table in front of it. THE OLD REFUTATION IS DEAD, said
 -- here because the row's own note still carries it: the one-file clean table whose `all_files` was `false` is
 -- `true` now, that being the measurement on `tm-dev-EY.log` (rows preserved under /tmp/opencode/ntx/pins/), and
@@ -5016,7 +5018,7 @@ opt_bytes_eqb-name_of info m h = grind (h, list_eq-refl m.name)
 -- through (specs/Lib.antt:391, "cond (v1_path_ok (Value-list-view cs))"), which is (specs/Lib.antt:342,
 -- "v1_path_ok (x ∷ rest) = path_one x && all_path_one rest") -- non-empty, and every component a `Bytes` accepted
 -- by (specs/Lib.antt:324, "path_one (Bytes bs) = v1_component_ok bs"), which asks the same five things as
--- (specs/Lib.antt:1171, "cond (nilp c) false") and the three `not`s after it. `path_bytes` returns exactly the
+-- (specs/Lib.antt:1190, "cond (nilp c) false") and the three `not`s after it. `path_bytes` returns exactly the
 -- components that were tested, so the induction is `all_path_one`'s, the shape `all_path_one-app` already
 -- carries. v2: a component is `clean_key k` for a row key pushed by (specs/Lib.antt:652,
 -- "rows_go_join (walk_child fuel v (clean_key k ∷ prefix)) (rows_go (suc fuel) rest prefix)"), and the walk
@@ -5049,9 +5051,9 @@ opt_bytes_eqb-name_of info m h = grind (h, list_eq-refl m.name)
 -- strands the other list. Two of the file's three `file_eqb` projections are needed at the per-element step;
 -- `file_eqb-root` is not, because `all_files` never reads the root. `components_ok (spec_path x) ≡ true` stays
 -- whole rather than being unpacked into the four `not`s: that is the shape `all_files`'s own step hands
--- (specs/Lib.antt:1196, "components_ok (spec_path f) && leb (spec_length f) U64_MAX && all_files rest"), and it
+-- (specs/Lib.antt:1215, "components_ok (spec_path f) && leb (spec_length f) U64_MAX && all_files rest"), and it
 -- is why `unfolding` names the fold and the map but not `components_ok`. The two arity cases cite the catch-all
--- clause WITH its arguments (instances of specs/Lib.antt:1119, "files_meta_eqb _ _ = false"); bare, it is inert.
+-- clause WITH its arguments (instances of specs/Lib.antt:1138, "files_meta_eqb _ _ = false"); bare, it is inert.
 all_files-file_metas_of-of-xfer : (xs : List SpecFile) (fs : List FileMeta) →
     files_meta_eqb xs fs ≡ true → all_files xs ≡ true → all_files (file_metas_of fs) ≡ true
 unfolding all_files file_metas_of spec_path spec_length
@@ -5081,7 +5083,7 @@ all_files-file_metas_of-of-xfer (x ∷ xs) (fm ∷ rest) xfer tally =
 -- "| Some (VList xs) ↦ v1_entries (Value-list-view xs) | Some _ ↦ None ]"` -- the arm `all_files-two-table` pins
 -- but no row had connected to `all_files`. And `110 ∷ []`, the one literal in that print, is the model's own
 -- numeral: a one-byte component list it invented for a path, not a spec constant. It is written nowhere in
--- `specs/`, and the two clauses that bound a component read its length -- `specs/Lib.antt:1182,
+-- `specs/`, and the two clauses that bound a component read its length -- `specs/Lib.antt:1201,
 -- "cond (nilp c) false"` and `specs/Lib.antt:306, "is_dot c = eqb (length c) 1 && eqb (get_or c zero zero) 0x2e"`
 -- -- so a model is free to choose it. It says nothing about a torrent.
 -- THE INSTRUMENT QUANTIFIES OVER `info`, so it owes BOTH arms of `files_of` (`specs/Lib.antt:914,
@@ -5130,7 +5132,7 @@ sum_go-head-le rest f acc h =
     | inr le ↦ grind (h, (ltb-eq-true_iff (U64_MAX - acc) (spec_length f)).1 le) ]
 
 -- `v1_component_ok` (specs/Lib.antt:318-321, "cond (nilp c) false") and `components_ok`'s step
--- (specs/Lib.antt:1181-1184, "cond (nilp c) false") ask the same
+-- (specs/Lib.antt:1200-1203, "cond (nilp c) false") ask the same
 -- five things of one component -- `nilp`, `/`, NUL, `.`, `..` -- so the entry gate and the table gate are one
 -- case apart.
 v1_component_ok-cons : (c : List ℕ) (rest : List (List ℕ)) →
@@ -5213,7 +5215,7 @@ v1-entry-then-components_ok fe f he =
 -- inverted out of a `files_of` equation and no list-membership predicate is needed (the spec's `member_of`,
 -- specs/Lib.antt:810, "abbrev pub member_of : Value → List ℕ → Bool", is dictionary keys). The accumulator is
 -- bound because the step runs the sum at `acc + spec_length f`. Both `None` arms are the fold's own refusal: the
--- answer is then `[]` and the goal is `specs/Lib.antt:1194, "all_files [] = true"`.
+-- answer is then `[]` and the goal is `specs/Lib.antt:1213, "all_files [] = true"`.
 v1-entries-all_files : (xs : List Value) (acc : ℕ) →
     sum_go (elim (v1_entries xs) [ None ↦ [] | Some fs ↦ fs ]) acc ≢ None →
     all_files (elim (v1_entries xs) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
@@ -5363,7 +5365,7 @@ leaf_ok-props_ok v h =
     | inr _ ↦ grind (h) ]
 
 -- The third bridge for the row below: on a list the fold accepts, `drop_empty` deletes nothing, so it is the
--- identity. Read beside `all_components_ok`'s own refusal (specs/Lib.antt:1171, "cond (nilp c) false"), which is
+-- identity. Read beside `all_components_ok`'s own refusal (specs/Lib.antt:1190, "cond (nilp c) false"), which is
 -- the only thing that lets a component be deleted -- the two clauses test the same `nilp`.
 all_components_ok-then-drop_empty-id : (cs : List (List ℕ)) → all_components_ok cs ≡ true →
     drop_empty cs ≡ cs
@@ -5377,7 +5379,7 @@ all_components_ok-then-drop_empty-id (c ∷ cs) h =
       [ inl e ↦ grind (h, e)
     | inr e ↦ grind (h, e, ih) ]
 
--- Two bridge facts about the fold `all_components_ok` (specs/Lib.antt:1168-1173, "all_components_ok [] = true"),
+-- Two bridge facts about the fold `all_components_ok` (specs/Lib.antt:1187-1192, "all_components_ok [] = true"),
 -- both inductions, both of which
 -- grind will not do (`errors.md:27`). `drop_empty` (specs/Lib.antt:571-572,
 -- "drop_empty (c ∷ rest) = cond (nilp c) (drop_empty rest) (c ∷ drop_empty rest)") deletes the components `nilp`
@@ -5434,8 +5436,8 @@ nilp-reverse [] = refl
 nilp-reverse (c ∷ cs) =
   grind (nilp-reverse cs, reverse-cons {A = List ℕ} c cs, nilp-append1 (reverse cs) c)
 
--- The two folds agree on every component and differ ONLY in the nil clause -- (specs/Lib.antt:1169,
--- "all_components_ok [] = true") against (specs/Lib.antt:1180, "components_ok [] = false") -- so a
+-- The two folds agree on every component and differ ONLY in the nil clause -- (specs/Lib.antt:1188,
+-- "all_components_ok [] = true") against (specs/Lib.antt:1199, "components_ok [] = false") -- so a
 -- non-empty list the one accepts the other accepts too; the cons cases are the same term once unfolded.
 components_ok-of-all_components_ok : (cs : List (List ℕ)) →
     all_components_ok cs ≡ true → not (nilp cs) ≡ true → components_ok cs ≡ true
@@ -6092,7 +6094,7 @@ mutual
                    (grind (h, p.1, walk, is_dict, e, dir_ok)))
            | inr e ↦
                -- Not a dictionary: the same walk clause answers `None`, the `elim` answers `[]` and
-               -- `all_files []` is `true` (specs/Lib.antt:1194, "all_files [] = true").
+               -- `all_files []` is `true` (specs/Lib.antt:1213, "all_files [] = true").
                let w : walk (suc fuel) v prefix ≡ None = grind (e, p.1, walk, is_dict) in
                grind (w, all_files) ] ]
 
@@ -6481,11 +6483,11 @@ tree-ok-root-files_eq f info t h hp =
 -- argument of a shut `all_files`, and the checker's first sentence for that caret names this lever
 -- ("prove a part of the goal as a lemma of its own, with fewer hypotheses in reach").
 -- Nothing is unfolded to say it, and `all_files` in particular is never OPENED here. Its cons clause
--- (specs/Lib.antt:1195-1196, "all_files (f ∷ rest) = components_ok (spec_path f) && leb (spec_length f)
+-- (specs/Lib.antt:1214-1215, "all_files (f ∷ rest) = components_ok (spec_path f) && leb (spec_length f)
 -- U64_MAX && all_files rest") reads three terms deep -- `components_ok`, `spec_path`, `spec_length`, `leb`
 -- -- and could not fire on this argument anyway, which is an `elim` of a shut `rows_go` fold and not a
 -- cons, so opening it buys a stuck `cond` and nothing else. The conclusion is met syntactically instead:
--- `rows_go-root-all_files` (proofs/Lib.antt:6300-6303, "all_files (elim (rows_go fuel rows []) [ None ↦ []
+-- `rows_go-root-all_files` (proofs/Lib.antt:6302-6305, "all_files (elim (rows_go fuel rows []) [ None ↦ []
 -- | Some fs ↦ fs ]) ≡ true") supplies `≡ true` at the far end of `hs`, and `ap all_files hs` is congruence
 -- under `all_files` AS AN ATOM, which no option of grind's reaches by itself but which needs no clause of
 -- the function -- the path composes term for term with the lemma's own conclusion. `sum_files` is
@@ -6516,7 +6518,7 @@ tree-ok-root-all_files f info t ok hp h =
 -- The tree, at the fuel `files_of` and `acceptable` both use. `tree_ok` (specs/Lib.antt:563-564,
 -- "tree_ok fuel info = elim (get info k_file_tree)") is what refuses
 -- a `None` tree and a top-level empty key and asks `dir_ok` of the dictionary, so one cut on `get info k_file_tree`
--- turns this into the walk above with the empty prefix -- whose invariant is `specs/Lib.antt:1169,
+-- turns this into the walk above with the empty prefix -- whose invariant is `specs/Lib.antt:1188,
 -- "all_components_ok [] = true"`, a `refl`.
 tree-files-all_files : (info : Value) → tree_ok FUEL info ≡ true →
     sum_files (elim (tree_files_of FUEL info) [ None ↦ [] | Some fs ↦ fs ]) ≢ None →
@@ -6695,22 +6697,22 @@ huge-acceptable-refused = grind (list-view-back)
 -- whose sole pin is the fold -- `m.files` = `x20 ∷ x21`, `m.v1_pieces` = `Some x25` -- while the row
 -- owns only `xfer : files_meta_eqb (spec_files (files_of …)) m.files ≡ true`. Nothing in the stock
 -- turns that fold into the two facts `if_v1`'s elim arms consume, `sum_files` and `has_root` over
--- `meta_files m` (specs/Lib.antt:1202-1203, "meta_files m = file_metas_of m.files"): `sum_files-cong`
--- (proofs/Lib.antt:910, "files_eqb xs ys ≡ true → sum_files xs ≡ sum_files ys") compares TWO SPEC
+-- `meta_files m` (specs/Lib.antt:1221-1222, "meta_files m = file_metas_of m.files"): `sum_files-cong`
+-- (proofs/Lib.antt:912, "files_eqb xs ys ≡ true → sum_files xs ≡ sum_files ys") compares TWO SPEC
 -- LISTS by `files_eqb`, and `has_root` has no cong lemma
--- at all -- (proofs/Lib.antt:512, "The one Bool fold over the file list with no append law: `has_root`").
+-- at all -- (proofs/Lib.antt:514, "The one Bool fold over the file list with no append law: `has_root`").
 -- So one induction over BOTH lists at once, the `all_files-file_metas_of-of-xfer` skeleton
--- (proofs/Lib.antt:5056, "files_meta_eqb xs fs ≡ true → all_files xs ≡ true → all_files (file_metas_of fs) ≡ true"):
+-- (proofs/Lib.antt:5058, "files_meta_eqb xs fs ≡ true → all_files xs ≡ true → all_files (file_metas_of fs) ≡ true"):
 -- cons arm steps both heads, the two arity cases cite the catch-all clause
--- WITH its arguments (specs/Lib.antt:1119, "files_meta_eqb _ _ = false"); bare, it is inert. The cons
+-- WITH its arguments (specs/Lib.antt:1138, "files_meta_eqb _ _ = false"); bare, it is inert. The cons
 -- step is legal because the fold's own per-row clause pins what the two folds read:
--- (specs/Lib.antt:1113-1114, "paths_eqb p fm.path && eqb l fm.length && opt_eqb r fm.pieces_root")
+-- (specs/Lib.antt:1132-1133, "paths_eqb p fm.path && eqb l fm.length && opt_eqb r fm.pieces_root")
 -- -- length for the sum, root for `has_root` -- read through the stock projections `file_eqb-length`
--- and `file_eqb-root` (proofs/Lib.antt:798, "file_eqb x fm ≡ true → spec_length x ≡ fm.length") and
--- (proofs/Lib.antt:802, "file_eqb x fm ≡ true → spec_root x ≡ fm.pieces_root"). `acc` is generalized because the cons clause
+-- and `file_eqb-root` (proofs/Lib.antt:800, "file_eqb x fm ≡ true → spec_length x ≡ fm.length") and
+-- (proofs/Lib.antt:804, "file_eqb x fm ≡ true → spec_root x ≡ fm.pieces_root"). `acc` is generalized because the cons clause
 -- (specs/Lib.antt:677-678, "sum_go (f ∷ rest) acc =") feeds `acc + spec_length f` to the tail, so the
--- hypothesis must be reachable there -- the choice `sum_go-cong` made (proofs/Lib.antt:900, "files_eqb xs ys ≡ true → sum_go xs acc ≡ sum_go ys acc").
--- `has_root` needs no accumulator: (specs/Lib.antt:1207,
+-- hypothesis must be reachable there -- the choice `sum_go-cong` made (proofs/Lib.antt:902, "files_eqb xs ys ≡ true → sum_go xs acc ≡ sum_go ys acc").
+-- `has_root` needs no accumulator: (specs/Lib.antt:1226,
 -- "has_root (f ∷ rest) = cond (some (spec_root f)) true (has_root rest)") reads the root alone.
 -- GROUND-TESTED before building: no `xs`/`fs` with `files_meta_eqb xs fs ≡ true` and a differing
 -- `sum_files` or `has_root` -- the conjuncts above pin length and root per row and the overflow
@@ -6786,26 +6788,26 @@ acceptable-v1-arm-count-np-files-zero (f ∷ rest) ps hyp =
 -- eight hypotheses never becoming per-`props` facts; force grind cannot have is the walk, and only
 -- a declaration's proof term carries it (rattle's ruled sentence again, one level up). Ground test
 -- BEFORE writing, L34-STOP discipline: bridge hypotheses ok/dmv/d2/xr/hr with some row
--- spec_length ≠ 0 -- UNSATISFIABLE, the L24 hand-chain note (proofs/Lib.antt:7267,
+-- spec_length ≠ 0 -- UNSATISFIABLE, the L24 hand-chain note (proofs/Lib.antt:7269,
 -- "UNSATISFIABLE -- root_shape") is the written datum: ok + d2 reach v2_body's Some fs
 -- (specs/Lib.antt:1044, "elim (tree_files_of FUEL info)") so tree_ok (specs/Lib.antt:669,
 -- "tree_files_of fuel info = cond (tree_ok fuel info) (walk fuel (get info k_file_tree) []) None")
 -- validates every walked child (specs/Lib.antt:548, "cond (has_empty_key v) (leaf_ok v) (cond (is_dict v) (dir_ok fuel v) false)"),
 -- each row is leaf_file's triple (specs/Lib.antt:604, "Some (drop_empty (reverse prefix) , len , root_of props) ")
 -- with props_ok (specs/Lib.antt:507, "leaf_ok node = only_empty_row (get_rows node) && props_ok_node node");
--- xr pairs the row list to file_metas_of m.files by the PROVED inversion (proofs/Lib.antt:1695,
--- "files_meta_eqb xs fm ≡ true → xs ≡ file_metas_of fm"), and hr zeroes every slot: (specs/Lib.antt:1203,
--- "meta_files m = file_metas_of m.files"), (specs/Lib.antt:1207, "has_root (f ∷ rest) = cond (some (spec_root f)) true (has_root rest)"),
+-- xr pairs the row list to file_metas_of m.files by the PROVED inversion (proofs/Lib.antt:1697,
+-- "files_meta_eqb xs fm ≡ true → xs ≡ file_metas_of fm"), and hr zeroes every slot: (specs/Lib.antt:1222,
+-- "meta_files m = file_metas_of m.files"), (specs/Lib.antt:1226, "has_root (f ∷ rest) = cond (some (spec_root f)) true (has_root rest)"),
 -- (specs/Lib.antt:289, "spec_root (_ , _ , r) = r") -- so root_of props ≡ None and R1 (above) forces
 -- len ≡ zero. No family survives; ps plays no role here (the fold is R2's duty, priced at t1).
 -- Deviations, disclosed: binder is FIVE hypotheses not eight -- gb/nb/md/plc/pc/ps carry no duty in
 -- row-zero (they close the comparison at t1, not the walk); `ok` re-taken whole because the walk
 -- begins at v2_body, which acceptable's elims bind INTERNALLY (name, ps are not nameable rows --
--- L24 note (proofs/Lib.antt:7253, "NOT the bridge that")); per-row rootlessness arrives transported by the
+-- L24 note (proofs/Lib.antt:7255, "NOT the bridge that")); per-row rootlessness arrives transported by the
 -- proved inversion, never enumerated. The walk segments mirror the proved agreement mutual
--- (proofs/Lib.antt:1654, "every_child_ok fuel rows ≡ true → some (rows_go fuel rows prefix) ≡ true")
+-- (proofs/Lib.antt:1656, "every_child_ok fuel rows ≡ true → some (rows_go fuel rows prefix) ≡ true")
 -- arm by arm; index decomposition over ++ uses (proofs/Lib.antt:13, "at_back, at_bound, at_front")
--- and the file's own decides (proofs/Lib.antt:5102, "Bool-decide : (c : Bool) → (c ≡ true) ⊎ (c ≡ false)").
+-- and the file's own decides (proofs/Lib.antt:5104, "Bool-decide : (c : Bool) → (c ≡ true) ⊎ (c ≡ false)").
 acceptable-v1-arm-count-metas-root-none : (fm : List FileMeta) (r : SpecFile) (i : ℕ) →
   not (has_root (file_metas_of fm)) ≡ true →
   get_elem? (file_metas_of fm) i ≡ Some r →
@@ -6971,7 +6973,7 @@ acceptable-v1-arm-count-bridge info whole m mv ok dmv d2 xr hr =
     | inr pt ↦
       -- One citation each into the proved root stock, at f := FUEL - 1: the closed-numeral
       -- conversion FUEL ≡ suc (FUEL - 1) the checker performs itself (proved `refl`,
-      -- tm-dev-L20.log datum at (proofs/Lib.antt:6495, "closed-numeral conversion carries")).
+      -- tm-dev-L20.log datum at (proofs/Lib.antt:6497, "closed-numeral conversion carries")).
       let ecok : every_child_ok (FUEL - 1) (get_rows pt.0) ≡ true =
         tree-ok-root-every_child_ok (FUEL - 1) info pt.0 ok' pt.1 in
       let feq : elim (tree_files_of FUEL info) [ None ↦ [] | Some fs ↦ fs ]
@@ -6995,12 +6997,12 @@ acceptable-v1-arm-count-bridge info whole m mv ok dmv d2 xr hr =
 -- Each hypothesis owns a chain step: ok the acceptable elims + arm gates; plc the
 -- piece_length_of arm (specs/Lib.antt:1065, "elim (piece_length_of info)"); gb/nb/md the n side
 -- (specs/Lib.antt:1035, "hybrid_ok info name fs ps ((length bs) / HASH_LEN)) false )"); xr the
--- root-pinning (specs/Lib.antt:1114, "paths_eqb p fm.path && eqb l fm.length && opt_eqb r fm.pieces_root");
--- hr the rootless fold (specs/Lib.antt:1207, "has_root (f ∷ rest) = cond (some (spec_root f)) true (has_root rest)");
+-- root-pinning (specs/Lib.antt:1133, "paths_eqb p fm.path && eqb l fm.length && opt_eqb r fm.pieces_root");
+-- hr the rootless fold (specs/Lib.antt:1226, "has_root (f ∷ rest) = cond (some (spec_root f)) true (has_root rest)");
 -- pc bound, cited by no step: its duty is the lemma-side cast link, never a t1-t4 instance.
 -- THE ps ≡ 16384 FAMILY (L34-STOP) dies under the eight, named per hypothesis: xr pins every
 -- tree row's root to its fm.pieces_root (S1114 above); hr zeroes the fm roots through
--- (specs/Lib.antt:1203, "meta_files m = file_metas_of m.files") + (specs/Lib.antt:1141, "file_metas_of (fm ∷ rest) = (fm.path , fm.length , fm.pieces_root) ∷ file_metas_of rest");
+-- (specs/Lib.antt:1222, "meta_files m = file_metas_of m.files") + (specs/Lib.antt:1160, "file_metas_of (fm ∷ rest) = (fm.path , fm.length , fm.pieces_root) ∷ file_metas_of rest");
 -- root_shape then forces every row length zero: (specs/Lib.antt:483, "cond (eqb len zero) (not (some (get props k_pieces_root)))")
 -- reached per leaf via (specs/Lib.antt:496, "props_ok_node node = elim (props_of node) [ None ↦ false | Some p ↦ props_ok p ]")
 -- inside (specs/Lib.antt:507, "leaf_ok node = only_empty_row (get_rows node) && props_ok_node node")
@@ -7021,10 +7023,10 @@ acceptable-v1-arm-count-bridge info whole m mv ok dmv d2 xr hr =
 -- (proofs/Lib.antt:23, "mod-add-div") + (proofs/Lib.antt:23, "div-eq_of_lt") (imported lines; conclusions
 -- n % m + m * (n / m) ≡ n and n < m → n / m ≡ zero) -- without them n ≥ 1 vs n ≡ 0 is not a
 -- grind-visible clash. Dropped from every step list: get-lookup info k_piece_length (L34-STOP:
--- (proofs/Lib.antt:145, "pub get-lookup : (v : Value) (k : List ℕ) → get v k ≡ lookup (entries_of v) k")
+-- (proofs/Lib.antt:147, "pub get-lookup : (v : Value) (k : List ℕ) → get v k ≡ lookup (entries_of v) k")
 -- rewrites, supplies no value). tables_agree stays off-list: hybrid_ok's gate case-splits free and
 -- its alignment internals name nothing t1 needs. The walk names enter licensed by the L24
--- hand-chain note (proofs/Lib.antt:7267, "UNSATISFIABLE -- root_shape") -- each owns exactly one
+-- hand-chain note (proofs/Lib.antt:7269, "UNSATISFIABLE -- root_shape") -- each owns exactly one
 -- refutation step, quoted clause by clause above. L37r: dmv joins list -- refusal tm-dev-L37q "list the hypothesis that the call needs"; dmv : meta_version_of info ≡ Some mv own signature binder, move-out left it clause-hypothesis, absent list, no let above carries it.
 -- L37s design-pass A (v2-arm entry, first of A/B/C/D, cited NOBODY yet):
 -- consequence ok + contrary routes S1057-1083 dispatch into the v2 arm; every
@@ -7067,7 +7069,7 @@ acceptable-v1-arm-count-bridge-instance info whole m mv ok dmv d2 xr hr r i e =
 
 -- L37u design-pass C (R2 fold, third of A/B/C/D; cited NOBODY yet):
 -- conclusion np_files treefiles ps ≡ zero over treefiles = tree_files_of FUEL
--- info, family table's statement re-sliced exact: R2 (proofs/Lib.antt:6764,
+-- info, family table's statement re-sliced exact: R2 (proofs/Lib.antt:6766,
 -- "np_files rows ps ≡ zero") takes ONLY the membership-spec_length hypothesis,
 -- no ps-side hyp -- md/nb NOT needed (family-table entry corrected per ruling's
 -- "or re-sliced exact form"). Rows-zero payload supplied by B's proved
@@ -7184,13 +7186,13 @@ acceptable-v1-arm-count-t1-dispatch info whole m bs ps ok plc pc gb xr hr nb md 
 -- read answers through (specs/Lib.antt:921, "[ None ↦ zero") for an absent `pieces`, so the equation
 -- forces `ceil_total fs ps ≡ zero`; the same body last gate (specs/Lib.antt:945,
 -- "cond (eqb (total_of info fs) zero) false true") refuses a zero total, and the crate own
--- (proofs/Lib.antt:4258, "pub le-ceil_div : (a b : ℕ) → zero < b → a ≤ ceil_div a b * b") gives a
+-- (proofs/Lib.antt:4260, "pub le-ceil_div : (a b : ℕ) → zero < b → a ≤ ceil_div a b * b") gives a
 -- positive total a nonzero ceiling at a positive piece length. The `ltb zero ps ≡ true` binder is the
 -- price of truth, not decoration: (specs/Lib.antt:687, "ceil_div a b = cond (ltb b zero) zero
 -- ((a + b - 1) / b)") accepts a pieces-less dictionary at `ps = zero` with the count equation still
--- satisfied, and the row owes that bound anyway as the first conjunct (specs/Lib.antt:1272,
+-- satisfied, and the row owes that bound anyway as the first conjunct (specs/Lib.antt:1291,
 -- "((leb 1 m.piece_length && leb m.piece_length MAX_PIECE) ≡ true)"). The dispatch is carried as a
--- hypothesis in the file accepted shape, the `mv` tail (proofs/Lib.antt:7151,
+-- hypothesis in the file accepted shape, the `mv` tail (proofs/Lib.antt:7153,
 -- "meta_version_of info ≡ Some mv → eqb mv 2 ≡ false"), because this lemma is v1-arm-only by ruling:
 -- the `mv = 2` world belongs to the M2 twin, priced as the next lever, not bundled here.
 acceptable-v1-arm-count-pieces : (info whole : Value) (ps : ℕ) →
@@ -7248,7 +7250,7 @@ acceptable-v1-arm-count-v1-equation info whole m bs ps ok plc pc gb xr hr nb md 
   grind only (t2, t3, eqb-eq-true_iff)
 
 -- L24 (campaign item 2 NARROWED, controller ruling, `tm-dev-L24.log`): the thirteenth ask's last hop. The
--- `if_v1 m` ask's `Some bs` arm ends in one comparison (specs/Lib.antt:1211-1224,
+-- `if_v1 m` ask's `Some bs` arm ends in one comparison (specs/Lib.antt:1230-1243,
 -- "eqb ((length bs) / HASH_LEN) (ceil_total (meta_files m) m.piece_length)"), and L23's stable residue said
 -- nothing in the pool derives it. This declaration states JUST that arm's decision -- NOT the bridge that
 -- claims `if_v1 m ≡ true` (that needs the align_go/end_go stock that exists nowhere; ruled against) -- with
@@ -7273,15 +7275,15 @@ acceptable-v1-arm-count-v1-equation info whole m bs ps ok plc pc gb xr hr nb md 
 -- reason: zero-length rows cannot misalign a sum. `not (has_root (meta_files m))` is LOAD-BEARING --
 -- without it the aligned hybrid (two 20-byte files at `ps = 16384`, padding row, two hashes) satisfies
 -- every other antecedent and answers `eqb 2 1` `false`; it is one of `if_v1`'s own three guard conjuncts
--- (specs/Lib.antt:1213, "cond (some m.v1_pieces && not (has_root (meta_files m)) && opt_none m.v2_file_tree_root)") which the row's model already prints `true`. The other two guard facts are NOT
+-- (specs/Lib.antt:1232, "cond (some m.v1_pieces && not (has_root (meta_files m)) && opt_none m.v2_file_tree_root)") which the row's model already prints `true`. The other two guard facts are NOT
 -- taken: `some m.v1_pieces` is derivable from `gb`, `opt_none m.v2_file_tree_root` names no term in the
 -- conclusion. Nothing else is taken either: no contract blocks, no `known`, no `all_files` machinery, no
 -- align_go/end_go -- those stay the caller's, and the `v1_body` conjuncts `nilp fs ≡ false` and
 -- `total ≠ 0` are internal to `ok`. CAST LINK, probed before ruling the shape in: this crate's proofs
 -- contain NO row comparing `m.piece_length` against spec-side ℕ (grep of `u32`/`cast` outside comments:
 -- empty), so no in-lemma cast derivation has precedent; the nameable route it is -- the literal
--- `piece_length: ps as u32` (src/lib.rt:1581, "piece_length: ps as u32,") sits in the `let meta` binding and its frame is
--- `known.at-cast-meta`, which the row already cites (proofs/Lib.antt:7906, "together are what the free `m` was missing"), and `piece_length_of`'s cond (specs/Lib.antt:829,
+-- `piece_length: ps as u32` (src/lib.rt:1590, "piece_length: ps as u32,") sits in the `let meta` binding and its frame is
+-- `known.at-cast-meta`, which the row already cites (proofs/Lib.antt:9046, "together are what the free"), and `piece_length_of`'s cond (specs/Lib.antt:829,
 -- "cond (ltb zero ps && leb ps MAX_PIECE) (Some ps) None") with MAX_PIECE (specs/Lib.antt:123, "MAX_PIECE = 67108864") is
 -- far under 2^32, so `plc` and `pc` are readable there together. `ps` is a parameter so the row
 -- instantiates it at `known.in-Some-piece_length.field-0` and the conclusion keeps the arm's verbatim
@@ -7305,8 +7307,8 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (the MISSING-FACT fork). The elim walk over `info`'s keys needs the bounded family the row's own
   -- `:7318` list carries, mirrored -- same keys, same shape -- instantiated here at the lemma's own
   -- `info`/`whole`, since `known.args.*.now` has no meaning at variables. Row's `get-lookup` family:
-  -- (proofs/Lib.antt:8016-8018, "get-lookup known.args.info.now k_piece_length") and the L22 pair
-  -- (proofs/Lib.antt:8034, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
+  -- (proofs/Lib.antt:2476, "get-lookup known.args.info.now k_piece_length") and the L22 pair
+  -- (proofs/Lib.antt:7242, "get-Dict-view _ k_meta_version"). NOT carried in, per the ruling's mirror
   -- condition (L25; superseded for the `get-Dict` pair at these two keys by L27 at the list -- the bare
   -- claim stands: no `get-lookup` here names a term the row's list does not already carry an instance of -- in
   -- particular NO `get-lookup … k_length` / `… k_files` (absent from the row's list, though
@@ -7319,10 +7321,10 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- (specs/Lib.antt:421-422, "cond (some (get info k_length) && some (get info k_files)) None") is the
   -- gate `v1_files_of` answers through, and (specs/Lib.antt:423, "elim (get_nat info k_length)") is the
   -- `k_length` read -- file's precedent for THAT shape, same value type, is green: the row's own
-  -- `get-lookup … k_piece_length` (proofs/Lib.antt:8016, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
-  -- and (proofs/Lib.antt:1437, "get-lookup known.args.info.now k_length") is a green `let` at this key.
+  -- `get-lookup … k_piece_length` (proofs/Lib.antt:2476, "get-lookup known.args.info.now k_piece_length") opens a `get_nat` read (specs/Lib.antt:827, "piece_length_of info = elim (get_nat info k_piece_length)"),
+  -- and (proofs/Lib.antt:1439, "get-lookup known.args.info.now k_length") is a green `let` at this key.
   -- `k_files`: (specs/Lib.antt:428-429, "elim (get info k_files)") is the read, VList-valued, same shape
-  -- as the row's green (proofs/Lib.antt:1438, "get-lookup known.args.info.now k_files") -- direct `get`
+  -- as the row's green (proofs/Lib.antt:1440, "get-lookup known.args.info.now k_files") -- direct `get`
   -- pattern like the list's `k_file_tree`, so no `get-Dict` pair for these two: the pair already pinned
   -- at `k_meta_version` above lets `grind` choose `info ≡ Dict <rows>` once, and these instances join the
   -- new keys to the shared `entries_of info` class. Minimal pair; if the walk dies at `Value-list-view`
@@ -7330,7 +7332,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- L27 (controller ruling, one lever, this list only): the PAIR form at the two ungrounded keys --
   -- `get-Dict-view _ k_length`, `get-Dict-back _ k_length`, `get-Dict-view _ k_files`,
   -- `get-Dict-back _ k_files` -- each pair pinned at its literal key exactly as L22 pinned the green
-  -- pair at k_meta_version, (proofs/Lib.antt:8034, "get-Dict-view _ k_meta_version"). L22's greenness
+  -- pair at k_meta_version, (proofs/Lib.antt:7242, "get-Dict-view _ k_meta_version"). L22's greenness
   -- came from the PAIR (the view half was never tested alone; testing an untested half-form under a
   -- three-run-ungrounded model is how a second burn gets bought), and the pair forces the one shape
   -- choice `info ≡ Dict <rows>` that grounds the `v1_files_of` walk the goal's spine runs through
@@ -7353,20 +7355,20 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   -- ((length bs) % HASH_LEN) zero) ((length bs) / HASH_LEN) zero)") pin the equation outright --
   -- `n_hashes` is a function of the read gb pins, all three arms decided.
   -- s2 (ok, plc, gb, nb, md, hr): (specs/Lib.antt:944, "cond (eqb (n_hashes info) (ceil_total fs ps))")
-  -- forces the v1 branch's equation with fs := spec_files (Some fs) (specs/Lib.antt:1146, "spec_files
+  -- forces the v1 branch's equation with fs := spec_files (Some fs) (specs/Lib.antt:1165, "spec_files
   -- (Some fs) = fs"); the mv ≡ 2 branch is refuted, (specs/Lib.antt:1022, "cond (eqb n (np_files
   -- treefiles ps))") vs nb+md (n ≥ 1) and (specs/Lib.antt:483, "cond (eqb len zero) (not (some (get
   -- props k_pieces_root)))"); the chain never reads private/announce/url-list -- those reads live in
-  -- the contract block only (specs/Lib.antt:1155, "× private_of info ≡ m.private") -- so `k_private`, `k_announce`, `k_url_list`
+  -- the contract block only (specs/Lib.antt:1174, "× private_of info ≡ m.private") -- so `k_private`, `k_announce`, `k_url_list`
   -- enter NO step. Typed form of the sketch: (specs/Lib.antt:931, "abbrev pub ceil_total : List SpecFile
   -- → ℕ → ℕ") cannot take the Option the sketch wrote, so both s2/s3 state over `spec_files (files_of
   -- info …)`, the
   -- same-dispatch form of the ruling's own files_of-congruence clause list (specs/Lib.antt:914, "cond
   -- (eqb mv 2) (tree_files_of FUEL info) (v1_files_of info name)").
   -- s3 (xr, pc, hr + transfer instance): sum arm, (specs/Lib.antt:681, "sum_files fs = sum_go fs zero")
-  -- and (specs/Lib.antt:932, "ceil_total fs ps = ceil_div"), with pc; has_root arm vs hr, (specs/Lib.antt:1207,
+  -- and (specs/Lib.antt:932, "ceil_total fs ps = ceil_div"), with pc; has_root arm vs hr, (specs/Lib.antt:1226,
   -- "cond (some (spec_root f)) true"). FINAL composes s1, s2, s3; eqb congruence is pool.
-  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:9449, "Class: `usize_bits`
+  -- NOT cited: `v1_body-returns-then-n_hashes-ceil_div` -- (proofs/Lib.antt:4902, "Class: `usize_bits`
   -- non-computable (Ask 4)"), code-side record statement, its rounds notes follow it verbatim.
   let s1 : length bs / HASH_LEN ≡ n_hashes info =
     grind (gb, nb, md, n_hashes, get_bytes, some) in
@@ -7461,7 +7463,7 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
   grind (s1, s2, s3)
 
 -- THE ROW WAS ASKING FOR A FALSE THING, and the falsity was in `specs/`, not in this file. The conjunct is
--- `valid_meta`'s third (specs/Lib.antt:1274, "× (all_files (meta_files m) ≡ true)"), and until this round
+-- `valid_meta`'s third (specs/Lib.antt:1293, "× (all_files (meta_files m) ≡ true)"), and until this round
 -- `all_files` was a conjunctive fold over a `false` base: `all_files [] = false` with a step ending
 -- `&& all_files rest`, so `nil` answered `false` and every cons answered `false` with it. One level down
 -- `components_ok` had the same shape (`components_ok [] = false`, step ending `&& components_ok rest`), so no
@@ -7479,10 +7481,10 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
 -- (specs/Lib.antt:336, "made the function constantly false (a one-component path reduced to") and was repaired
 -- by splitting the fold from the emptiness test (specs/Lib.antt:330, "all_path_one [] = true") from the
 -- refusal (specs/Lib.antt:341, "v1_path_ok [] = false"). `all_components_ok` and `components_ok` are now those
--- two halves, and `all_files`'s base is the fold's base (specs/Lib.antt:1169, "all_components_ok [] = true" and
--- specs/Lib.antt:1194, "all_files [] = true"). What the `false` bases were standing in for is stated where the
+-- two halves, and `all_files`'s base is the fold's base (specs/Lib.antt:1188, "all_components_ok [] = true" and
+-- specs/Lib.antt:1213, "all_files [] = true"). What the `false` bases were standing in for is stated where the
 -- code states it, not in a fold's last line: the file list's non-emptiness is
--- (specs/Lib.antt:1273, "× (not (nilp m.files) ≡ true)") and a path's is (specs/Lib.antt:1180,
+-- (specs/Lib.antt:1292, "× (not (nilp m.files) ≡ true)") and a path's is (specs/Lib.antt:1199,
 -- "components_ok [] = false"). Neither name is read anywhere in `src/` -- `all_files` occurs only in
 -- `valid_meta`, `components_ok` only inside `all_files` -- which is why 96 generated vectors said nothing: the
 -- KAT compares code with code, and this pair is reachable only from the contract side. `tools/gen_vectors.py
@@ -7491,9 +7493,1150 @@ acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hr nb md =
 -- statements and the log are at `/tmp/opencode/ntx/pins/pines-before-fix.txt` and `/tmp/opencode/ntx/pins/`.
 
 
+pub root_of-none-of-zero : (props : Value) (len : ℕ) →
+    get_nat props k_length ≡ Some len →
+    props_ok props ≡ true →
+    eqb len zero ≡ true →
+    root_of props ≡ None
+unfolding props_ok root_shape root_of length_ok root_ok
+root_of-none-of-zero props len gnp po lz =
+  let rs : root_shape props ≡ true =
+    grind only (po, props_ok, props_only_two, length_ok, root_ok, root_shape) in
+  grind only (gnp, rs, lz, root_shape, root_of, get, get_nat, get_bytes, some, cond, eqb)
+
+pub root_of-len-of-pos : (props : Value) (len : ℕ) →
+    get_nat props k_length ≡ Some len →
+    props_ok props ≡ true →
+    ltb zero len ≡ true →
+    (h : List ℕ) → root_of props ≡ Some h → length h ≡ ROOT_LEN
+unfolding props_ok root_shape root_of length_ok root_ok
+root_of-len-of-pos props len gnp po plt h e =
+  let rs : root_shape props ≡ true =
+    grind only (po, props_ok, props_only_two, length_ok, root_ok, root_shape) in
+  grind only (gnp, rs, plt, e, root_shape, root_of, get, get_nat, get_bytes, some, cond, eqb, length)
+
+pub root_of-some-of-pos : (props : Value) (len : ℕ) →
+    get_nat props k_length ≡ Some len →
+    props_ok props ≡ true →
+    ltb zero len ≡ true →
+    (h : List ℕ) × root_of props ≡ Some h × length h ≡ ROOT_LEN
+unfolding props_ok root_shape root_of length_ok root_ok
+root_of-some-of-pos props len gnp po plt =
+  let rs : root_shape props ≡ true =
+    grind only (po, props_ok, props_only_two, length_ok, root_ok, root_shape) in
+  let ex : (h : List ℕ) × root_of props ≡ Some h =
+    let step1 : (o : Option ℕ) → (o ≡ get_nat props k_length) →
+        (h : List ℕ) × root_of props ≡ Some h =
+      elim
+        [ None ↦ λ e. absurd (grind only (gnp, e, get_nat, some))
+        | Some len' ↦ λ e.
+            let eqlen : len' ≡ len = grind only (gnp, e, get_nat, some) in
+            let step2 : (o : Option Value) → (o ≡ get props k_pieces_root) →
+                (h : List ℕ) × root_of props ≡ Some h =
+              elim
+                [ None ↦ λ e2. absurd (grind only (rs, e2, root_shape, get, get_nat, some, cond, eqb, gnp, plt))
+                | Some v ↦ λ e2.
+                    let third : (u : Value) → (u ≡ v) →
+                        (h : List ℕ) × root_of props ≡ Some h =
+                      elim
+                        [ Bytes bs ↦ λ e3.
+                            let hr : root_of props ≡ Some bs =
+                              grind only (gnp, rs, plt, e, e2, e3, eqlen, root_shape, root_of,
+                                get, get_nat, get_bytes, some, cond, eqb, length) in
+                            (bs, hr)
+                        | Int n ↦ λ e3. absurd (grind only (rs, e2, e3, root_shape, get, some, cond, eqb))
+                        | Dict kvs ↦ λ e3. absurd (grind only (rs, e2, e3, root_shape, get, some, cond, eqb))
+                        | VList cs ↦ λ e3. absurd (grind only (rs, e2, e3, root_shape, get, some, cond, eqb)) ] in
+                    third v refl ] in
+            step2 (get props k_pieces_root) refl ] in
+    step1 (get_nat props k_length) refl in
+  let h = ex.0 in
+  let hr = ex.1 in
+  let hl : length h ≡ ROOT_LEN = root_of-len-of-pos props len gnp po plt h hr in
+  (h, hr, hl)
+
+pub leaf-file-root-shape : (node : Value) (prefix : List (List ℕ)) (f : SpecFile) →
+    leaf_ok node ≡ true → leaf_file node prefix ≡ Some f →
+    (eqb (spec_length f) zero ≡ true → spec_root f ≡ None) ×
+    (ltb zero (spec_length f) ≡ true →
+       (h : List ℕ) × spec_root f ≡ Some h × length h ≡ ROOT_LEN)
+unfolding leaf_file props_of the spec_length spec_root
+leaf-file-root-shape node prefix f hok hlf =
+  let po : props_ok (the (props_of node)) ≡ true = leaf_ok-props_ok node hok in
+  let d1 = Option-decide (props_of node) in
+  elim d1
+    [ inl e ↦ grind only (hlf, e, hok, leaf_file, props_of, the)
+    | inr props ↦
+        let d2 = Option-decide (get_nat props.0 k_length) in
+        elim d2
+          [ inl e2 ↦ grind only (hlf, props.1, e2, hok, leaf_file, props_of, the)
+          | inr len ↦
+              let q : leaf_file node prefix ≡ Some (drop_empty (reverse prefix), len.0, root_of props.0) =
+                grind only (hlf, props.1, len.1, hok, leaf_file, props_of, get_nat, some) in
+              let fid : f ≡ (drop_empty (reverse prefix), len.0, root_of props.0) =
+                grind only (hlf, q) in
+              let slz : eqb (spec_length f) zero ≡ true → spec_root f ≡ None =
+                λ lz. grind only (fid, lz, spec_length, spec_root, root_of-none-of-zero, props.0,
+                  len.0, props.1, len.1, po, root_shape, get, get_nat, some, cond, eqb) in
+              let spl : ltb zero (spec_length f) ≡ true →
+                  (h : List ℕ) × spec_root f ≡ Some h × length h ≡ ROOT_LEN =
+                λ plt. grind only (fid, plt, spec_length, spec_root, root_of-some-of-pos, props.0,
+                  len.0, props.1, len.1, po, root_shape, get, get_nat, some, cond, eqb, length) in
+              (slz, spl) ] ]
+
+-- The walk joins two file lists with `++`; `files_have_roots` is the same kind of fold as
+-- `all_files`, so it needs its own append law before that join can be used in an induction.
+files-have-roots-app : (xs ys : List SpecFile) →
+    files_have_roots (xs ++ ys) ≡ files_have_roots xs && files_have_roots ys
+unfolding files_have_roots
+files-have-roots-app [] ys = grind
+files-have-roots-app (f ∷ xs) ys = grind (files-have-roots-app xs ys)
+
+-- One accepted leaf emits exactly one row. The root/length shape of that row is precisely the
+-- hypothesis consumed by `files-have-roots-of-shape`.
+leaf-file-have-roots : (node : Value) (prefix : List (List ℕ)) (f : SpecFile) →
+    leaf_ok node ≡ true → leaf_file node prefix ≡ Some f →
+    files_have_roots [ f ] ≡ true
+unfolding files_have_roots spec_length spec_root
+leaf-file-have-roots node prefix f hok hlf =
+  let shape : (eqb (spec_length f) zero ≡ true → spec_root f ≡ None)
+        × (ltb zero (spec_length f) ≡ true →
+             (h : List ℕ) × spec_root f ≡ Some h × length h ≡ ROOT_LEN) =
+    leaf-file-root-shape node prefix f hok hlf in
+  let dl = Bool-decide (ltb zero (spec_length f)) in
+  elim dl
+    [ inl plt ↦ grind only (plt, (shape.1 plt).0, (shape.1 plt).1, (shape.1 plt).2,
+        files_have_roots, spec_length, spec_root, some, cond, eqb, length, ltb)
+    | inr nlz ↦ grind only (nlz, shape.0 (grind only (nlz, spec_length, eqb, ltb, zero)),
+        files_have_roots, spec_length, spec_root, some, cond, ltb) ]
+
+-- At zero walk fuel only a leaf can be emitted. Validation at any fuel gives `leaf_ok` exactly
+-- when `has_empty_key` is true; a directory without that key emits nothing here.
+walk-child-zero-roots-le : (vf : ℕ) (v : Value) (prefix : List (List ℕ)) →
+    tree_child_ok vf v ≡ true →
+    files_have_roots (elim (walk_child_zero v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+unfolding walk_child_zero tree_child_ok child_ok_zero leaf_ok leaf_file has_empty_key files_have_roots
+walk-child-zero-roots-le vf v prefix ht =
+  let dh = Bool-decide (has_empty_key v) in
+  elim dh
+    [ inl eh ↦
+        let hok : leaf_ok v ≡ true =
+          grind only (ht, eh, tree_child_ok, child_ok_zero, has_empty_key) in
+        let d = Option-decide (leaf_file v prefix) in
+        elim d
+          [ inl e ↦ grind only (e, eh, walk_child_zero, leaf_file, files_have_roots, cond)
+          | inr p ↦ grind only (p.1, eh, hok, walk_child_zero, leaf_file, files_have_roots, cond,
+              leaf-file-have-roots v prefix p.0 hok) ]
+    | inr eh ↦ grind only (eh, walk_child_zero, has_empty_key, files_have_roots, cond) ]
+
+-- At zero fuel, `rows_go` joins a zero-fuel child walk with the tail. Both halves have the root
+-- invariant; `rows_go_join` appends them, and `files-have-roots-app` preserves the fold over `++`.
+rows-go-zero-roots-le : (vf : ℕ) (rows : List (List ℕ × Value)) (prefix : List (List ℕ)) →
+    every_row_ok vf rows ≡ true →
+    files_have_roots (elim (rows_go zero rows prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+unfolding rows_go rows_go_join files_have_roots
+rows-go-zero-roots-le vf [] prefix ht = refl
+rows-go-zero-roots-le vf ((k , v) ∷ rest) prefix ht =
+  let hc : tree_child_ok vf v ≡ true = every_row_ok-cons-head vf k v rest ht in
+  let hr : every_row_ok vf rest ≡ true = every_row_ok-cons-tail vf k v rest ht in
+  let d1 = Option-decide (walk_child_zero v (clean_key k ∷ prefix)) in
+  elim d1
+    [ inl e1 ↦ grind only (e1, rows_go, rows_go_join, files_have_roots)
+    | inr p ↦
+        let d2 = Option-decide (rows_go zero rest prefix) in
+        elim d2
+          [ inl e2 ↦ grind only (p.1, e2, rows_go, rows_go_join, files_have_roots)
+          | inr q ↦
+              let hh : files_have_roots p.0 ≡ true =
+                grind only (p.1, walk-child-zero-roots-le vf v (clean_key k ∷ prefix) hc,
+                  files_have_roots) in
+              let qt : files_have_roots q.0 ≡ true =
+                grind only (q.1, rows-go-zero-roots-le vf rest prefix hr, files_have_roots) in
+              grind only (p.1, q.1, hh, qt, files-have-roots-app p.0 q.0, rows_go, rows_go_join) ] ]
+
+-- At surviving fuel a leaf still emits one row. The dictionary arm needs the recursive `walk`/`rows_go`
+-- induction and is deliberately not claimed here.
+walk-child-suc-leaf-roots : (wf vf : ℕ) (v : Value) (prefix : List (List ℕ)) →
+    tree_child_ok (suc vf) v ≡ true → has_empty_key v ≡ true →
+    files_have_roots (elim (walk_child (suc wf) v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+unfolding walk_child tree_child_ok has_empty_key leaf_ok files_have_roots
+walk-child-suc-leaf-roots wf vf v prefix ht eh =
+  let hok : leaf_ok v ≡ true = grind only (ht, eh, tree_child_ok, has_empty_key) in
+  let d = Option-decide (leaf_file v prefix) in
+  elim d
+    [ inl e ↦ grind only (e, eh, walk_child, leaf_file, files_have_roots, cond)
+    | inr p ↦ grind only (p.1, eh, hok, walk_child, leaf_file, files_have_roots, cond,
+        leaf-file-have-roots v prefix p.0 hok) ]
+
+-- The walk and its validation may spend fuel at different rates. This is the root-fold twin of the
+-- proved `all_files` two-fuel family: the same fuel inequality and the same strict recursive calls,
+-- but no sum accumulator and no path invariant are needed for roots.
+mutual
+ unfolding walk rows_go walk_child walk_child_zero rows_go_join tree_child_ok child_ok_zero dir_ok
+   every_child_ok every_row_ok has_empty_key is_dict leaf_ok leaf_file files_have_roots
+ walk-child-roots-le : (wf vf : ℕ) (v : Value) (prefix : List (List ℕ)) →
+     wf ≤ vf → tree_child_ok vf v ≡ true →
+     files_have_roots (elim (walk_child wf v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+ walk-child-roots-le zero vf v prefix hle ht =
+   grind only (hle, ht, walk_child, walk_child_zero, tree_child_ok, child_ok_zero,
+     walk-child-zero-roots-le vf v prefix)
+ walk-child-roots-le (suc wf) zero v prefix hle ht =
+   grind only (hle, ht, walk_child, walk_child_zero, tree_child_ok, child_ok_zero, dir_ok,
+     has_empty_key, is_dict, leaf_ok, leaf_file, files_have_roots, cond)
+ walk-child-roots-le (suc wf) (suc vf) v prefix hle ht =
+   let dh = Bool-decide (has_empty_key v) in
+   elim dh
+     [ inl eh ↦ walk-child-suc-leaf-roots wf vf v prefix ht eh
+     | inr eh ↦
+         let di = Bool-decide (is_dict v) in
+         elim di
+           [ inl e ↦
+               let ht' : elim (Some v) [ None ↦ true | Some w ↦ is_dict w && dir_ok vf w ] ≡ true =
+                 grind only (ht, eh, e, tree_child_ok, dir_ok, is_dict) in
+               grind only (hle, eh, e, walk_child, walk, has_empty_key, is_dict, tree_child_ok,
+                 dir_ok, files_have_roots, cond,
+                 walk-roots-le wf vf (Some v) prefix (omega hle) ht')
+           | inr e ↦ grind only (eh, e, walk_child, has_empty_key, is_dict, files_have_roots, cond) ] ]
+
+ walk-roots-le : (wf vf : ℕ) (v : Option Value) (prefix : List (List ℕ)) →
+     wf ≤ vf →
+     elim v [ None ↦ true | Some w ↦ is_dict w && dir_ok vf w ] ≡ true →
+     files_have_roots (elim (walk wf v prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+ walk-roots-le zero vf v prefix hle ht =
+   grind only (walk, files_have_roots)
+ walk-roots-le (suc wf) zero v prefix hle ht =
+   grind only (hle, walk, dir_ok, files_have_roots)
+ walk-roots-le (suc wf) (suc vf) v prefix hle ht =
+   let dv = Option-decide v in
+   elim dv
+     [ inl e ↦ grind only (e, walk, files_have_roots)
+     | inr p ↦
+         let di = Bool-decide (is_dict p.0) in
+         elim di
+           [ inl e ↦
+               let wq : walk (suc wf) v prefix ≡ rows_go wf (get_rows p.0) prefix =
+                 grind only (p.1, e, walk, is_dict) in
+               let ht' : elim (Some p.0) [ None ↦ true | Some w ↦ is_dict w && dir_ok (suc vf) w ] ≡ true =
+                 grind only (p.1, ht, e) in
+               let ec : every_child_ok vf (get_rows p.0) ≡ true =
+                 grind only (ht', dir_ok) in
+               let hr : every_row_ok vf (get_rows p.0) ≡ true =
+                 every_child_ok-then-every_row_ok vf (get_rows p.0) ec in
+               grind only (wq, p.1, e, ht, hle, walk, rows_go, rows_go_join, dir_ok, every_child_ok,
+                 every_row_ok, is_dict, files_have_roots, cond,
+                 rows-go-roots-le wf vf (get_rows p.0) prefix (omega hle) hr)
+           | inr e ↦ grind only (p.1, e, walk, is_dict, files_have_roots) ] ]
+
+ rows-go-roots-le : (wf vf : ℕ) (rows : List (List ℕ × Value)) (prefix : List (List ℕ)) →
+     wf ≤ vf → every_row_ok vf rows ≡ true →
+     files_have_roots (elim (rows_go wf rows prefix) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+ rows-go-roots-le zero vf [] prefix hle ht = refl
+ rows-go-roots-le zero vf ((k , v) ∷ rest) prefix hle ht =
+   let hc : tree_child_ok vf v ≡ true = every_row_ok-cons-head vf k v rest ht in
+   let hr : every_row_ok vf rest ≡ true = every_row_ok-cons-tail vf k v rest ht in
+   let d1 = Option-decide (walk_child_zero v (clean_key k ∷ prefix)) in
+   elim d1
+     [ inl e1 ↦ grind only (e1, rows_go, rows_go_join, files_have_roots)
+     | inr p ↦
+         let d2 = Option-decide (rows_go zero rest prefix) in
+         elim d2
+           [ inl e2 ↦ grind only (p.1, e2, rows_go, rows_go_join, files_have_roots)
+           | inr q ↦
+               let hh : files_have_roots p.0 ≡ true =
+                 grind only (p.1, walk-child-zero-roots-le vf v (clean_key k ∷ prefix) hc,
+                   files_have_roots) in
+               let qt : files_have_roots q.0 ≡ true =
+                 grind only (q.1, rows-go-roots-le zero vf rest prefix (omega hle) hr,
+                   files_have_roots) in
+               grind only (p.1, q.1, hh, qt, files-have-roots-app p.0 q.0, rows_go, rows_go_join) ] ]
+ rows-go-roots-le (suc wf) vf [] prefix hle ht = refl
+ rows-go-roots-le (suc wf) vf ((k , v) ∷ rest) prefix hle ht =
+   let hc : tree_child_ok vf v ≡ true = every_row_ok-cons-head vf k v rest ht in
+   let hr : every_row_ok vf rest ≡ true = every_row_ok-cons-tail vf k v rest ht in
+   let d1 = Option-decide (walk_child wf v (clean_key k ∷ prefix)) in
+   elim d1
+     [ inl e1 ↦ grind only (e1, rows_go, rows_go_join, files_have_roots)
+     | inr p ↦
+         let d2 = Option-decide (rows_go (suc wf) rest prefix) in
+         elim d2
+           [ inl e2 ↦ grind only (p.1, e2, rows_go, rows_go_join, files_have_roots)
+           | inr q ↦
+               let hh : files_have_roots p.0 ≡ true =
+                 grind only (p.1, walk-child-roots-le wf vf v (clean_key k ∷ prefix)
+                   (omega hle) hc, files_have_roots) in
+               let qt : files_have_roots q.0 ≡ true =
+                 grind only (q.1, rows-go-roots-le (suc wf) vf rest prefix hle hr,
+                   files_have_roots) in
+               grind only (p.1, q.1, hh, qt, files-have-roots-app p.0 q.0, rows_go, rows_go_join) ] ]
+
+-- The tree's emitted table has the root invariant whenever its own validation accepts it.
+-- Keep the fuel as `suc f`: this is the same shape as `tree-ok-root-all_files`, without
+-- asking the kernel to convert the closed `FUEL - 1` expression in this declaration.
+tree-files-roots-suc : (f : ℕ) (info : Value) →
+    tree_ok (suc f) info ≡ true →
+    files_have_roots (elim (tree_files_of (suc f) info) [ None ↦ [] | Some fs ↦ fs ]) ≡ true
+tree-files-roots-suc f info ok =
+  let d = Option-decide (get info k_file_tree) in
+  elim d
+    [ inl e ↦ grind (ok, e, tree_ok, tree_files_of, the)
+    | inr p ↦
+        let hs : elim (tree_files_of (suc f) info) [ None ↦ [] | Some fs ↦ fs ]
+            ≡ elim (rows_go f (get_rows p.0) []) [ None ↦ [] | Some fs ↦ fs ] =
+          tree-ok-root-files_eq f info p.0 ok p.1 in
+        let ec : every_child_ok f (get_rows p.0) ≡ true =
+          tree-ok-root-every_child_ok f info p.0 ok p.1 in
+        let hr : every_row_ok f (get_rows p.0) ≡ true =
+          every_child_ok-then-every_row_ok f (get_rows p.0) ec in
+        let roots : files_have_roots (elim (rows_go f (get_rows p.0) [])
+            [ None ↦ [] | Some fs ↦ fs ]) ≡ true =
+          rows-go-roots-le f f (get_rows p.0) [] (omega) hr in
+        ap files_have_roots hs ∙ roots ]
+
+-- The two option eliminations are definitionally the same list.
+files-have-roots-spec-files : (o : Option (List SpecFile)) →
+    files_have_roots (elim o [ None ↦ [] | Some fs ↦ fs ]) ≡ true →
+    files_have_roots (spec_files o) ≡ true
+unfolding spec_files
+files-have-roots-spec-files None h = h
+files-have-roots-spec-files (Some fs) h = h
+
+-- At the crate's closed fuel, split once so the kernel sees `suc (FUEL - 1)` rather than
+-- reducing the predecessor inside the recursive lemma call.
+tree-files-roots : (info : Value) → tree_ok FUEL info ≡ true →
+    files_have_roots (spec_files (tree_files_of FUEL info)) ≡ true
+tree-files-roots info ok =
+  let h : files_have_roots (elim (tree_files_of FUEL info)
+        [ None ↦ [] | Some fs ↦ fs ]) ≡ true =
+    tree-files-roots-suc (FUEL - 1) info ok in
+  files-have-roots-spec-files (tree_files_of FUEL info) h
+
+-- Transfer the accepted tree's root invariant through the file comparison to the struct's rows.
+pub if_v2-files-have-roots-v2 : (info whole : Value) (m : TorrentMeta) (mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    files_have_roots (meta_files m) ≡ true
+unfolding meta_files
+if_v2-files-have-roots-v2 info whole m mv ok dmv d2 xr =
+  let redef : files_of info (name_or info) ≡ tree_files_of FUEL info =
+    grind (dmv, d2, files_of, meta_version_of, cond) in
+  let xr' : files_meta_eqb (spec_files (tree_files_of FUEL info)) m.files ≡ true =
+    grind (xr, redef) in
+  let rowseq : spec_files (tree_files_of FUEL info) ≡ file_metas_of m.files =
+    files_meta_eqb-of-eqb (spec_files (tree_files_of FUEL info)) m.files xr' in
+  let d = Option-decide (tree_files_of FUEL info) in
+  elim d
+    [ inl e ↦
+        let nil : file_metas_of m.files ≡ [] =
+          grind (rowseq, e, spec_files) in
+        grind (nil, files_have_roots)
+    | inr p ↦
+        let ok' : tree_ok FUEL info ≡ true =
+          grind (ok, d2, p.1, acceptable, is_dict, meta_version_of, name_of, piece_length_of,
+            v2_body, tree_files_of, some, nilp, cond) in
+        let roots : files_have_roots (spec_files (tree_files_of FUEL info)) ≡ true =
+          tree-files-roots info ok' in
+        ap files_have_roots (sym rowseq) ∙ roots ]
+
+-- ---- v2-arm lemma family for `if_v2 m ≡ true` (controller ruling 2026-12-31) ----
+-- Smallest first, each proved standalone over plain variables before citing into the closer.
+-- Model falsified: the printed `if_v2 m = false` is grind's fallback, not a real counterexample --
+-- `m.files` is pinned by `xfer` + `all_files-of-acceptable-table`, not free.
+
+-- L1: `v2_piece_len m.piece_length ≡ true` for an accepted v2 torrent.
+-- From `acceptable` with `eqb mv 2 ≡ true`: the gate `cond (cond (eqb mv 2) (v2_piece_len ps) true)`
+-- forces `v2_piece_len ps ≡ true`, and `m.piece_length ≡ ps` via the cast field equation.
+pub if_v2-v2-piece-len : (info whole : Value) (m : TorrentMeta) (ps mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    piece_length_of info ≡ Some ps →
+    m.piece_length ≡ ps →
+    v2_piece_len m.piece_length ≡ true
+unfolding acceptable piece_length_of meta_version_of v2_piece_len pow2
+if_v2-v2-piece-len info whole m ps mv ok dmv d2 plc pc =
+  grind only (ok, dmv, d2, plc, pc, acceptable, piece_length_of, meta_version_of,
+    v2_piece_len, pow2, cond, eqb-eq-true_iff)
+
+-- L2: `hybrid_count m ≡ true` when `m.v1_pieces` is `None` (pure v2, no `pieces` key).
+-- `hybrid_count` = `cond (some m.v1_pieces && has_root ...) (...) true`; `some None` = `false`.
+pub if_v2-hybrid-count-none : (m : TorrentMeta) → m.v1_pieces ≡ None → hybrid_count m ≡ true
+unfolding hybrid_count some
+if_v2-hybrid-count-none m h = grind only (h, hybrid_count, some, cond)
+
+-- L3: `root_is_single fs None ≡ true` -- the `opt_none` clause answers `true` outright.
+pub if_v2-root-is-single-none : (fs : List SpecFile) → root_is_single fs None ≡ true
+unfolding root_is_single opt_none
+if_v2-root-is-single-none fs = refl
+
+-- L4: `files_have_roots fs ≡ true` for a table whose every row has zero length and absent root.
+-- `files_have_roots` on a zero-length row takes the `cond (some (spec_root f)) false ...` arm;
+-- `some None` = `false`, so it continues to the rest. By induction over the list.
+-- The root-absence is needed: a zero-length file WITH a root answers `false`.
+pub if_v2-files-have-roots-zero : (fs : List SpecFile) →
+    ((r : SpecFile) (i : ℕ) → get_elem? fs i ≡ Some r → spec_length r ≡ zero) →
+    ((r : SpecFile) (i : ℕ) → get_elem? fs i ≡ Some r → spec_root r ≡ None) →
+    files_have_roots fs ≡ true
+unfolding files_have_roots
+if_v2-files-have-roots-zero [] hyp hyp_root = refl
+if_v2-files-have-roots-zero (f ∷ rest) hyp hyp_root =
+  let h0 : get_elem? (f ∷ rest) zero ≡ Some f = refl in
+  let lz : spec_length f ≡ zero = hyp f zero h0 in
+  let rn : spec_root f ≡ None = hyp_root f zero h0 in
+  let hr : files_have_roots rest ≡ true =
+    if_v2-files-have-roots-zero rest
+      (λ r i e. hyp r (suc i) (grind (e)))
+      (λ r i e. hyp_root r (suc i) (grind (e))) in
+  grind only (lz, rn, hr, files_have_roots, spec_length, spec_root, some, cond, ltb)
+
+pub files-have-roots-of-shape : (fs : List SpecFile) →
+    ((r : SpecFile) (i : ℕ) → get_elem? fs i ≡ Some r →
+      (eqb (spec_length r) zero ≡ true → spec_root r ≡ None)
+      × (ltb zero (spec_length r) ≡ true →
+           (h : List ℕ) × spec_root r ≡ Some h × length h ≡ ROOT_LEN))
+    → files_have_roots fs ≡ true
+unfolding files_have_roots spec_length spec_root
+files-have-roots-of-shape [] hyp = refl
+files-have-roots-of-shape (f ∷ rest) hyp =
+  let h0 : get_elem? (f ∷ rest) zero ≡ Some f = refl in
+  let sh : (eqb (spec_length f) zero ≡ true → spec_root f ≡ None)
+        × (ltb zero (spec_length f) ≡ true →
+             (h : List ℕ) × spec_root f ≡ Some h × length h ≡ ROOT_LEN) =
+    hyp f zero h0 in
+  let ih : files_have_roots rest ≡ true =
+    files-have-roots-of-shape rest (λ r i e. hyp r (suc i) (grind (e))) in
+  let dl = Bool-decide (ltb zero (spec_length f)) in
+  elim dl
+    [ inl plt ↦ grind only (plt, (sh.1 plt).0, (sh.1 plt).1, (sh.1 plt).2, ih,
+        files_have_roots, spec_length, spec_root, some, cond, eqb, length, ltb)
+    | inr nlz ↦ grind only (nlz, sh.0 (grind only (nlz, spec_length, eqb, ltb, zero)), ih,
+        files_have_roots, spec_length, spec_root, some, cond, ltb) ]
+
+-- L5: per-row facts on `meta_files m` for an accepted v2 torrent with `not (has_root (meta_files m))`.
+-- Reuses the existing proved bridge declarations; no new walk induction needed.
+-- From `acceptable-v1-arm-count-bridge` we get zero-length for tree rows, and
+-- `acceptable-v1-arm-count-metas-root-none` gives root-none for m.files rows.
+-- The `files_meta_eqb-of-eqb` transfer connects them.
+pub if_v2-metafiles-zero : (info whole : Value) (m : TorrentMeta) (mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    not (has_root (meta_files m)) ≡ true →
+    ((r : SpecFile) (i : ℕ) → get_elem? (meta_files m) i ≡ Some r → spec_length r ≡ zero) ×
+    ((r : SpecFile) (i : ℕ) → get_elem? (meta_files m) i ≡ Some r → spec_root r ≡ None)
+unfolding meta_files
+if_v2-metafiles-zero info whole m mv ok dmv d2 xr hr =
+  -- The bridge gives zero-length for tree rows and root-none for m.files rows.
+  -- We need both for meta_files m = file_metas_of m.files.
+  -- The root-none half comes directly from acceptable-v1-arm-count-metas-root-none on m.files.
+  -- The zero-length half comes from the bridge on tree rows, transferred via files_meta_eqb-of-eqb.
+  let redef : files_of info (name_or info) ≡ tree_files_of FUEL info =
+    grind only (dmv, d2, files_of, meta_version_of, cond) in
+  let xr' : files_meta_eqb (spec_files (tree_files_of FUEL info)) m.files ≡ true =
+    grind only (xr, redef) in
+  let rowseq : spec_files (tree_files_of FUEL info) ≡ file_metas_of m.files =
+    files_meta_eqb-of-eqb (spec_files (tree_files_of FUEL info)) m.files xr' in
+  let tree_zero : (r : SpecFile) (i : ℕ) →
+      get_elem? (elim (tree_files_of FUEL info) [ None ↦ [] | Some fs ↦ fs ]) i ≡ Some r →
+      spec_length r ≡ zero =
+    acceptable-v1-arm-count-bridge info whole m mv ok dmv d2 xr hr in
+  let hr' : not (has_root (file_metas_of m.files)) ≡ true =
+    grind only (hr, meta_files) in
+  let root_none : (r : SpecFile) (i : ℕ) →
+      get_elem? (file_metas_of m.files) i ≡ Some r → spec_root r ≡ None =
+    λ r i. acceptable-v1-arm-count-metas-root-none m.files r i hr' in
+  let d = Option-decide (tree_files_of FUEL info) in
+  elim d
+    [ inl e0 ↦
+        -- tree_files_of = None, so the tree table is []. Then file_metas_of m.files = [] by rowseq.
+        -- meta_files m = [] and both hypotheses are vacuous.
+        let nil : file_metas_of m.files ≡ [] =
+          grind only (rowseq, e0, spec_files) in
+        (λ r i e. grind only (e, nil, get_elem?), λ r i e. grind only (e, nil, get_elem?))
+    | inr p ↦
+        -- tree_files_of = Some fs. Then spec_files (Some fs) = fs.
+        -- rowseq : fs ≡ file_metas_of m.files
+        -- tree_zero is over `elim (Some fs) [...]` = fs.
+        -- So tree_zero gives zero-length for rows of fs, and rowseq transfers to file_metas_of m.files.
+        let zero' : (r : SpecFile) (i : ℕ) →
+            get_elem? (file_metas_of m.files) i ≡ Some r → spec_length r ≡ zero =
+          λ r i e. tree_zero r i (grind only (e, rowseq, get_elem?)) in
+        (zero', root_none) ]
+
+-- L6: combine L1-L5 into standalone `if_v2 m ≡ true` for an accepted v2 torrent.
+-- Cases: pure v2 (v1_pieces = None, v2_file_tree_root = None) → guard fires, then-branch via L1-L5.
+-- Hybrid (has_root = true) → guard fires via has_root, then-branch needs general files_have_roots.
+-- For this round, handle the pure-v2 case (the model's case): v1_pieces = None, v2_file_tree_root = None,
+-- not (has_root (meta_files m)) = true.
+pub if_v2-of-acceptable-pure-v2 : (info whole : Value) (m : TorrentMeta) (ps mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    piece_length_of info ≡ Some ps →
+    m.piece_length ≡ ps →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    m.v1_pieces ≡ None →
+    m.v2_file_tree_root ≡ None →
+    not (has_root (meta_files m)) ≡ true →
+    if_v2 m ≡ true
+unfolding if_v2 meta_files
+if_v2-of-acceptable-pure-v2 info whole m ps mv ok dmv d2 plc pc xr hv1 hv2 hr =
+  let pl : v2_piece_len m.piece_length ≡ true =
+    if_v2-v2-piece-len info whole m ps mv ok dmv d2 plc pc in
+  let hc : hybrid_count m ≡ true =
+    if_v2-hybrid-count-none m hv1 in
+  let ris : root_is_single (meta_files m) m.v2_file_tree_root ≡ true =
+    grind only (hv2, if_v2-root-is-single-none (meta_files m)) in
+  let fh : files_have_roots (meta_files m) ≡ true =
+    let z : ((r : SpecFile) (i : ℕ) → get_elem? (meta_files m) i ≡ Some r → spec_length r ≡ zero) ×
+            ((r : SpecFile) (i : ℕ) → get_elem? (meta_files m) i ≡ Some r → spec_root r ≡ None) =
+      if_v2-metafiles-zero info whole m mv ok dmv d2 xr hr in
+    if_v2-files-have-roots-zero (meta_files m) z.0 z.1 in
+  grind only (pl, hc, ris, fh, hv1, hv2, hr, if_v2, some, has_root, opt_none, cond, not,
+    meta_files, files_have_roots, root_is_single, hybrid_count)
+
+-- Pure v2 with the general tree root invariant. The absent v1 hash list and aggregate root
+-- make the dispatch guard true; no rootless-row hypothesis is needed anymore.
+pub if_v2-of-acceptable-pure-v2-roots : (info whole : Value) (m : TorrentMeta) (ps mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    piece_length_of info ≡ Some ps →
+    m.piece_length ≡ ps →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    m.v1_pieces ≡ None →
+    m.v2_file_tree_root ≡ None →
+    if_v2 m ≡ true
+unfolding if_v2 meta_files
+if_v2-of-acceptable-pure-v2-roots info whole m ps mv ok dmv d2 plc pc xr hv1 hv2 =
+  let pl : v2_piece_len m.piece_length ≡ true =
+    if_v2-v2-piece-len info whole m ps mv ok dmv d2 plc pc in
+  let hc : hybrid_count m ≡ true = if_v2-hybrid-count-none m hv1 in
+  let ris : root_is_single (meta_files m) m.v2_file_tree_root ≡ true =
+    grind only (hv2, if_v2-root-is-single-none (meta_files m)) in
+  let fh : files_have_roots (meta_files m) ≡ true =
+    if_v2-files-have-roots-v2 info whole m mv ok dmv d2 xr in
+  grind only (pl, hc, ris, fh, hv1, hv2, if_v2, some, has_root, opt_none, cond, not,
+    meta_files, files_have_roots, root_is_single, hybrid_count)
+
+-- ---- Review Stage A: v1 arm — guard false, if_v2 = true trivially ----
+-- Generic lemmas first, each standalone. `v1_files_of` returns Option; grind cannot case-split it,
+-- so each lemma does its own Option-decide / elim and never unfolds the whole table in one grind.
+
+-- Step 1: a v1_entry that yields Some f has spec_root f = None (v1_entry builds (path, len, None)).
+pub v1-entry-then-root-none : (fe : Value) (f : SpecFile) →
+    v1_entry fe ≡ Some f → spec_root f ≡ None
+unfolding v1_entry spec_root get get_nat lookup entries_of nonneg nat_of
+v1-entry-then-root-none fe f he =
+  let step : (o : Option ℕ) → (o ≡ get_nat fe k_length) → spec_root f ≡ None =
+    elim
+      [ None ↦ λ e. grind (he, e, v1_entry)
+      | Some len ↦ λ e.
+          let inner : (o : Option Value) → (o ≡ get fe k_path) → spec_root f ≡ None =
+            elim
+              [ None ↦ λ e2. grind (he, e, e2, v1_entry)
+              | Some w ↦ λ e2.
+                  let third : (u : Value) → (u ≡ w) → spec_root f ≡ None =
+                    elim
+                      [ Bytes bs ↦ λ e3. grind (he, e, e2, e3, v1_entry)
+                      | Int n ↦ λ e3. grind (he, e, e2, e3, v1_entry)
+                      | Dict kvs ↦ λ e3. grind (he, e, e2, e3, v1_entry)
+                      | VList cs ↦ λ e3.
+                          let d = Bool-decide (v1_path_ok (Value-list-view cs)) in
+                          elim d
+                            [ inl po ↦ grind (he, e, e2, e3, po, v1_entry, spec_root)
+                            | inr fl ↦ grind (he, e, e2, e3, fl, v1_entry) ] ]
+                  in third w refl ]
+          in inner (get fe k_path) refl ]
+  in step (get_nat fe k_length) refl
+
+-- Step 2: a list produced by v1_entries has has_root = false.
+-- Induction over xs; each cons does Option-decide on v1_entry x and on v1_entries rest.
+pub v1-entries-has-root-false : (xs : List Value) →
+    has_root (elim (v1_entries xs) [ None ↦ [] | Some fs ↦ fs ]) ≡ false
+unfolding v1_entries has_root spec_root
+v1-entries-has-root-false [] = refl
+v1-entries-has-root-false (x ∷ rest) =
+  let dhead = Option-decide (v1_entry x) in
+  elim dhead
+    [ inl hnone ↦ grind (hnone, v1_entries, has_root)
+    | inr (fe, hsome) ↦
+        let dtail = Option-decide (v1_entries rest) in
+        elim dtail
+          [ inl tnone ↦ grind (hsome, tnone, v1_entries, has_root)
+          | inr (gs, htail) ↦
+              let ihr : has_root (elim (v1_entries rest) [ None ↦ [] | Some fs ↦ fs ]) ≡ false =
+                v1-entries-has-root-false rest in
+              let hroot : spec_root fe ≡ None = v1-entry-then-root-none x fe hsome in
+              grind (hsome, htail, ihr, hroot, v1_entries, has_root, spec_root) ] ]
+
+-- Helper: has_root of a list whose head has root None reduces to has_root of tail.
+pub has-root-cons-none : (f : SpecFile) (rest : List SpecFile) → spec_root f ≡ None →
+    has_root (f ∷ rest) ≡ has_root rest
+unfolding has_root spec_root
+has-root-cons-none f rest h = grind (h)
+
+-- Step 3: has_root of spec_files (v1_files_of info name) = false.
+-- Explicit nested case splits matching v1_files_of's definition structure.
+pub v1-files-rootless : (info : Value) (name : List ℕ) →
+    has_root (spec_files (v1_files_of info name)) ≡ false
+unfolding v1_files_of spec_files has_root spec_root v1_entries
+v1-files-rootless info name =
+  let d = Option-decide (v1_files_of info name) in
+  elim d
+    [ inl e ↦ grind (e, v1_files_of, spec_files, has_root)
+    | inr p ↦
+        let fs = p.0 in
+        let e = p.1 in
+        let dl = Bool-decide (some (get info k_length)) in
+        elim dl
+          [ inl el ↦
+              let df = Bool-decide (some (get info k_files)) in
+              elim df
+                [ inl ef ↦ grind (e, el, ef, v1_files_of)
+                | inr _ ↦
+                    let dn = Option-decide (get_nat info k_length) in
+                    elim dn
+                      [ inl en ↦ grind (e, el, en, v1_files_of)
+                      | inr _ ↦
+                          let dc = Bool-decide (v1_component_ok name) in
+                          elim dc
+                            [ inl ec ↦ grind (e, el, ec, v1_files_of, spec_files, has_root, spec_root)
+                            | inr fc ↦ grind (e, el, fc, v1_files_of) ] ] ]
+          | inr fl ↦
+              let df2 = Bool-decide (some (get info k_files)) in
+              elim df2
+                [ inl ef2 ↦
+                    let dk = Option-decide (get info k_files) in
+                    elim dk
+                      [ inl ek ↦ grind (e, fl, ef2, ek, v1_files_of)
+                      | inr pk ↦
+                          let step : (u : Value) → (u ≡ pk.0) →
+                              has_root (spec_files (v1_files_of info name)) ≡ false =
+                            elim
+                              [ Bytes bs ↦ λ e3. grind (e, fl, ef2, pk.1, e3, v1_files_of)
+                              | Int n ↦ λ e3. grind (e, fl, ef2, pk.1, e3, v1_files_of)
+                              | Dict kvs ↦ λ e3. grind (e, fl, ef2, pk.1, e3, v1_files_of)
+                              | VList xs ↦ λ e3.
+                                  let ihr : has_root (elim (v1_entries (Value-list-view xs)) [ None ↦ [] | Some fs ↦ fs ]) ≡ false =
+                                    v1-entries-has-root-false (Value-list-view xs) in
+                                  grind (e, fl, ef2, pk.1, e3, ihr, v1_files_of, v1_entries, spec_files, has_root) ]
+                          in step pk.0 refl ]
+                | inr ff ↦ grind (e, fl, ff, v1_files_of) ] ] ]
+
+pub if_v2-v1-files-rootless : (info whole : Value) (m : TorrentMeta) (mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv → eqb mv 2 ≡ false →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    has_root (meta_files m) ≡ false
+unfolding files_of v1_files_of meta_files file_metas_of
+if_v2-v1-files-rootless info whole m mv ok dmv d2 xr =
+  let rowseq : spec_files (files_of info (name_or info)) ≡ file_metas_of m.files =
+    files_meta_eqb-of-eqb (spec_files (files_of info (name_or info))) m.files xr in
+  -- On v1 arm: files_of = v1_files_of (since eqb mv 2 ≡ false)
+  let redef : files_of info (name_or info) ≡ v1_files_of info (name_or info) =
+    grind only (dmv, d2, files_of, meta_version_of, cond) in
+  let rowseq' : spec_files (v1_files_of info (name_or info)) ≡ file_metas_of m.files =
+    grind only (rowseq, redef) in
+  -- Transfer has_root across the list equality, then use the generic v1 table fact.
+  let hspec : has_root (spec_files (v1_files_of info (name_or info))) ≡ false =
+    v1-files-rootless info (name_or info) in
+  let hmeta : has_root (file_metas_of m.files) ≡ false = grind (rowseq', hspec) in
+  grind (hmeta, meta_files)
+
+pub if_v2-of-v1-arm : (info whole : Value) (m : TorrentMeta) (ps : ℕ) →
+    acceptable info whole ≡ true →
+    piece_length_of info ≡ Some ps →
+    ltb zero ps ≡ true →
+    m.piece_length ≡ ps →
+    (mv : ℕ) → meta_version_of info ≡ Some mv → eqb mv 2 ≡ false →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    m.v2_file_tree_root ≡ v2_root_of info →
+    pieces_field info ≡ m.v1_pieces →
+    if_v2 m ≡ true
+unfolding if_v2 meta_files v2_root_of meta_version_of files_of pieces_field
+if_v2-of-v1-arm info whole m ps ok plc ps1 pc mv dmv d2 xr vr pf =
+  -- pieces presence from acceptable-v1-arm-count-pieces (already proved)
+  let pieces : some (get_bytes info k_pieces) ≡ true =
+    acceptable-v1-arm-count-pieces info whole ps ok plc ps1 mv dmv d2 in
+  -- v2_root_of = None on v1 arm (eqb mv 2 ≡ false)
+  let v2root : v2_root_of info ≡ None =
+    grind only (dmv, d2, v2_root_of, meta_version_of, cond) in
+  let hv2 : m.v2_file_tree_root ≡ None = grind only (vr, v2root) in
+  -- v1 table rows all rootless: dedicated lemma that v1_files_of produces None roots
+  let hr : has_root (meta_files m) ≡ false =
+    if_v2-v1-files-rootless info whole m mv ok dmv d2 xr in
+  -- pieces present → some m.v1_pieces = true (via pieces_field ≡ m.v1_pieces)
+  let hv1 : some m.v1_pieces ≡ true =
+    grind only (pieces, pf, pieces_field, get_bytes, some, k_pieces) in
+  -- Guard = not(some v1_pieces) || has_root || not(opt_none root)
+  -- = not(true) || false || not(opt_none None) = false || false || false = false
+  let guard : not (some m.v1_pieces) || has_root (meta_files m) || not (opt_none m.v2_file_tree_root)
+      ≡ false =
+    grind only (hv1, hr, hv2, some, has_root, opt_none, not, cond) in
+  grind only (guard, if_v2, cond)
 
 -- wrong-field-name error, so the answer each one gives is the obligation speaking for itself.
 -- validate (`goal returns-clause-some, line 1482`) is named in the file, not in an absence.
+-- `root_is_single` and `tree_root_of` inspect the same table and the same length test. Once the tree
+-- answer is known, the singleton case needs no inference from a length equation: list clauses decide it.
+pub tree-root-single-transfer : (info : Value) (fs : List SpecFile) →
+    tree_files_of FUEL info ≡ Some fs →
+    root_is_single fs (tree_root_of info) ≡ true
+unfolding tree_root_of root_is_single opt_none opt_eqb
+tree-root-single-transfer info [] h = grind (h)
+tree-root-single-transfer info (f ∷ []) h = grind (h, opt_eqb-refl (spec_root f))
+tree-root-single-transfer info (f ∷ g ∷ rest) h = grind (h)
+
+-- Accepted v2 plus the returned-table equality transfers the tree's singleton-root fact to the struct.
+pub if_v2-root-is-single-v2 : (info whole : Value) (m : TorrentMeta) (mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    v2_root_of info ≡ m.v2_file_tree_root →
+    root_is_single (meta_files m) m.v2_file_tree_root ≡ true
+unfolding meta_files
+if_v2-root-is-single-v2 info whole m mv ok dmv d2 xr vr =
+  let redef : files_of info (name_or info) ≡ tree_files_of FUEL info =
+    grind only (dmv, d2, files_of, meta_version_of, cond) in
+  let xr' : files_meta_eqb (spec_files (tree_files_of FUEL info)) m.files ≡ true =
+    grind only (xr, redef) in
+  let rowseq : spec_files (tree_files_of FUEL info) ≡ file_metas_of m.files =
+    files_meta_eqb-of-eqb (spec_files (tree_files_of FUEL info)) m.files xr' in
+  let hroot : tree_root_of info ≡ m.v2_file_tree_root =
+    grind only (vr, v2_root_of, meta_version_of, dmv, d2) in
+  let d = Option-decide (tree_files_of FUEL info) in
+  elim d
+    [ inl e ↦ grind only (e, rowseq, spec_files, root_is_single, opt_none, tree_root_of, opt_eqb, hroot)
+    | inr p ↦
+        let hs : root_is_single p.0 (tree_root_of info) ≡ true =
+          tree-root-single-transfer info p.0 p.1 in
+        let rowseq' : p.0 ≡ file_metas_of m.files =
+          sym (ap spec_files p.1) ∙ rowseq in
+        let ht : root_is_single (file_metas_of m.files) (tree_root_of info) ≡ true =
+          subst (λ fs. root_is_single fs (tree_root_of info) ≡ true) rowseq' hs in
+        subst (λ r. root_is_single (file_metas_of m.files) r ≡ true) hroot ht ]
+
+-- A present, accepted hybrid hash list has the same piece count as the transferred tree table.
+pub if_v2-hybrid-count-of-hybrid-half :
+    (info : Value) (m : TorrentMeta) (name : List ℕ) (fs : List SpecFile)
+    (bs : List ℕ) (ps : ℕ) →
+    hybrid_half info name fs ps ≡ true →
+    get_bytes info k_pieces ≡ Some bs →
+    files_meta_eqb fs m.files ≡ true →
+    m.piece_length ≡ ps →
+    m.v1_pieces ≡ Some bs →
+    hybrid_count m ≡ true
+unfolding hybrid_count meta_files
+if_v2-hybrid-count-of-hybrid-half info m name fs bs ps hh gb xfer pc hv1 =
+  let rowseq : fs ≡ file_metas_of m.files =
+    files_meta_eqb-of-eqb fs m.files xfer in
+  let nb : nilp bs ≡ false =
+    grind only (hh, gb, hybrid_half, nilp, cond) in
+  let md : eqb ((length bs) % HASH_LEN) zero ≡ true =
+    grind only (hh, gb, hybrid_half, nilp, cond) in
+  let hc : eqb ((length bs) / HASH_LEN) (np_files fs ps) ≡ true =
+    grind only (hh, gb, nb, md, hybrid_half, hybrid_ok, some, nilp, cond, np_files,
+      eqb-eq-true_iff) in
+  let hc' : eqb ((length bs) / HASH_LEN) (np_files (file_metas_of m.files) ps) ≡ true =
+    subst (λ xs. eqb ((length bs) / HASH_LEN) (np_files xs ps) ≡ true) rowseq hc in
+  let hc'' : eqb ((length bs) / HASH_LEN) (np_files (meta_files m) m.piece_length) ≡ true =
+    subst (λ p. eqb ((length bs) / HASH_LEN) (np_files (file_metas_of m.files) p) ≡ true) (sym pc) hc' in
+  grind only (hv1, md, hc'', hybrid_count, some, has_root, cond, meta_files)
+
+-- Accepted v2 transfers the hash count to the returned struct, both without pieces and with pieces.
+pub if_v2-hybrid-count-v2 : (info whole : Value) (m : TorrentMeta) (ps mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    piece_length_of info ≡ Some ps →
+    m.piece_length ≡ ps →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    pieces_field info ≡ m.v1_pieces →
+    hybrid_count m ≡ true
+unfolding acceptable files_of name_or name_of piece_length_of meta_version_of is_dict some v1_body v2_body
+  pieces_field tree_files_of
+if_v2-hybrid-count-v2 info whole m ps mv ok dmv d2 plc pc xfer pf =
+  let di = Bool-decide (is_dict info) in
+  elim di
+    [ inl ed ↦
+        let dm = Option-decide (meta_version_of info) in
+        elim dm
+          [ inl e ↦ grind only (ok, ed, e, acceptable, meta_version_of, cond)
+          | inr pm ↦
+              let em = pm.1 in
+              let mv' = pm.0 in
+              let dmv' : meta_version_of info ≡ Some mv' = em in
+              let d2' : eqb mv' 2 ≡ true = grind only (dmv, dmv', d2) in
+              let dn = Option-decide (name_of info) in
+              elim dn
+                [ inl en ↦ grind only (ok, ed, dmv', en, acceptable, name_of, cond)
+                | inr pn ↦
+                    let hn : name_of info ≡ Some pn.0 = pn.1 in
+                    let dp = Option-decide (piece_length_of info) in
+                    elim dp
+                      [ inl ep ↦ grind only (ok, ed, dmv', hn, ep, acceptable, piece_length_of, cond)
+                      | inr pp ↦
+                          let plc' : piece_length_of info ≡ Some pp.0 = pp.1 in
+                          let ps' : ps ≡ pp.0 = grind only (plc, plc') in
+                          let pc' : m.piece_length ≡ pp.0 = grind only (pc, ps') in
+                          let dv = Bool-decide (eqb mv' 2) in
+                          elim dv
+                            [ inl e4 ↦
+                                let entry =
+                                  acceptable-v1-arm-count-v2-entry info whole pn.0 pp.0 mv'
+                                    ok dmv' hn plc' e4 in
+                                let hv2 : v2_body info whole pn.0 pp.0 ≡ true = entry.2.0 in
+                                let hfiles : files_of info (name_or info) ≡ tree_files_of FUEL info =
+                                  entry.2.1.1 in
+                                let dbs = Option-decide (get_bytes info k_pieces) in
+                                elim dbs
+                                  [ inl gb ↦
+                                      let hv1 : m.v1_pieces ≡ None =
+                                        grind only (pf, gb, pieces_field) in
+                                      if_v2-hybrid-count-none m hv1
+                                  | inr pbs ↦
+                                      let gb : get_bytes info k_pieces ≡ Some pbs.0 = pbs.1 in
+                                      let hv1 : m.v1_pieces ≡ Some pbs.0 =
+                                        grind only (pf, gb, pieces_field) in
+                                      let dtree = Option-decide (tree_files_of FUEL info) in
+                                      elim dtree
+                                        [ inl et ↦ grind only (hv2, et, v2_body)
+                                        | inr pt ↦
+                                            let htree : tree_files_of FUEL info ≡ Some pt.0 = pt.1 in
+                                            let xfer' : files_meta_eqb pt.0 m.files ≡ true =
+                                              grind only (xfer, hfiles, htree, spec_files) in
+                                            let hh : hybrid_half info pn.0 pt.0 pp.0 ≡ true =
+                                              grind only (hv2, htree, pbs.1, v2_body, some, cond) in
+                                            if_v2-hybrid-count-of-hybrid-half info m pn.0 pt.0 pbs.0 pp.0
+                                              hh gb xfer' pc' hv1 ] ]
+                            | inr e4f ↦ absurd (grind only (d2', e4f)) ] ] ] ]
+    | inr eid ↦ grind only (ok, eid, acceptable, is_dict, cond) ]
+
+-- Accepted v2 gives all four `if_v2` conjuncts after the two transfers.
+pub if_v2-of-acceptable-v2 : (info whole : Value) (m : TorrentMeta) (ps mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    piece_length_of info ≡ Some ps →
+    m.piece_length ≡ ps →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    pieces_field info ≡ m.v1_pieces →
+    v2_root_of info ≡ m.v2_file_tree_root →
+    if_v2 m ≡ true
+unfolding if_v2 meta_files
+if_v2-of-acceptable-v2 info whole m ps mv ok dmv d2 plc pc xfer pf vr =
+  let pl : v2_piece_len m.piece_length ≡ true =
+    if_v2-v2-piece-len info whole m ps mv ok dmv d2 plc pc in
+  let fh : files_have_roots (meta_files m) ≡ true =
+    if_v2-files-have-roots-v2 info whole m mv ok dmv d2 xfer in
+  let ris : root_is_single (meta_files m) m.v2_file_tree_root ≡ true =
+    if_v2-root-is-single-v2 info whole m mv ok dmv d2 xfer vr in
+  let hc : hybrid_count m ≡ true =
+    if_v2-hybrid-count-v2 info whole m ps mv ok dmv d2 plc pc xfer pf in
+  grind only (pl, fh, ris, hc, if_v2, cond)
+
+-- The spec's piece-length reader refuses zero before it can answer `Some ps`.
+pub piece-length-of-some-pos : (info : Value) (ps : ℕ) →
+    piece_length_of info ≡ Some ps → ltb zero ps ≡ true
+unfolding piece_length_of get_nat
+piece-length-of-some-pos info ps h =
+  let d = Option-decide (get_nat info k_piece_length) in
+  elim d
+    [ inl e ↦ grind only (h, e, get_nat, cond)
+    | inr p ↦
+        grind only (h, p.1, get_nat, cond, ltb, leb, ltb-eq-true_iff, leb-eq-true_iff) ]
+
+-- `if_v1` is `true` as soon as its three-part guard is false: no hash list, or a BEP 52 root, or a
+-- torrent-level v2 root. The remaining work is the hash-count arm of the guard.
+pub if_v1-of-guard-false : (m : TorrentMeta) →
+    (not (some m.v1_pieces) || has_root (meta_files m) || not (opt_none m.v2_file_tree_root)) ≡ true →
+    if_v1 m ≡ true
+unfolding if_v1 meta_files
+if_v1-of-guard-false m g = grind only (g, if_v1, cond)
+
+-- A positive length at a positive piece size has a positive ceiling.
+pub ceil_div-pos : (a ps : ℕ) →
+    ltb zero a ≡ true → ltb zero ps ≡ true → ltb zero (ceil_div a ps) ≡ true
+unfolding ceil_div
+ceil_div-pos a ps ha hp =
+  let hb : zero < ps = (ltb-eq-true_iff zero ps).0 hp in
+  let hle : a ≤ ceil_div a ps * ps = le-ceil_div a ps hb in
+  grind only (ha, hp, hle, ceil_div, ltb, leb, ltb-eq-true_iff, leb-eq-true_iff)
+
+-- `n_hashes` is nonzero only on a present, non-empty, multiple-of-20 hash list, and then it is the
+-- quotient. The four facts are the ones `if_v1`'s `Some bs` arm asks for.
+pub n_hashes-of-nz : (info : Value) →
+    eqb (n_hashes info) zero ≡ false →
+    (bs : List ℕ)
+      × (get_bytes info k_pieces ≡ Some bs)
+      × (nilp bs ≡ false)
+      × (eqb (length bs % HASH_LEN) zero ≡ true)
+      × (n_hashes info ≡ length bs / HASH_LEN)
+unfolding n_hashes
+n_hashes-of-nz info hnz =
+  let d = Option-decide (get_bytes info k_pieces) in
+  elim d
+    [ inl e ↦ absurd (grind only (hnz, e, n_hashes, get_bytes, eqb))
+    | inr p ↦
+        let gb : get_bytes info k_pieces ≡ Some p.0 = p.1 in
+        let dn = Bool-decide (nilp p.0) in
+        elim dn
+          [ inl hn ↦ absurd (grind only (hnz, gb, hn, n_hashes, nilp, cond, eqb))
+          | inr hf ↦
+              let dm = Bool-decide (eqb (length p.0 % HASH_LEN) zero) in
+              elim dm
+                [ inl hm ↦ (p.0, gb, hf, hm, grind only (gb, hf, hm, n_hashes, nilp, cond))
+                | inr hmf ↦ absurd (grind only (hnz, gb, hf, hmf, n_hashes, nilp, cond, eqb)) ] ] ]
+
+-- Every row of length zero contributes a zero piece count, at a positive piece size.
+pub np_files-zero-of-zero-lengths : (fs : List SpecFile) (ps : ℕ) →
+    ltb zero ps ≡ true →
+    ((r : SpecFile) (i : ℕ) → get_elem? fs i ≡ Some r → spec_length r ≡ zero) →
+    np_files fs ps ≡ zero
+unfolding np_files ceil_div
+np_files-zero-of-zero-lengths [] ps hp hz = refl
+np_files-zero-of-zero-lengths (f ∷ rest) ps hp hz =
+  let h0 : get_elem? (f ∷ rest) zero ≡ Some f = refl in
+  let lf : spec_length f ≡ zero = hz f zero h0 in
+  let ih : np_files rest ps ≡ zero =
+    np_files-zero-of-zero-lengths rest ps hp
+      (λ r i e. hz r (suc i) (grind only (e, get_elem?))) in
+  grind only (lf, ih, hp, np_files, ceil_div, spec_length, ltb, div-zero)
+
+-- Accepted v1: `v1_body` names the table, the hash count, and a nonzero total.
+pub v1-arm-body-facts : (info whole : Value) (ps mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ false →
+    piece_length_of info ≡ Some ps →
+    (fs : List SpecFile)
+      × (v1_files_of info (name_or info) ≡ Some fs)
+      × (nilp fs ≡ false)
+      × (eqb (n_hashes info) (ceil_total fs ps) ≡ true)
+      × (eqb (total_of info fs) zero ≡ false)
+unfolding acceptable v1_body
+v1-arm-body-facts info whole ps mv ok dmv d2 plc =
+  let di = Bool-decide (is_dict info) in
+  elim di
+    [ inl ed ↦
+        let dn = Option-decide (name_of info) in
+        elim dn
+          [ inl en ↦ absurd (grind only (ok, ed, dmv, en, acceptable, name_of, cond))
+          | inr pn ↦
+              let dt = Option-decide (v1_files_of info (name_or info)) in
+              elim dt
+                [ inl et ↦ absurd (grind only (ok, ed, dmv, d2, plc, pn.1, et, acceptable,
+                    meta_version_of, name_of, piece_length_of, v1_body, cond))
+                | inr pt ↦
+                    let dfs = Bool-decide (nilp pt.0) in
+                    elim dfs
+                      [ inl hnil ↦ absurd (grind only (ok, ed, dmv, d2, plc, pn.1, pt.1, hnil,
+                          acceptable, meta_version_of, name_of, piece_length_of, v1_body, nilp, cond))
+                      | inr hnn ↦
+                          let dc = Bool-decide (eqb (n_hashes info) (ceil_total pt.0 ps)) in
+                          elim dc
+                            [ inl hc ↦
+                                let dz = Bool-decide (eqb (total_of info pt.0) zero) in
+                                elim dz
+                                  [ inl hz ↦ absurd (grind only (ok, ed, dmv, d2, plc, pn.1, pt.1,
+                                      hnn, hc, hz, acceptable, meta_version_of, name_of,
+                                      piece_length_of, v1_body, cond))
+                                  | inr hzf ↦ (pt.0, pt.1, hnn, hc, hzf) ]
+                            | inr hcf ↦ absurd (grind only (ok, ed, dmv, d2, plc, pn.1, pt.1, hnn,
+                                hcf, acceptable, meta_version_of, name_of, piece_length_of,
+                                v1_body, cond)) ] ] ] ]
+    | inr eid ↦ absurd (grind only (ok, eid, acceptable, is_dict, cond)) ]
+
+-- Accepted v1 gives `if_v1 m ≡ true` after the hash-count comparison on the returned table.
+pub if_v1-of-v1-arm : (info whole : Value) (m : TorrentMeta) (ps : ℕ) →
+    acceptable info whole ≡ true →
+    piece_length_of info ≡ Some ps →
+    ltb zero ps ≡ true →
+    m.piece_length ≡ ps →
+    (mv : ℕ) → meta_version_of info ≡ Some mv → eqb mv 2 ≡ false →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    m.v2_file_tree_root ≡ v2_root_of info →
+    pieces_field info ≡ m.v1_pieces →
+    if_v1 m ≡ true
+unfolding if_v1 meta_files pieces_field total_of sum_files ceil_total
+if_v1-of-v1-arm info whole m ps ok plc ps1 pc mv dmv d2 xr vr pf =
+  let facts = v1-arm-body-facts info whole ps mv ok dmv d2 plc in
+  let fs = facts.0 in
+  let hfs = facts.1 in
+  let hnilfs = facts.2 in
+  let hcnt = facts.3 in
+  let htot = facts.4 in
+  let hr : has_root (meta_files m) ≡ false =
+    if_v2-v1-files-rootless info whole m mv ok dmv d2 xr in
+  let v2root : v2_root_of info ≡ None =
+    grind only (dmv, d2, v2_root_of, meta_version_of, cond) in
+  let hv2 : m.v2_file_tree_root ≡ None = grind only (vr, v2root) in
+  let ds = Option-decide (sum_files fs) in
+  elim ds
+    [ inl es ↦ absurd (grind only (htot, es, total_of, sum_files, eqb))
+    | inr psrf ↦
+        let ht : total_of info fs ≡ psrf.0 = grind only (psrf.1, total_of, sum_files) in
+        let htp : ltb zero psrf.0 ≡ true =
+          grind only (htot, ht, eqb-eq-false_iff, ltb, eqb) in
+        let hceil : ltb zero (ceil_total fs ps) ≡ true =
+          grind only (htp, ps1, ceil_total, sum_files, psrf.1, ceil_div-pos psrf.0 ps htp ps1) in
+        let hnz : eqb (n_hashes info) zero ≡ false =
+          grind only (hcnt, hceil, eqb-eq-true_iff, eqb) in
+        let nh = n_hashes-of-nz info hnz in
+        let bs = nh.0 in
+        let gb = nh.1 in
+        let nb = nh.2 in
+        let md = nh.3 in
+        let hv1 : m.v1_pieces ≡ Some bs = grind only (pf, gb, pieces_field) in
+        let hrn : not (has_root (meta_files m)) ≡ true = grind only (hr, not) in
+        let cmp : eqb (length bs / HASH_LEN) (ceil_total (meta_files m) m.piece_length) ≡ true =
+          acceptable-v1-arm-count info whole m bs ps ok plc pc gb xr hrn nb md in
+        let hsumm : sum_files (meta_files m) ≡ Some psrf.0 =
+          let rowseq : spec_files (files_of info (name_or info)) ≡ file_metas_of m.files =
+            files_meta_eqb-of-eqb (spec_files (files_of info (name_or info))) m.files xr in
+          let redef : files_of info (name_or info) ≡ v1_files_of info (name_or info) =
+            grind only (dmv, d2, files_of, meta_version_of, cond) in
+          let fs' : fs ≡ meta_files m =
+            grind only (hfs, redef, rowseq, spec_files, meta_files) in
+          subst (λ xs. sum_files xs ≡ Some psrf.0) fs' psrf.1 in
+        grind only (hv1, hr, hv2, nb, md, cmp, hsumm, if_v1, some, has_root, opt_none,
+          nilp, cond, meta_files) ]
+
+-- Accepted v2 with no `pieces` key: `if_v1`'s guard is false.
+pub if_v1-of-v2-no-pieces : (m : TorrentMeta) →
+    m.v1_pieces ≡ None → if_v1 m ≡ true
+unfolding if_v1
+if_v1-of-v2-no-pieces m hv1 =
+  grind only (hv1, if_v1, some, cond)
+
+-- Accepted hybrid with a root: `if_v1`'s guard is false.
+pub if_v1-of-has-root : (m : TorrentMeta) →
+    has_root (meta_files m) ≡ true → if_v1 m ≡ true
+if_v1-of-has-root m hr =
+  let g : (not (some m.v1_pieces) || has_root (meta_files m)
+        || not (opt_none m.v2_file_tree_root)) ≡ true =
+    grind only (hr, cond) in
+  if_v1-of-guard-false m g
+
+-- Hybrid `pieces` force `n_hashes ≡ np_files` of the tree table.
+pub v2-hybrid-n-eq-np : (info whole : Value) (name : List ℕ) (ps mv : ℕ) (bs : List ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    name_of info ≡ Some name →
+    piece_length_of info ≡ Some ps →
+    get_bytes info k_pieces ≡ Some bs →
+    eqb (n_hashes info) (np_files (spec_files (tree_files_of FUEL info)) ps) ≡ true
+unfolding v2_body hybrid_half hybrid_ok n_hashes spec_files
+v2-hybrid-n-eq-np info whole name ps mv bs ok dmv d2 hn plc gb =
+  let entry =
+    acceptable-v1-arm-count-v2-entry info whole name ps mv ok dmv hn plc d2 in
+  let hv2 : v2_body info whole name ps ≡ true = entry.2.0 in
+  let dtree = Option-decide (tree_files_of FUEL info) in
+  elim dtree
+    [ inl et ↦ absurd (grind only (hv2, et, v2_body))
+    | inr pt ↦
+        let htree : tree_files_of FUEL info ≡ Some pt.0 = pt.1 in
+        let hk : some (get info k_pieces) ≡ true =
+          grind only (gb, get_bytes, some) in
+        let hh : hybrid_half info name pt.0 ps ≡ true =
+          grind only (hv2, htree, hk, v2_body, some, cond) in
+        let nb : nilp bs ≡ false =
+          grind only (hh, gb, hybrid_half, nilp, cond) in
+        let md : eqb ((length bs) % HASH_LEN) zero ≡ true =
+          grind only (hh, gb, hybrid_half, nilp, cond) in
+        let hc : eqb ((length bs) / HASH_LEN) (np_files pt.0 ps) ≡ true =
+          grind only (hh, gb, nb, md, hybrid_half, hybrid_ok, some, nilp, cond, np_files,
+            eqb-eq-true_iff) in
+        let s1 : length bs / HASH_LEN ≡ n_hashes info =
+          grind only (gb, nb, md, n_hashes, get_bytes, some) in
+        grind only (hc, s1, htree, spec_files, eqb) ]
+
+-- Accepted v2 gives `if_v1 m ≡ true`: pure v2 has no hash list; hybrid has a root, or every
+-- file is empty and the hybrid piece count cannot match a present hash list.
+pub if_v1-of-acceptable-v2 : (info whole : Value) (m : TorrentMeta) (ps mv : ℕ) →
+    acceptable info whole ≡ true →
+    meta_version_of info ≡ Some mv →
+    eqb mv 2 ≡ true →
+    piece_length_of info ≡ Some ps →
+    ltb zero ps ≡ true →
+    m.piece_length ≡ ps →
+    files_meta_eqb (spec_files (files_of info (name_or info))) m.files ≡ true →
+    pieces_field info ≡ m.v1_pieces →
+    if_v1 m ≡ true
+unfolding pieces_field n_hashes nilp v2_body hybrid_half
+if_v1-of-acceptable-v2 info whole m ps mv ok dmv d2 plc ps1 pc xfer pf =
+  let dp = Option-decide (m.v1_pieces) in
+  elim dp
+    [ inl en ↦ if_v1-of-v2-no-pieces m en
+    | inr pb ↦
+        let hv1 : m.v1_pieces ≡ Some pb.0 = pb.1 in
+        let gb : get_bytes info k_pieces ≡ Some pb.0 =
+          grind only (pf, hv1, pieces_field) in
+        let dh = Bool-decide (has_root (meta_files m)) in
+        elim dh
+          [ inl hr ↦ if_v1-of-has-root m hr
+          | inr hrf ↦
+              let hrn : not (has_root (meta_files m)) ≡ true =
+                grind only (hrf, not, has_root) in
+              let zeros = if_v2-metafiles-zero info whole m mv ok dmv d2 xfer hrn in
+              let npz : np_files (meta_files m) ps ≡ zero =
+                np_files-zero-of-zero-lengths (meta_files m) ps ps1 zeros.0 in
+              let hn : name_of info ≡ Some (name_or info) =
+                grind only (ok, dmv, acceptable, meta_version_of, name_of, name_or, cond) in
+              let redef : files_of info (name_or info) ≡ tree_files_of FUEL info =
+                grind only (dmv, d2, files_of, meta_version_of, cond) in
+              let rowseq : spec_files (tree_files_of FUEL info) ≡ meta_files m =
+                let xr' : files_meta_eqb (spec_files (tree_files_of FUEL info)) m.files ≡ true =
+                  grind only (xfer, redef) in
+                grind only (files_meta_eqb-of-eqb (spec_files (tree_files_of FUEL info)) m.files xr',
+                  meta_files) in
+              let npz' : np_files (spec_files (tree_files_of FUEL info)) ps ≡ zero =
+                subst (λ xs. np_files xs ps ≡ zero) (sym rowseq) npz in
+              let heq : eqb (n_hashes info) (np_files (spec_files (tree_files_of FUEL info)) ps) ≡ true =
+                v2-hybrid-n-eq-np info whole (name_or info) ps mv pb.0 ok dmv d2 hn plc gb in
+              let hnz : eqb (n_hashes info) zero ≡ true =
+                grind only (heq, npz', eqb) in
+              let hnh0 : n_hashes info ≡ zero =
+                (eqb-eq-true_iff (n_hashes info) zero).0 hnz in
+              let entry =
+                acceptable-v1-arm-count-v2-entry info whole (name_or info) ps mv
+                  ok dmv hn plc d2 in
+              let hv2 : v2_body info whole (name_or info) ps ≡ true = entry.2.0 in
+              let dtree = Option-decide (tree_files_of FUEL info) in
+              elim dtree
+                [ inl et ↦ absurd (grind only (hv2, et, v2_body))
+                | inr pt ↦
+                    let htree : tree_files_of FUEL info ≡ Some pt.0 = pt.1 in
+                    let hk : some (get info k_pieces) ≡ true =
+                      grind only (gb, get_bytes, some) in
+                    let hh : hybrid_half info (name_or info) pt.0 ps ≡ true =
+                      grind only (hv2, htree, hk, v2_body, some, cond) in
+                    let nb : nilp pb.0 ≡ false =
+                      grind only (hh, gb, hybrid_half, nilp, cond) in
+                    let md : eqb ((length pb.0) % HASH_LEN) zero ≡ true =
+                      grind only (hh, gb, hybrid_half, nilp, cond) in
+                    let hq : length pb.0 / HASH_LEN ≡ n_hashes info =
+                      grind only (gb, nb, md, n_hashes) in
+                    let hq0 : length pb.0 / HASH_LEN ≡ zero =
+                      grind only (hq, hnh0) in
+                    let hmod : length pb.0 % HASH_LEN ≡ zero =
+                      (eqb-eq-true_iff (length pb.0 % HASH_LEN) zero).0 md in
+                    let hdiv : length pb.0 % HASH_LEN
+                          + HASH_LEN * (length pb.0 / HASH_LEN) ≡ length pb.0 =
+                      mod-add-div (length pb.0) HASH_LEN in
+                    let hlen : length pb.0 ≡ zero =
+                      grind only (hdiv, hmod, hq0) in
+                    absurd
+                      (elim pb.0 as (λ xs. nilp xs ≡ false → length xs ≡ zero → ⊥)
+                        [ [] ↦ λ nb' _ . absurd (grind only (nb', nilp))
+                        | _ ∷ _ ↦ λ _ hz. absurd (grind only (hz, length)) ]
+                        nb hlen) ] ] ]
+
 pub validate-returns-clause-shape {𝓁} : validate-returns-clause-shape-goal {𝓁}
 -- exit (/tmp/opencode/ntx/task-9-audit.md, audit row 14). Class: `get`/`lookup` free class.
 --   Measured refusal: `It did not look into `110 ∷ []`, `2 ^ this_target.target.are_powers.0`, `2 ^ this_target.target.are_powers.1`, nor every instance of a hypothesis that holds for all values of a variable, so these may not break the goal: the goal fails, where it asks for `opt_bytes_eqb (name_of known.args.info.now) m.name ≡ true`, at `opt_bytes_eqb (name_of known.args.info.now) m.name` = `false`, `known.args.info.now` = `Dict field-0`, `get kno` (caret `Lib.antt 3320:3`, `j479-VERDICT.log`)
@@ -7501,10 +8644,11 @@ pub validate-returns-clause-shape {𝓁} : validate-returns-clause-shape-goal {�
 --   RESIDUE, pinned here so the next reader finds it in code and not only in the table header: the C's hybrid compare truncates the name into `paths[0]` at 767 -- `src/core/ntx_torrent.c:404, `size_t nlen = namebe->sn < sizeof paths[0] - 1 ? namebe->sn : sizeof paths[0] - 1;` -- so a ≥768-byte name sharing its first 767 bytes with the tree path is ACCEPTED by the C and refused by us; that divergence carries the `testdata/torrent.rt:24, `768-byte buffers` label.
 unfolding RattleSpecs.ThisTarget.usize_bits native.List.replicate std.List.zip_with pieces_field name_of name_or bytes_of
   meta_files all_files all_components_ok file_metas_of files_match components_ok spec_path spec_length spec_files
+  v2_root_of
   -- The three names below were added for a transfer that is real but was not the wall: `files_of`'s
-  -- contract pins its result by `opt_files_eqb (specs.files_of …) result` (`src/lib.rt:1393`), i.e.
-  -- `files_meta_eqb` on the two payloads (`specs/Lib.antt:1116-1119`, `:1134-1137`), while the ask is
-  -- `all_files (file_metas_of m.files)` (`specs/Lib.antt:1139-1141`, `:1169-1173`). Naming them did not
+  -- contract pins its result by `opt_files_eqb (specs.files_of …) result` (src/lib.rt:1393, "ensures { specs.opt_files_eqb (specs.files_of info.now name.now) result ≡ true }"), i.e.
+  -- `files_meta_eqb` on the two payloads (specs/Lib.antt:1135-1138, "files_meta_eqb [] [] = true"), while the ask is
+  -- `all_files (file_metas_of m.files)` (specs/Lib.antt:1158-1160, "file_metas_of [] = []"). Naming them did not
   -- move the ask (`tm-dev-ET.log`), and a claim written in that round is withdrawn: the two earlier
   -- conjuncts of `valid_meta` were NOT measured closed -- `grind` reports the first ask it fails.
   opt_files_eqb files_meta_eqb file_eqb
@@ -7796,9 +8940,6 @@ validate-returns-clause-shape known m eq =
   -- VERDICT RULE, stated before the build, so the answer cannot be read backwards: closes -> the tree
   -- conjunct was the residue; `was not used so far` -> it is not the tree, delete this `let`;
   -- cited-and-unchanged -> the residue is the struct projection, which is what the note above argues.
-  let tr : tree_root_of known.args.info.now ≡ known.tree_root.result =
-    opt_eqb-of-true (tree_root_of known.args.info.now) known.tree_root.result
-      known.tree_root.ensures.value in
   -- The controller's probes, read off the prints, and what the ask is now. The crate is at `found 1 error`
   -- (`/tmp/opencode/ntx/tm-dev-EJ.log`, one block) and this is the last of the 24. The verdict, verbatim
   -- (`/tmp/opencode/ntx/b60/validate-returns-clause-some.txt`, caret `Lib.antt 5215:3` -- this closer):
@@ -7816,7 +8957,7 @@ validate-returns-clause-shape known m eq =
   -- (name_of …) m.name ≡ true` forty times, `Path (List ℕ) x32 x33` twenty-two times, and `all_files (meta_files
   -- m) ≡ true` three times -- `b57`, `b59`, `b60`, all AFTER `tr`. That settles the fork the note above left
   -- open (are `x32`/`x33` the pieces conjunct or the tree one): a tree equation is what moved it, so those
-  -- twenty-two prints were `tree_root_of info ≡ m.v2_file_tree_root` (specs/Lib.antt:1160), and no print has
+  -- twenty-two prints were `tree_root_of info ≡ m.v2_file_tree_root` (specs/Lib.antt:1179, "× v2_root_of info ≡ m.v2_file_tree_root"), and no print has
   -- ever named `pieces_field info ≡ m.v1_pieces`. (2) the
   -- `unfolding` names: `b58` is not a refusal, it is the checker asking to be handed a name -- “`all_files` is
   -- not in scope: add `from Rattle.ntx_torrent_meta.specs use all_files`, or add `all_files` to a list of names
@@ -7825,13 +8966,12 @@ validate-returns-clause-shape known m eq =
   -- only import this row has added. (3) `with_powers` out: the family FLIPPED, `b59` limit -> `b60` REFUTED, the
   -- ask unchanged, so by the VERDICT RULE written above that probe (“REFUTED again -> the unfolding set is doing
   -- its job and the residue is a real model”) the item stays out.
-  -- WHAT THE ASK SITS ON. `meta_files m = file_metas_of m.files` (specs/Lib.antt:1179-1180) and
-  -- `all_files (f ∷ rest) = cond (nilp (spec_path f)) false (components_ok (spec_path f) && leb (spec_length f)
-  -- U64_MAX && all_files rest)` (specs/Lib.antt:1169-1173), so the ask is one sentence about each file IN THE
+  -- WHAT THE ASK SITS ON. `meta_files m = file_metas_of m.files` (specs/Lib.antt:1221-1222, "meta_files m = file_metas_of m.files") and
+  -- `all_files (f ∷ rest)` (specs/Lib.antt:1214-1215, "components_ok (spec_path f) && leb (spec_length f) U64_MAX && all_files rest"), so the ask is one sentence about each file IN THE
   -- RETURNED STRUCT and about nothing else. The model's `m.files` = `x22 ∷ x23` is unconstrained -- free head,
   -- open tail -- so `grind` is free to hand `x22.path` a leading `/`. The one sentence that would say where
   -- `m.files` comes from, `files_match (files_of info (name_or info)) m.files ≡ true`, is on the wrong side of
-  -- the turnstile: it is `matches`' sixth conjunct (specs/Lib.antt:1151-1160), part of what this row OWES, not
+  -- the turnstile: it is `matches`' sixth conjunct (specs/Lib.antt:1170-1179, "files_match (files_of info (name_or info)) m.files ≡ true"), part of what this row OWES, not
   -- what it is given. The three unopened `get`s are the checker's standing offer, filed by its own words under
   -- “so these may not break the goal”, and the failing term names none of them.
   -- THE THREE UNOPENED TERMS, disposed one at a time, each with the reason it is not shipped as a citation.
@@ -7872,7 +9012,7 @@ validate-returns-clause-shape known m eq =
   -- unwritable, supplied by the generated goal and never needing a contract edit. What survives of that
   -- paragraph is the measurement, not the verdict: the code and spec agree (`python3
   -- tools/gen_vectors.py torrent --check` → `96 rows, 0 failure(s)`), and `matches` does name eight `m`
-  -- projections (specs/Lib.antt:1151-1160) with `valid_meta` four more (1247-1253), so `grind` does
+  -- projections (specs/Lib.antt:1170-1179) with `valid_meta` four more (1247-1253), so `grind` does
   -- report one ask at a time. The ask now is `all_files (meta_files m) ≡ true` at
   -- `m.files` = `x20 ∷ x21`, `meta_files m` = `(x20.path, x20.length, x20.pieces_root) ∷ file_metas_of
   -- x21` with the model free to choose the rows: what is left is not a missing equation between `m` and
@@ -7932,15 +9072,15 @@ validate-returns-clause-shape known m eq =
   -- can satisfy is not a contract worth shipping an exception for.
   -- WHAT THIS ASK STILL OWES, and what this build answers about it. With the fold split (see the block above
   -- `all_files-of-acceptable-table`) the ask `all_files (meta_files m) ≡ true` is reachable, and by
-  -- (specs/Lib.antt:1141, "file_metas_of (fm ∷ rest) = (fm.path , fm.length , fm.pieces_root) ∷ file_metas_of rest")
+  -- (specs/Lib.antt:1160, "file_metas_of (fm ∷ rest) = (fm.path , fm.length , fm.pieces_root) ∷ file_metas_of rest")
   -- it is one claim per element of `m.files`: `components_ok fm.path`, `leb fm.length U64_MAX`, over the whole
   -- list. Two items will close it once `all_files-of-acceptable-table` checks, and neither belongs in this
   -- closer before that answer is in hand -- the row has refused inert decoration twice. First, the soundness
   -- item at this dictionary; second, the transfer along the comparison the contract hands, kept WHOLE at
   -- `components_ok (spec_path x) ≡ true`: unpacking it into four `not`s and a `nilp` buys nothing the step
-  -- (specs/Lib.antt:1196, "components_ok (spec_path f) && leb (spec_length f) U64_MAX && all_files rest") does
+  -- (specs/Lib.antt:1215, "components_ok (spec_path f) && leb (spec_length f) U64_MAX && all_files rest") does
   -- not already hand, and costs four facts carried through an induction. In that induction the arity cases are
-  -- discharged by the catch-all clause itself, cited with its arguments -- (specs/Lib.antt:1119,
+  -- discharged by the catch-all clause itself, cited with its arguments -- (specs/Lib.antt:1138,
   -- "files_meta_eqb _ _ = false") at `files_meta_eqb [] (fm ∷ rest)` -- not listed bare, which is inert.
   -- The arithmetic the ask makes is one bound, `leb (spec_length f) U64_MAX`, against a goal that is itself a
   -- bound; `sum_go-elim-le` is the file's existing shape for it and no quotient-remainder identity is wanted
@@ -7961,7 +9101,7 @@ validate-returns-clause-shape known m eq =
   -- The one bridge the ask needs and nothing in the frame supplies it. The contract hands the comparison
     -- over as an `opt_files_eqb (specs.files_of …) (Some …) ≡ true`, and the clause that turns it into the
     -- hypothesis the transfer lemma takes is
-    -- (specs/Lib.antt:1136, "opt_files_eqb (Some xs) (Some fm) = files_meta_eqb xs fm")
+    -- (specs/Lib.antt:1155, "opt_files_eqb (Some xs) (Some fm) = files_meta_eqb xs fm")
     -- `eq` is the other half, and it is the shape of the whole row:
     -- (src/lib.rt:1556, "(m : types.TorrentMeta) → result ≡ Some m →")
     -- The callee's record knows its own result; only `eq` says that result is the field of the record the code
@@ -7977,7 +9117,7 @@ validate-returns-clause-shape known m eq =
   -- `known.in-Some-files_of.is` IS `known.files_of-files.result ≡ Some known.in-Some-files_of.field-0`, and
   -- `known.files_of-files.ensures.value` is the contract (src/lib.rt:1393, "ensures { specs.opt_files_eqb
   -- (specs.files_of info.now name.now) result ≡ true }") read at the OTHER `Some`. With both it becomes
-  -- `opt_files_eqb (files_of info (name_or info)) (Some m.files) ≡ true`, which by (specs/Lib.antt:1136,
+  -- `opt_files_eqb (files_of info (name_or info)) (Some m.files) ≡ true`, which by (specs/Lib.antt:1155,
   -- "opt_files_eqb (Some xs) (Some fm) = files_meta_eqb xs fm") and `spec_files (Some xs) = xs` is this type
   -- verbatim; the `None` arm is `false ≡ true`. With the three it had, `known.files_of-files.result` is free,
   -- `None` satisfies that contract for any table and `m.files` = `x4 ∷ x5` is a legal reading of them -- a
@@ -7989,77 +9129,137 @@ validate-returns-clause-shape known m eq =
            m.files ≡ true =
     grind only (eq, nn, known.in-Some-files_of.is, known.files_of-files.ensures.value)
   in
+  -- v2-root bridge (task 9, one lever). The ask `Path (List ℕ) x15 x16` is the
+  -- `matches` conjunct `v2_root_of info ≡ m.v2_file_tree_root` (specs/Lib.antt:1179, "× v2_root_of info ≡ m.v2_file_tree_root"):
+  -- the model prints `known.after-match-meta_version.v2_root` = `Some x16` and
+  -- `m.v2_file_tree_root` is filled from that same `v2_root`, so
+  -- `eq` gives `m.v2_file_tree_root ≡ known.after-match-meta_version.v2_root` while
+  -- the spec side `v2_root_of known.args.info.now` is still shut. `vr` states the
+  -- missing equation once, by eliminating the version dispatch's own branch records:
+  -- `inl` is the `Some(2)` arm (version pinned by `b.in-Some-meta_version.is` +
+  -- `b.if-meta_version-eq2.is`, root pinned by `b.v2_root-is` and the `tree_root`
+  -- contract `b.tree_root-v2_root.ensures.value` through `opt_eqb-of-true`);
+  -- `inr` is the fallback (`b.v2_root-is` gives `v2_root ≡ None`, and both inner
+  -- arms of `b.not-in-Some-4.branch` pin the version away from `Some 2`).
+  let vr : v2_root_of known.args.info.now ≡ m.v2_file_tree_root =
+    elim known.after-match-meta_version.branch
+      [ inl b ↦
+          let tr : tree_root_of known.args.info.now ≡ b.tree_root-v2_root.result =
+            opt_eqb-of-true (tree_root_of known.args.info.now) b.tree_root-v2_root.result
+              b.tree_root-v2_root.ensures.value in
+          grind only (eq, known.meta_version.ensures.value, b.in-Some-meta_version.is, b.if-meta_version-eq2.is, b.v2_root-is, tr)
+      | inr b ↦
+          elim b.not-in-Some-4.branch
+            [ inl c ↦ grind only (eq, known.meta_version.ensures.value, b.v2_root-is, c.in-None-meta_version.is)
+            | inr c ↦ grind only (eq, known.meta_version.ensures.value, b.v2_root-is, c.in-Some-meta_version.is,
+                c.if-meta_version-eq2.is) ] ] in
   -- L37za (ruling; fork verdict = model IMPOSSIBLE): the model's `has_root (file_metas_of m.files)` = `true` is dead.
   -- `ok` above + the v1 table answer (specs/Lib.antt:421-429, "cond (some (get info k_length) && some (get info k_files)) None")
-  -- builds every row through `v1_entry`, which carries no root (specs/Lib.antt:384-392, "Some (path_bytes (Value-list-view cs) , len , None)"),
-  -- and the transfer already in this list (proofs/Lib.antt:8003-8004, "m.files zero xfer") copies `false` onto `file_metas_of m.files`.
+  -- builds every row through `v1_entry`, whose root is absent (specs/Lib.antt:384-392, "Some (path_bytes (Value-list-view cs) , len , None)"),
+  -- and the transfer already in this list (proofs/Lib.antt:1697, "files_meta_eqb xs fm ≡ true → xs ≡ file_metas_of fm") copies `false` onto `file_metas_of m.files`.
   -- Pruned under `only`: bare `known` (every field it carried is named below), `known.if-not-acceptable` and
   -- `known.acceptable.ensures.value` (both consumed by `ok`'s closed let), `known.in-Some.is` (`nof` pins the name read).
   -- Added instances: `get-lookup` at `k_length`/`k_files` (the two gates quoted above), `known.ranges-value-field-0` (the get-Dict pair's premise), `known.ranges-ps` (the piece-length bounds), `ok`, `xfer`.
-  grind only (eq, ok, xfer, nof, kn, nm, gb, kp, nn, tr, known.at-cast-meta, known.in-Some-files_of.field-0,
+  let pieces : pieces_field known.args.info.now ≡ m.v1_pieces =
+    grind only (eq, known.dict_bytes.ensures.value, known.dict_bytes.result, kp, pieces_field)
+  in
+  -- `plc` concludes `piece_length_of info ≡ Some ps`: the call's `ensures.value` gives its result,
+  -- and `in-Some-piece_length.is` identifies that result with the matched `Some ps` payload.
+  let plc : piece_length_of known.args.info.now ≡ Some known.in-Some-piece_length.field-0 =
+    grind only (known.piece_length-ps.ensures.value, known.in-Some-piece_length.is) in
+  -- `pc` concludes `m.piece_length ≡ ps`: `eq` identifies the returned literal with `m`, including this field.
+  let pc : m.piece_length ≡ known.in-Some-piece_length.field-0 =
+    grind only (eq) in
+  -- On the `Some(2)` arm, the branch's own equations give the exact v2 premises.  `plc` and `pc`
+  -- above identify the piece-length payload with the returned field; `vr` identifies the root.
+  let v2 : if_v2 m ≡ true =
+    elim known.after-match-meta_version.branch
+      [ inl b ↦
+          let dmv : meta_version_of known.args.info.now ≡ Some b.in-Some-meta_version.field-0 =
+            grind only (known.meta_version.ensures.value, b.in-Some-meta_version.is) in
+          let d2 : eqb b.in-Some-meta_version.field-0 2 ≡ true =
+            (eqb-eq-true_iff b.in-Some-meta_version.field-0 2).1 b.if-meta_version-eq2.is in
+          if_v2-of-acceptable-v2 known.args.info.now known.args.whole.now m
+            known.in-Some-piece_length.field-0 b.in-Some-meta_version.field-0
+            ok dmv d2 plc pc xfer pieces vr
+      | inr b ↦
+          elim b.not-in-Some-4.branch
+            [ inl c ↦
+                let dmv : meta_version_of known.args.info.now ≡ None =
+                  grind only (known.meta_version.ensures.value, c.in-None-meta_version.is) in
+                let di = Bool-decide (is_dict known.args.info.now) in
+                elim di
+                  [ inl ed ↦ grind only (ok, ed, dmv, acceptable, meta_version_of, cond)
+                  | inr eid ↦ grind only (ok, eid, acceptable, is_dict, cond) ]
+            | inr c ↦
+                let dmv : meta_version_of known.args.info.now ≡ Some c.in-Some-meta_version.field-0 =
+                  grind only (known.meta_version.ensures.value, c.in-Some-meta_version.is) in
+                let d2 : eqb c.in-Some-meta_version.field-0 2 ≡ false =
+                  (eqb-eq-false_iff c.in-Some-meta_version.field-0 2).1 c.if-meta_version-eq2.is in
+                let ps1 : ltb zero known.in-Some-piece_length.field-0 ≡ true =
+                  piece-length-of-some-pos known.args.info.now known.in-Some-piece_length.field-0 plc in
+                if_v2-of-v1-arm known.args.info.now known.args.whole.now m
+                  known.in-Some-piece_length.field-0 ok plc ps1 pc c.in-Some-meta_version.field-0
+                  dmv d2 xfer (sym vr) pieces ] ] in
+  -- `valid_meta` conjunct `if_v1 m ≡ true`. Same version split as `v2`: the `Some 2` arm is
+  -- pure-v2 or hybrid; the fallback arm with `eqb mv 2 ≡ false` is the BEP 3 hash-count case.
+  let v1 : if_v1 m ≡ true =
+    elim known.after-match-meta_version.branch
+      [ inl b ↦
+          let dmv : meta_version_of known.args.info.now ≡ Some b.in-Some-meta_version.field-0 =
+            grind only (known.meta_version.ensures.value, b.in-Some-meta_version.is) in
+          let d2 : eqb b.in-Some-meta_version.field-0 2 ≡ true =
+            (eqb-eq-true_iff b.in-Some-meta_version.field-0 2).1 b.if-meta_version-eq2.is in
+          let ps1 : ltb zero known.in-Some-piece_length.field-0 ≡ true =
+            piece-length-of-some-pos known.args.info.now known.in-Some-piece_length.field-0 plc in
+          if_v1-of-acceptable-v2 known.args.info.now known.args.whole.now m
+            known.in-Some-piece_length.field-0 b.in-Some-meta_version.field-0
+            ok dmv d2 plc ps1 pc xfer pieces
+      | inr b ↦
+          elim b.not-in-Some-4.branch
+            [ inl c ↦
+                let dmv : meta_version_of known.args.info.now ≡ None =
+                  grind only (known.meta_version.ensures.value, c.in-None-meta_version.is) in
+                let di = Bool-decide (is_dict known.args.info.now) in
+                elim di
+                  [ inl ed ↦ grind only (ok, ed, dmv, acceptable, meta_version_of, cond)
+                  | inr eid ↦ grind only (ok, eid, acceptable, is_dict, cond) ]
+            | inr c ↦
+                let dmv : meta_version_of known.args.info.now ≡ Some c.in-Some-meta_version.field-0 =
+                  grind only (known.meta_version.ensures.value, c.in-Some-meta_version.is) in
+                let d2 : eqb c.in-Some-meta_version.field-0 2 ≡ false =
+                  (eqb-eq-false_iff c.in-Some-meta_version.field-0 2).1 c.if-meta_version-eq2.is in
+                let ps1 : ltb zero known.in-Some-piece_length.field-0 ≡ true =
+                  piece-length-of-some-pos known.args.info.now known.in-Some-piece_length.field-0 plc in
+                if_v1-of-v1-arm known.args.info.now known.args.whole.now m
+                  known.in-Some-piece_length.field-0 ok plc ps1 pc c.in-Some-meta_version.field-0
+                  dmv d2 xfer (sym vr) pieces ] ] in
+  -- `matches` conjunct `private_of info ≡ m.private` (specs/Lib.antt:1174, "private_of info ≡ m.private"). The closer
+  -- already has `eq` (`result ≡ Some m`) and the return literal fills `private` from
+  -- `private_flag(info)` (src/lib.rt:1594, "private: private_flag(info)"). The callee contract is
+  -- `result ≡ specs.private_of info.now` (src/lib.rt:1332, "ensures { result ≡ specs.private_of info.now }"). Grind under `only` asked
+  -- for this equation and did not look into `get k_private`; the hypothesis it needs
+  -- is `known.private_flag.ensures.value`. Stated once, like `pc`.
+  let priv : private_of known.args.info.now ≡ m.private =
+    grind only (eq, known.private_flag.ensures.value) in
+  -- `matches` conjunct `announce_of whole ≡ m.announce` (specs/Lib.antt:1175, "announce_of whole ≡ m.announce").
+  -- The return fills `announce` from `dict_bytes(whole, K_ANNOUNCE)` (src/lib.rt:1595, "announce: dict_bytes(whole, K_ANNOUNCE)");
+  -- that call's record is `known.dict_bytes-2`. The spec reads `get_bytes whole k_announce`
+  -- (specs/Lib.antt:839-840, "announce_of whole = get_bytes whole k_announce"). `ka` puts the two key spellings in one class, like `kp`.
+  let ka : (K_ANNOUNCE-value {𝓁}).now ≡ k_announce = refl in
+  let an : announce_of known.args.whole.now ≡ m.announce =
+    grind only (eq, known.dict_bytes-2.ensures.value, ka, announce_of) in
+  -- `matches` conjunct `webseeds_of whole ≡ m.webseeds` (specs/Lib.antt:1176, "webseeds_of whole ≡ m.webseeds").
+  -- The return fills `webseeds` from `webseeds(whole)` (src/lib.rt:1596, "webseeds: webseeds(whole)"), whose
+  -- contract is `result ≡ specs.webseeds_of whole.now` (src/lib.rt:1344, "ensures { result ≡ specs.webseeds_of whole.now }"). Same
+  -- shape as `priv`: `eq` plus the callee contract.
+  let ws : webseeds_of known.args.whole.now ≡ m.webseeds =
+    grind only (eq, known.webseeds.ensures.value) in
+  grind only (v1, v2, eq, ok, xfer, vr, nof, kn, nm, gb, kp, nn, pieces, plc, pc, priv, an, ws,
     all_files-of-acceptable-table known.args.info.now known.args.whole.now ok,
-        all_files-file_metas_of-of-xfer (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
+    all_files-file_metas_of-of-xfer (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
       m.files xfer (all_files-of-acceptable-table known.args.info.now known.args.whole.now ok),
-    files_meta_eqb-sum-and-has_root (spec_files (files_of known.args.info.now (name_or known.args.info.now)))
-      m.files zero xfer,
--- L37y2 (ruling): slot-4 bs : List N per signature 7265; dict_bytes is the K_NAME read (src/lib.rt:1566, "let Some(name) = dict_bytes(info, K_NAME) else {"); L37y census: no in-scope List N pieces term; slot 4 now _ per shut-call license, file precedent (proofs/Lib.antt:8034-8035, "get-Dict-view _ k_meta_version, get-Dict-back _ k_meta_version,") -- checker shut-call clause "compared by its arguments, which is cheap and lets _ be solved".
-    acceptable-v1-arm-count known.args.info.now known.args.whole.now m _
-      known.in-Some-piece_length.field-0,
-    known.in-Some-files_of.is, known.in-Some-piece_length.is,
-    known.dict_bytes-name.ensures.value, known.dict_bytes.ensures.value,
-    known.dict_bytes-2.ensures.value, known.as_slice.ensures.value,
-    known.private_flag.ensures.value, known.tree_root.ensures.value,
-    known.webseeds.ensures.value, known.files_of-files.ensures.value,
-    known.piece_length-ps.ensures.value,
-    known.ranges-ps,
-    get-lookup known.args.info.now k_name, get-lookup known.args.info.now k_pieces,
-    get-lookup known.args.info.now k_piece_length, get-lookup known.args.info.now k_private,
-    get-lookup known.args.info.now k_file_tree, get-lookup known.args.whole.now k_announce,
-    get-lookup known.args.whole.now k_url_list,
-    get-lookup known.args.info.now k_length, get-lookup known.args.info.now k_files,
-  -- L22 (controller ruling, one lever, names at this call): the three `get` terms the refusal did
-  -- not look into -- `get known.args.info.now k_name`, `k_file_tree`, `k_meta_version`
-  -- (`tm-dev-L21.log`, caret `:7223:3`) -- go through the RIGHT-shape family, not `get-lookup`:
-  -- (proofs/Lib.antt:226-228, "answers for free. That is what the fresh verdict prints") --
-  -- "`grind` keeps `get <record> k` in its own class and never reaches `lookup`". Bounded budget,
-  -- the PROBE 2 `with_powers` lesson: instances PINNED at the one key whose split gates the ask,
-  -- (specs/Lib.antt:875-876, "elim (get info k_meta_version)") -- with `rows` left to `grind`, the
-  -- checker's own `grind (h a)` shape. Conclusions verbatim:
-  -- (proofs/Lib.antt:235-236, "get (Dict rows) k ≡ lookup (entries_view rows) k")
-  -- (proofs/Lib.antt:240-241, "get (Dict (Value-Dict-pair-list-back rows)) k ≡ lookup rows k")
-  -- both instantiated at `k ≡ k_meta_version`; the hypothesis each needs to match at all is
-  -- `known.args.info.now ≡ Dict <rows>`, nameable at `known.ranges-value-field-0` per this row's
-  -- own note, (proofs/Lib.antt:7563, "that record is the info dictionary's own `field-0`").
-    known.ranges-value-field-0,
-    get-Dict-view _ k_meta_version,
-    get-Dict-back _ k_meta_version,
-  -- L37zb (ruling; one lever = M1 as a lemma of its own, cited FULLY APPLIED). Consumer: the ask
-  -- `if_v2 m ≡ true` = valid_meta conjunct 5, whose test is (specs/Lib.antt:1259,
-  -- "cond (not (some m.v1_pieces) || has_root (meta_files m) || not (opt_none m.v2_file_tree_root))").
-  -- The conclusion "some (get_bytes info k_pieces) ≡ true" is M1 of the fork table verbatim; the struct
-  -- side follows through the shape claim sixth conjunct (specs/Lib.antt:1159,
-  -- "× pieces_field info ≡ m.v1_pieces") together with (specs/Lib.antt:1089,
-  -- "pieces_field info = get_bytes info k_pieces"), both of which this grind owes either way. Binders
-  -- the row cannot name are `_` slots, the closed L37y2 slot-4 shape (proofs/Lib.antt:8006,
-  -- "acceptable-v1-arm-count known.args.info.now known.args.whole.now m _"), so no list entry is
-  -- consumed by this citation.
-  acceptable-v1-arm-count-pieces known.args.info.now known.args.whole.now _ _ _ _ _ _,
-    opt_bytes_eqb-name_of known.args.info.now,
-  -- PROBE 2 (controller, one variable, `tm-dev-EI.log`): the verdict family FLIPPED under the
-  -- `EI` unfolding set -- `b58` said “did not look into … the goal fails” (REFUTED) and `b59` says
-  -- “`grind` stopped at its own limit of instances of lemmas, so the goal may hold” -- while the ask
-  -- (`all_files (meta_files m) ≡ true`, at `all_files (meta_files m)` = `false`,
-  -- `m.files` = `x22 ∷ x23`, `meta_files m` = `(x22.path, x22.length, x22.pieces_root) ∷
-  -- file_metas_of x23`) did not move. A limit report is the checker saying its budget, not the goal,
-  -- stopped it; the one item in this closer that spends the budget without ever closing anything is
-  -- `with_powers`, cited BARE, i.e. a `∀` that `grind` can only try to instantiate (the refusal's own
-  -- standing clause: “nor every instance of a hypothesis that holds for all values of a variable”).
-  -- Nothing this row asks is a power: `all_files` (`specs/Lib.antt:1169-1173`) is
-  -- `components_ok && leb length U64_MAX && all_files rest`, and `U64_MAX` is a literal. So the item
-  -- goes out. VERDICT RULE, before the build: closes -> the budget was the story; unchanged limit ->
-  -- `with_powers` comes back and the next probe is `only` itself, the `v1_entry-returns` one-word
-  -- deletion; REFUTED again -> the unfolding set is doing its job and the residue is a real model.
-    )
+    opt_bytes_eqb-name_of known.args.info.now m)
 pub leaf_file-in_bounds-prefix {𝓁} : leaf_file-in_bounds-prefix-goal {𝓁}
 leaf_file-in_bounds-prefix known = grind (known)
 
@@ -9625,108 +10825,3 @@ align_ok-loop-i-preserved known =
   rw (known.i.is)
     (grind (known, known.loop-i.invariant, known.off.is, known.entry_length-2.ensures.value,
       st, lt))
-
-
--- ---- the falsifier of the `if_v2 m ≡ true` ask of `validate-returns-clause-shape` ----------------
---
--- That row has to answer `specs.matches info.now whole.now m × specs.valid_meta m` for the struct
--- `validate` answers with (src/lib.rt:1557, "specs.matches info.now whole.now m × specs.valid_meta m"),
--- and the fifth conjunct of `valid_meta` demands the dispatch predicate answer `true` of it
--- (specs/Lib.antt:1276, "× (if_v2 m ≡ true)"). The five rows below give a torrent for which that
--- conjunct is `false` of the only struct the code can answer with. So the ask is not merely unproved,
--- it is false: no proof of that row exists for this input, and the `ensures shape` clause it comes from
--- cannot be satisfied here. What the crate does about that -- `valid_meta`, the `ensures shape` clause,
--- or the version dispatch -- is a decision for the contract's owner, not a lemma.
---
--- The torrent is BEP 3's single-file shape, `name` `mv0` and `length` 16385, whose `piece length` is
--- 16385 -- NOT a power of two -- and which carries, beside `length`, a BEP 52 file tree with one file
--- and its 32-byte pieces root. Three facts make it a falsifier:
---
---   * the dispatch is by `meta version` alone, which is absent here: an absent key is version 0
---     (specs/Lib.antt:877, "[ None ↦ Some zero"), so `acceptable` (specs/Lib.antt:1081, "(v1_body info ps))")
---     and `files_of` (specs/Lib.antt:914, "| Some mv ↦ cond (eqb mv 2) (tree_files_of FUEL info) (v1_files_of info name) ]")
---     both take the v1 arm. The v1 arm asks nothing of the piece length that `piece_length_of` did not
---     already ask (specs/Lib.antt:829, "| Some ps ↦ cond (ltb zero ps && leb ps MAX_PIECE) (Some ps) None ]"):
---     `v1_body` reads the hash count and the byte total and nothing else
---     (specs/Lib.antt:944, "cond (eqb (n_hashes info) (ceil_total fs ps))"), and the code's `piece_length`
---     refuses only `0` and above `MAX_PIECE` (src/lib.rt:1314, "ensures { result ≡ specs.piece_length_of info.now }").
---     So `acceptable` says `true` -- `npn-acceptable`, by `refl` -- and the struct's `piece_length` is
---     16385;
---   * `tree_root` reads the tree whatever the version
---     (src/lib.rt:802, "ensures { specs.opt_eqb (specs.tree_root_of info.now) result ≡ true }"), and the
---     tree has exactly one file, which has a root, so `tree_root_of` answers that root
---     (specs/Lib.antt:1099, "cond (eqb (length fs) 1) (elim fs [ [] ↦ None | f ∷ _ ↦ spec_root f ]) None ]") and the struct's `v2_file_tree_root` is a `Some`. That alone makes `if_v2`'s
---     guard true (specs/Lib.antt:1259, "cond (not (some m.v1_pieces) || has_root (meta_files m) || not (opt_none m.v2_file_tree_root))"),
---     because `opt_none` of a `Some` is `false`;
---   * with the guard true, `if_v2` asks `v2_piece_len` of the piece length
---     (specs/Lib.antt:892, "v2_piece_len ps = leb MIN_PIECE ps && pow2 ps"), and 16385 fails `pow2`
---     (specs/Lib.antt:885, "pow2 ps = cond (ltb zero ps) (eqb (bit_and ps (ps - 1)) zero) false"):
---     `bit_and 16385 16384` is 16384, so `eqb (bit_and 16385 16384) zero` is `false`. `npn-if-v2-false`
---     is that answer, by `refl`.
---
--- The struct is not a degenerate one: `npn-valid-minus-if-v2` says the other four conjuncts of
--- `valid_meta` hold of it, `if_v1` included -- `if_v1`'s guard fails on its third conjunct alone
--- (specs/Lib.antt:1213, "cond (some m.v1_pieces && not (has_root (meta_files m)) && opt_none m.v2_file_tree_root)")
--- and the cond then answers `true` -- so `if_v2` is the only conjunct that refuses, and `npn-not-valid`
--- turns that into `valid_meta npn-meta → ⊥`.
---
--- Why `npn-matches` stands for "`npn-meta` is the struct this call answers with". `matches`
--- (specs/Lib.antt:1151, "abbrev pub matches : Value → Value → TorrentMeta → Type 0") pins every one of
--- the eight fields `TorrentMeta` has (src/lib.rt:35, "pub struct TorrentMeta {") to a spec reader, one conjunct each, and each of
--- the code's readers is pinned to that same reader by its own proved `ensures`: `dict_bytes` to
--- `get_bytes` (src/lib.rt:207, "ensures { result ≡ specs.get_bytes v.now key.now }"), `piece_length` to
--- `piece_length_of`, `private_flag` to `private_of` (src/lib.rt:1332, "ensures { result ≡ specs.private_of info.now }"),
--- `webseeds` to `webseeds_of` (src/lib.rt:1344, "ensures { result ≡ specs.webseeds_of whole.now }"), and
--- `tree_root` to `tree_root_of`. `npn-matches` is therefore as close as proof space comes to
--- `validate npn-info npn-whole ≡ Some npn-meta`, and it is the weaker claim: the code's `validate` is not
--- an AnTT term at all, so the equality cannot be written. Measured: `from Rattle.ntx_torrent_meta.crate.code
--- use validate` is refused `NoModule` (/tmp/opencode/ntx/tm-dev-oracle4.log) and the `validate` that
--- `Rattle.ntx_torrent_meta.crate.src` does export has type `RattleLanguage.Syntax.Function` and takes no
--- arguments (/tmp/opencode/ntx/tm-dev-oracle3.log). Nor is `npn-acceptable` itself a computation over the
--- code: that the call answers `Some` at all is `validate`'s own `ensures none` read the other way
--- (src/lib.rt:1559, "ensures none { result ≡ None → specs.acceptable info.now whole.now ≡ false }"), a
--- contract fact, not a refl. What the five rows do give is ground: every one of them is `refl` or `cc` on
--- literals, checked by `bash /tmp/opencode/ntx/tm-dev.sh --only validate` with the crate's own trial
--- runner (/tmp/opencode/ntx/tm-dev-oracle7.log), whose only error is the `grind only (…)` stop of
--- `validate-returns-clause-shape` itself -- the same single error the file gives without this block
--- (/tmp/opencode/ntx/tm-dev-oracle-base.log).
---
-abbrev pub npn-info : Value
-npn-info =
-  Dict (dict_of [ (k_file_tree , mv-tree) , (k_name , Bytes [ 0x6d, 0x76, 0x30 ])
-                , (k_piece_length , Int (pos 16385)) , (k_length , Int (pos 16385))
-                , (k_pieces , Bytes [ 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33 ]) ])
-
-abbrev pub npn-whole : Value
-npn-whole =
-  Dict (dict_of [ (k_piece_layers , Dict (dict_of [])) , ([ 0x69, 0x6e, 0x66, 0x6f ] , npn-info) ])
-
-abbrev pub npn-meta : TorrentMeta
-npn-meta = record
-  { name = [ 0x6d, 0x76, 0x30 ]
-  ; piece_length = 16385
-  ; v1_pieces = Some [ 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33 ]
-  ; v2_file_tree_root = Some [ 0xf5, 0x45, 0x3c, 0xd4, 0x01, 0xf0, 0x31, 0xc4, 0x41, 0x39, 0x82, 0x1a, 0x30, 0x5b, 0x79, 0x54, 0x7d, 0x1b, 0x31, 0x33, 0xd4, 0x9e, 0x19, 0x6d, 0xcc, 0xa3, 0x11, 0x00, 0xcd, 0xef, 0x03, 0x54 ]
-  ; files = [ record { path = [ [ 0x6d, 0x76, 0x30 ] ]; length = 16385; pieces_root = None } ]
-  ; private = false
-  ; announce = None
-  ; webseeds = [] }
-
-pub npn-acceptable : acceptable npn-info npn-whole ≡ true
-npn-acceptable = refl
-
-pub npn-matches : matches npn-info npn-whole npn-meta
-npn-matches = (refl, refl, refl, refl, refl, refl, refl, refl)
-
-pub npn-if-v2-false : if_v2 npn-meta ≡ false
-npn-if-v2-false = refl
-
-pub npn-valid-minus-if-v2 :
-    (leb 1 npn-meta.piece_length && leb npn-meta.piece_length MAX_PIECE ≡ true)
-      × (not (nilp npn-meta.files) ≡ true)
-      × (all_files (meta_files npn-meta) ≡ true)
-      × (if_v1 npn-meta ≡ true)
-npn-valid-minus-if-v2 = (refl, refl, refl, refl)
-
-pub npn-not-valid : valid_meta npn-meta → ⊥
-npn-not-valid vm = cc (npn-if-v2-false, vm.4)

@@ -1092,11 +1092,30 @@ pieces_field info = get_bytes info k_pieces
 -- pinned field carries the one case where the tree has exactly one root -- a single-file torrent, whose
 -- root is the whole torrent's content. No function in src/ answers it, so `v2-root-is-file` and
 -- `v2-tree-root-multi` carry the label.
+--
+-- Version-dispatched, like `files_of` (specs/Lib.antt:912-914, `elim (meta_version_of info)`): the C populates a v2 root only on the
+-- v2 path (`mv == 2`), and `tt_validate_v1` never reads the tree (src/core/ntx_torrent.c:672, `if (mv == 0) return tt_validate_v1(t, info, info_n);`). For
+-- `mv != 2` the pinned field is `None`, whatever keys the dictionary happens to carry -- a stray valid
+-- `file tree` on a BEP 3 torrent does not make the struct claim a v2 root (the `npn-*` falsifier block
+-- in proofs/Lib.antt pinned exactly that disagreement). `matches` keeps its conjunct unchanged: both
+-- sides now answer through the same version gate.
 abbrev pub tree_root_of : Value → Option (List ℕ)
 tree_root_of info = elim (tree_files_of FUEL info)
   [ None ↦ None
   | Some fs ↦
       cond (eqb (length fs) 1) (elim fs [ [] ↦ None | f ∷ _ ↦ spec_root f ]) None ]
+
+-- The version-gated view of `tree_root_of`: the pinned `v2_file_tree_root` is `None` unless the
+-- torrent claims meta version 2. `tree_root_of` itself stays ungated -- `tree_root`'s own contract
+-- (src/lib.rt:802, `ensures { specs.opt_eqb (specs.tree_root_of info.now) result ≡ true }`) reads the tree whatever the version, and its proved rows (`tree_root-of-none`,
+-- `tree_root-of-list`, `tree_root-returns`, `tree_root-returns-then-len-ne1`) depend on that shape.
+-- `matches` uses this gated view for the `v2_file_tree_root` conjunct, which is what the code now
+-- fills (`src/lib.rt` `validate`: the field is gated on `meta_version(info) == Some(2)`).
+abbrev pub v2_root_of : Value → Option (List ℕ)
+v2_root_of info =
+  elim (meta_version_of info)
+  [ None ↦ None
+  | Some mv ↦ cond (eqb mv 2) (tree_root_of info) None ]
 
 -- A `Vec` field against a spec answer that may be absent: the pinned struct's `name` is a `Vec`, so the
 -- `Option` only ever has a `Some` on the spec's side. `opt_eqb`'s sibling for that one shape.
@@ -1157,7 +1176,7 @@ matches info whole m =
     × webseeds_of whole ≡ m.webseeds
     × files_match (files_of info (name_or info)) m.files ≡ true
     × pieces_field info ≡ m.v1_pieces
-    × tree_root_of info ≡ m.v2_file_tree_root
+    × v2_root_of info ≡ m.v2_file_tree_root
 
 -- The fold, with no emptiness refusal of its own: a walk that has accepted the components it has read says
 -- nothing yet about the ones it has not. Its base is `true` because `false` here is not a refusal, it is a

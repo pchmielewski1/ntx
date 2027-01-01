@@ -1576,11 +1576,20 @@ pub fn validate(info: &Value, whole: &Value) -> Option<TorrentMeta>
     // same measured rule that made a cast in argument position invisible (`/tmp/opencode/ntx/b61/`
     // prints the ask's `m` as a free struct, `m.files` = `x21 ∷ x22`, never identified to the
     // `files_of` result that `known.files_of-files.ensures.value` pins). As a `let`, the frame owns it.
+    // Version-gated, C-faithful: `ntx_torrent_validate_metainfo` dispatches on `mv` alone
+    // (src/core/ntx_torrent.c:672, `if (mv == 0) return tt_validate_v1(t, info, info_n);`), and `tt_validate_v1`
+    // never reads the file tree, so the C's struct holds no v2 root for a BEP 3 torrent. The field
+    // was built unconditionally, which made `if_v2`'s guard fire on a stray tree the C ignores
+    // (checker-certified falsifier, proofs/Lib.antt `npn-*` block).
+    let v2_root = match meta_version(info) {
+        Some(2) => tree_root(info),
+        _ => None,
+    };
     let meta = TorrentMeta {
         name,
         piece_length: ps as u32,
         v1_pieces: dict_bytes(info, K_PIECES),
-        v2_file_tree_root: tree_root(info),
+        v2_file_tree_root: v2_root,
         files,
         private: private_flag(info),
         announce: dict_bytes(whole, K_ANNOUNCE),
